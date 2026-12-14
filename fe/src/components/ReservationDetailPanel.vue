@@ -1,0 +1,423 @@
+<script setup lang="ts">
+import { nextTick, onMounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
+import { api, errorMessage } from '@/lib/api'
+import { formatMoney, shortDate, type Instruction, type ReservationDetail } from '@/lib/reservation-detail'
+import Icon from '@/components/Icon.vue'
+import Alert from '@/components/Alert.vue'
+import CheckInSidebar from '@/components/CheckInSidebar.vue'
+import RoomTransferDialog from '@/components/RoomTransferDialog.vue'
+import CheckOutDialog from '@/components/CheckOutDialog.vue'
+import RegistrationCardDialog from '@/components/RegistrationCardDialog.vue'
+
+type Detail = ReservationDetail
+
+const props = defineProps<{ propertyId: number | null; reservationId: number | null; currency: string }>()
+const emit = defineEmits<{ close: []; changed: [] }>()
+
+const detail = ref<Detail | null>(null)
+const loading = ref(false)
+const error = ref('')
+const requests = ref('')
+const saving = ref(false)
+const checkInOpen = ref(false)
+const transferOpen = ref(false)
+const checkOutOpen = ref(false)
+const registrationOpen = ref(false)
+
+// Focus stays in the panel, also after a dialog on top of it closes, so Esc keeps working.
+const panelEl = ref<HTMLElement | null>(null)
+onMounted(() => panelEl.value?.focus())
+watch([registrationOpen, transferOpen, checkInOpen, checkOutOpen], (open) => {
+  if (!open.some(Boolean)) nextTick(() => panelEl.value?.focus())
+})
+const savingInstruction = ref(false)
+const instructionDepartments = ['Front Desk', 'Housekeeping', 'F&B', 'Concierge', 'Transport', 'Maintenance', 'Security']
+const instructionDepartment = ref(instructionDepartments[0])
+const instructionText = ref('')
+
+const disabledButton =
+  'rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50'
+
+function money(amount: number): string {
+  return formatMoney(amount, props.currency)
+}
+
+async function fetchDetail(): Promise<Detail | null> {
+  if (props.propertyId === null || props.reservationId === null) return null
+  const res = await api.get<{ data: Detail }>(`/properties/${props.propertyId}/reservations/${props.reservationId}`)
+  detail.value = res.data.data
+  return res.data.data
+}
+
+async function load() {
+  detail.value = null
+  error.value = ''
+  if (props.propertyId === null || props.reservationId === null) return
+
+  loading.value = true
+  try {
+    const fetched = await fetchDetail()
+    requests.value = fetched?.special_requests ?? ''
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function saveRequests() {
+  if (detail.value === null || props.propertyId === null) return
+  saving.value = true
+  error.value = ''
+  try {
+    await api.patch(`/properties/${props.propertyId}/reservations/${detail.value.id}/special-requests`, {
+      special_requests: requests.value.trim() || null,
+    })
+    detail.value.special_requests = requests.value.trim() || null
+    emit('changed')
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+// The check-in sidebar and checkout dialog do the posting. Once either finishes, reload this panel.
+// After a room move the stay shows the new room; the list behind the panel reloads too.
+async function onTransferred() {
+  transferOpen.value = false
+  await onCheckedOut()
+}
+
+async function onCheckedIn() {
+  checkInOpen.value = false
+  await onCheckedOut()
+}
+
+async function onCheckedOut() {
+  error.value = ''
+  try {
+    await fetchDetail()
+    emit('changed')
+  } catch (e) {
+    error.value = errorMessage(e)
+  }
+}
+
+async function addInstruction() {
+  if (detail.value === null || props.propertyId === null || instructionText.value.trim() === '') return
+  savingInstruction.value = true
+  error.value = ''
+  try {
+    await api.post(`/properties/${props.propertyId}/reservations/${detail.value.id}/instructions`, {
+      department: instructionDepartment.value,
+      instruction: instructionText.value.trim(),
+    })
+    instructionText.value = ''
+    await fetchDetail()
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    savingInstruction.value = false
+  }
+}
+
+async function toggleInstruction(item: Instruction) {
+  if (detail.value === null || props.propertyId === null) return
+  error.value = ''
+  try {
+    await api.patch(`/properties/${props.propertyId}/reservations/${detail.value.id}/instructions/${item.id}`, { done: !item.done })
+    await fetchDetail()
+  } catch (e) {
+    error.value = errorMessage(e)
+  }
+}
+
+watch(() => [props.propertyId, props.reservationId] as const, load, { immediate: true })
+</script>
+
+<template>
+  <template v-if="reservationId !== null">
+    <div class="fixed inset-0 z-30 bg-ink/40" aria-hidden="true" @click="emit('close')" />
+
+    <aside
+      ref="panelEl"
+      tabindex="-1"
+      class="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col bg-white shadow-xl outline-none"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="reservation-detail-title"
+      @keydown.esc="!registrationOpen && !transferOpen && !checkInOpen && !checkOutOpen && emit('close')"
+    >
+      <header class="flex items-center justify-between gap-4 border-b border-brand-line px-6 py-4">
+        <h2 id="reservation-detail-title" class="text-lg font-semibold text-ink">{{ detail?.ref ?? 'Reservation' }}</h2>
+        <button
+          type="button"
+          aria-label="Close"
+          class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+          @click="emit('close')"
+        >
+          <Icon name="xmark" />
+        </button>
+      </header>
+
+      <div class="flex-1 space-y-4 overflow-y-auto p-6">
+        <Alert :message="error" />
+        <p v-if="loading && !detail" class="text-sm text-muted">Loading reservation…</p>
+
+        <template v-if="detail">
+          <div class="flex flex-wrap items-center gap-2 text-sm">
+            <span class="rounded-full bg-brand-soft px-3 py-1 text-brand">{{ detail.guest.name }}</span>
+            <span v-if="detail.folio" class="rounded-full bg-gray-100 px-3 py-1 text-ink">
+              Guest folio {{ money(detail.folio.balance) }}
+            </span>
+            <span class="rounded-full bg-emerald-50 px-3 py-1 text-emerald-800 ring-1 ring-emerald-200">{{ detail.status }}</span>
+            <span v-if="detail.security_deposit.held > 0" class="rounded-full bg-amber-50 px-3 py-1 text-amber-800 ring-1 ring-amber-300">
+              Security deposit still held - withhold or refund it
+            </span>
+            <span class="rounded-full bg-gray-100 px-3 py-1 text-muted ring-1 ring-brand-line">{{ detail.source }}</span>
+          </div>
+
+          <!-- Billing -->
+          <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-semibold text-ink">Billing</h3>
+              <RouterLink
+                v-if="detail.folio"
+                :to="{ path: '/front-desk/billing', query: { folio: String(detail.folio.id) } }"
+                class="text-sm text-brand hover:underline"
+              >
+                Open folio →
+              </RouterLink>
+            </div>
+            <dl v-if="detail.folio" class="mt-3 grid grid-cols-3 gap-4 text-sm">
+              <div>
+                <dt class="text-xs text-muted">Total</dt>
+                <dd class="font-semibold text-ink">{{ money(detail.folio.total) }}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">Paid</dt>
+                <dd class="font-semibold text-emerald-700">{{ money(detail.folio.paid) }}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">{{ detail.folio.balance < 0 ? 'Credit' : 'Balance due' }}</dt>
+                <dd class="font-semibold" :class="detail.folio.balance > 0 ? 'text-amber-700' : 'text-ink'">
+                  {{ money(Math.abs(detail.folio.balance)) }}
+                </dd>
+              </div>
+            </dl>
+            <p v-else class="mt-3 text-sm text-muted">No folio yet.</p>
+          </section>
+
+          <!-- Security deposit -->
+          <section class="rounded-sm bg-white p-4 ring-1 ring-amber-300">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-semibold text-ink">Security deposit</h3>
+              <span class="text-sm text-muted">Held {{ money(detail.security_deposit.held) }}</span>
+            </div>
+            <ul v-if="detail.security_deposit.payments.length" class="mt-3 divide-y divide-brand-line text-sm">
+              <li v-for="(deposit, index) in detail.security_deposit.payments" :key="index" class="flex items-center justify-between py-2">
+                <span class="text-muted">{{ shortDate(deposit.date) }} · {{ deposit.mode }} · collected</span>
+                <span class="text-ink">{{ money(deposit.amount) }}</span>
+              </li>
+            </ul>
+            <p v-else class="mt-3 text-sm text-muted">No deposit collected yet.</p>
+            <div class="mt-4 flex flex-wrap gap-2">
+              <button v-for="action in ['Collect more', 'Withhold for damage', 'Refund deposit']" :key="action" type="button" disabled title="Not built yet" :class="disabledButton">
+                {{ action }}
+              </button>
+            </div>
+          </section>
+
+          <div class="grid gap-4 sm:grid-cols-2">
+            <!-- Stay -->
+            <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+              <h3 class="text-sm font-semibold text-ink">Stay</h3>
+              <dl class="mt-3 grid grid-cols-2 gap-3 text-sm">
+                <div>
+                  <dt class="text-xs text-muted">Check-in</dt>
+                  <dd class="text-ink">{{ shortDate(detail.stay.arrival) }}</dd>
+                </div>
+                <div>
+                  <dt class="text-xs text-muted">Check-out</dt>
+                  <dd class="text-ink">{{ shortDate(detail.stay.departure) }}</dd>
+                </div>
+                <div>
+                  <dt class="text-xs text-muted">Nights</dt>
+                  <dd class="text-ink">{{ detail.stay.nights }}</dd>
+                </div>
+                <div>
+                  <dt class="text-xs text-muted">Guests</dt>
+                  <dd class="text-ink">{{ detail.stay.adults }} adult{{ detail.stay.adults === 1 ? '' : 's' }}<template v-if="detail.stay.children">, {{ detail.stay.children }} child{{ detail.stay.children === 1 ? '' : 'ren' }}</template></dd>
+                </div>
+                <div class="col-span-2">
+                  <dt class="text-xs text-muted">Rate per night (before tax)</dt>
+                  <dd class="text-ink">{{ money(detail.stay.rate_per_night) }}</dd>
+                </div>
+              </dl>
+            </section>
+
+            <!-- Room and guest -->
+            <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+              <h3 class="text-sm font-semibold text-ink">Room</h3>
+              <p class="mt-3 text-sm text-ink">{{ detail.room.type }}</p>
+              <p class="text-sm text-muted">{{ detail.room.number ? `Room ${detail.room.number}` : 'Not assigned yet' }}</p>
+              <h3 class="mt-4 text-sm font-semibold text-ink">Guest</h3>
+              <p class="mt-3 text-sm text-ink">{{ detail.guest.name }}</p>
+              <p class="text-sm text-muted">{{ detail.guest.phone || 'Phone not recorded' }}</p>
+              <p v-if="detail.guest.email" class="text-sm text-muted">{{ detail.guest.email }}</p>
+              <p class="mt-2 text-xs text-muted">
+                {{ detail.guest.stays }} stay{{ detail.guest.stays === 1 ? '' : 's' }}<template v-if="detail.guest.vip_level"> · VIP: {{ detail.guest.vip_level }}</template>
+              </p>
+            </section>
+          </div>
+
+          <!-- Special requests -->
+          <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+            <h3 class="text-sm font-semibold text-ink">Special requests</h3>
+            <textarea
+              v-model="requests"
+              rows="3"
+              maxlength="2000"
+              placeholder="Late check-in, high floor, allergies…"
+              class="mt-3 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+            />
+            <div class="mt-2 flex justify-end">
+              <button
+                type="button"
+                :disabled="saving || requests.trim() === (detail.special_requests ?? '').trim()"
+                class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                @click="saveRequests"
+              >
+                {{ saving ? 'Saving…' : 'Save requests' }}
+              </button>
+            </div>
+          </section>
+
+          <!-- Identity -->
+          <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-semibold text-ink">Identity</h3>
+              <span
+                class="rounded-full px-3 py-1 text-xs"
+                :class="detail.id_on_file ? 'bg-emerald-50 text-emerald-800' : 'bg-gray-100 text-muted'"
+              >
+                {{ detail.id_on_file ? 'ID on file' : 'Pre-check-in: not started' }}
+              </span>
+            </div>
+            <p v-if="!detail.id_on_file" class="mt-3 text-sm text-amber-700">No ID document on file.</p>
+            <button type="button" disabled title="Not built yet" :class="[disabledButton, 'mt-3']">Add photo</button>
+          </section>
+
+          <!-- Instructions -->
+          <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+            <h3 class="text-sm font-semibold text-ink">Instructions</h3>
+            <ul v-if="detail.instructions.length" class="mt-3 divide-y divide-brand-line text-sm">
+              <li v-for="item in detail.instructions" :key="item.id" class="py-2">
+                <label class="flex items-start gap-2">
+                  <input type="checkbox" :checked="item.done" class="mt-1" @change="toggleInstruction(item)" />
+                  <span :class="item.done ? 'text-muted line-through' : 'text-ink'">
+                    <span class="text-xs text-muted">{{ item.department }}</span> · {{ item.instruction }}
+                  </span>
+                </label>
+              </li>
+            </ul>
+            <p v-else class="mt-3 text-sm text-muted">No instructions yet.</p>
+            <form class="mt-3 flex flex-wrap gap-2" @submit.prevent="addInstruction">
+              <select
+                v-model="instructionDepartment"
+                aria-label="Department"
+                class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line"
+              >
+                <option v-for="department in instructionDepartments" :key="department" :value="department">{{ department }}</option>
+              </select>
+              <input
+                v-model="instructionText"
+                type="text"
+                maxlength="500"
+                placeholder="Add an instruction…"
+                class="min-w-0 flex-1 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line"
+              />
+              <button
+                type="submit"
+                :disabled="savingInstruction || instructionText.trim() === ''"
+                class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {{ savingInstruction ? 'Adding…' : 'Add' }}
+              </button>
+            </form>
+          </section>
+
+          <!-- Registration card -->
+          <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-semibold text-ink">Registration card</h3>
+              <button type="button" :class="disabledButton" @click="registrationOpen = true">Print</button>
+            </div>
+          </section>
+        </template>
+      </div>
+
+      <footer class="flex items-center justify-between gap-3 border-t border-brand-line px-6 py-4">
+        <button
+          v-if="detail?.status === 'Checked In'"
+          type="button"
+          class="inline-flex items-center gap-2 text-sm text-brand hover:underline"
+          @click="transferOpen = true"
+        >
+          <Icon name="bed" /> Change room
+        </button>
+        <span v-else />
+
+        <div class="flex items-center gap-2">
+          <button type="button" :class="disabledButton" :disabled="!detail" @click="registrationOpen = true">Registration card</button>
+          <button
+            v-if="detail?.status === 'Confirmed'"
+            type="button"
+            class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+            @click="checkInOpen = true"
+          >
+            Check in
+          </button>
+          <button
+            v-if="detail?.status === 'Checked In'"
+            type="button"
+            class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+            @click="checkOutOpen = true"
+          >
+            Check out
+          </button>
+          <button type="button" :class="disabledButton" @click="emit('close')">Close</button>
+        </div>
+      </footer>
+    </aside>
+
+    <CheckInSidebar
+      v-if="checkInOpen && detail && propertyId !== null"
+      :property-id="propertyId"
+      :detail="detail"
+      :currency="currency"
+      @close="checkInOpen = false"
+      @changed="fetchDetail"
+      @checked-in="onCheckedIn"
+    />
+    <RoomTransferDialog
+      v-if="transferOpen && detail && propertyId !== null"
+      :property-id="propertyId"
+      :reservation-id="detail.id"
+      :current-room="detail.room.number"
+      @close="transferOpen = false"
+      @transferred="onTransferred"
+    />
+    <CheckOutDialog
+      v-if="checkOutOpen && detail && propertyId !== null"
+      :property-id="propertyId"
+      :detail="detail"
+      :currency="currency"
+      @close="checkOutOpen = false"
+      @checked-out="onCheckedOut"
+    />
+    <RegistrationCardDialog v-if="registrationOpen && detail" :detail="detail" :currency="currency" @close="registrationOpen = false" />
+  </template>
+</template>

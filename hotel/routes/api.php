@@ -1,0 +1,300 @@
+<?php
+
+use App\Http\Controllers\Audit\AuditLogController;
+use App\Http\Controllers\Auth\AuthenticatedTokenController;
+use App\Http\Controllers\Auth\CurrentUserController;
+use App\Http\Controllers\Auth\RegisteredUserController;
+use App\Http\Controllers\BusinessDate\BusinessDateController;
+use App\Http\Controllers\Config\ConfigController;
+use App\Http\Controllers\FoodAndBeverage\IngredientController;
+use App\Http\Controllers\FoodAndBeverage\KitchenDisplayController;
+use App\Http\Controllers\FoodAndBeverage\KitchenInventoryController;
+use App\Http\Controllers\FoodAndBeverage\MenuController;
+use App\Http\Controllers\FoodAndBeverage\OutletController;
+use App\Http\Controllers\FoodAndBeverage\RestaurantPosController;
+use App\Http\Controllers\FrontDesk\CheckInDetailsController;
+use App\Http\Controllers\FrontDesk\FolioController;
+use App\Http\Controllers\FrontDesk\GroupBookingController;
+use App\Http\Controllers\FrontDesk\GuestController;
+use App\Http\Controllers\FrontDesk\NightAuditController;
+use App\Http\Controllers\FrontDesk\ReservationController;
+use App\Http\Controllers\FrontDesk\RoomController;
+use App\Http\Controllers\FrontDesk\RoomTransferController;
+use App\Http\Controllers\Hotel\HotelSummaryController;
+use App\Http\Controllers\Hotel\StaffController;
+use App\Http\Controllers\Housekeeping\HousekeepingBoardController;
+use App\Http\Controllers\Housekeeping\HousekeepingTaskController;
+use App\Http\Controllers\Housekeeping\LaundryController;
+use App\Http\Controllers\Housekeeping\LostAndFoundController;
+use App\Http\Controllers\Housekeeping\MaintenanceRequestController;
+use App\Http\Controllers\Properties\PropertyController;
+use App\Http\Controllers\RoleProfiles\RoleProfileController;
+use App\Http\Controllers\Roles\PermissionController;
+use App\Http\Controllers\Roles\RoleController;
+use App\Http\Controllers\Users\UserController;
+use App\Http\Controllers\Users\UserPropertyController;
+use App\Http\Controllers\Users\UserRoleController;
+use Illuminate\Support\Facades\Route;
+
+Route::get('/health', function () {
+    return response()->json([
+        'status' => 'success',
+        'message' => 'API is running',
+    ]);
+});
+
+Route::prefix('auth')->name('auth.')->group(function () {
+    Route::post('/register', [RegisteredUserController::class, 'store'])
+        ->middleware('throttle:10,1')
+        ->name('register');
+    Route::post('/login', [AuthenticatedTokenController::class, 'store'])->name('login');
+
+    Route::middleware('auth:sanctum')->group(function () {
+        Route::post('/logout', [AuthenticatedTokenController::class, 'destroy'])->name('logout');
+        Route::get('/me', CurrentUserController::class)->name('me');
+    });
+});
+
+// Staff accounts
+Route::middleware(['auth:sanctum', 'permission:users.view'])->prefix('users')->name('users.')->group(function () {
+    Route::get('/', [UserController::class, 'index'])->name('index');
+    Route::get('/{user}', [UserController::class, 'show'])->name('show');
+});
+
+Route::middleware(['auth:sanctum', 'permission:users.manage'])->prefix('users')->name('users.')->group(function () {
+    Route::post('/', [UserController::class, 'store'])->name('store');
+    Route::patch('/{user}', [UserController::class, 'update'])->name('update');
+    Route::post('/{user}/password', [UserController::class, 'resetPassword'])->name('password');
+});
+
+Route::middleware(['auth:sanctum', 'permission:users.assign_roles'])->prefix('users')->name('users.')->group(function () {
+    Route::put('/{user}/roles', [UserRoleController::class, 'sync'])->name('roles');
+    Route::post('/{user}/role-profile', [UserRoleController::class, 'applyProfile'])->name('role-profile');
+    Route::put('/{user}/properties', [UserPropertyController::class, 'sync'])->name('properties');
+});
+
+// Roles, permissions and role profiles
+Route::middleware(['auth:sanctum', 'permission:roles.view'])->group(function () {
+    Route::get('/permissions', [PermissionController::class, 'index'])->name('permissions.index');
+    Route::get('/roles', [RoleController::class, 'index'])->name('roles.index');
+    Route::get('/roles/{role}', [RoleController::class, 'show'])->name('roles.show');
+    Route::get('/role-profiles', [RoleProfileController::class, 'index'])->name('role-profiles.index');
+    Route::get('/role-profiles/{roleProfile}', [RoleProfileController::class, 'show'])->name('role-profiles.show');
+});
+
+Route::middleware(['auth:sanctum', 'permission:roles.manage'])->group(function () {
+    Route::post('/roles', [RoleController::class, 'store'])->name('roles.store');
+    Route::patch('/roles/{role}', [RoleController::class, 'update'])->name('roles.update');
+    Route::delete('/roles/{role}', [RoleController::class, 'destroy'])->name('roles.destroy');
+    Route::post('/role-profiles', [RoleProfileController::class, 'store'])->name('role-profiles.store');
+    Route::patch('/role-profiles/{roleProfile}', [RoleProfileController::class, 'update'])->name('role-profiles.update');
+});
+
+// Properties
+Route::middleware(['auth:sanctum', 'permission:properties.view'])->prefix('properties')->name('properties.')->group(function () {
+    Route::get('/', [PropertyController::class, 'index'])->name('index');
+    Route::get('/{property}', [PropertyController::class, 'show'])->middleware('property.access')->name('show');
+});
+
+Route::middleware(['auth:sanctum', 'permission:properties.manage'])->prefix('properties')->name('properties.')->group(function () {
+    Route::post('/', [PropertyController::class, 'store'])->name('store');
+    Route::patch('/{property}', [PropertyController::class, 'update'])->middleware('property.access')->name('update');
+});
+
+// Business date (per property)
+Route::middleware(['auth:sanctum', 'permission:business_date.view', 'property.access'])
+    ->prefix('properties/{property}/business-date')
+    ->name('business-date.')
+    ->group(function () {
+        Route::get('/', [BusinessDateController::class, 'show'])->name('show');
+    });
+
+Route::middleware(['auth:sanctum', 'permission:business_date.advance', 'property.access'])
+    ->prefix('properties/{property}/business-date')
+    ->name('business-date.')
+    ->group(function () {
+        Route::post('/advance', [BusinessDateController::class, 'advance'])->name('advance');
+    });
+
+Route::middleware(['auth:sanctum', 'permission:night_audit.close', 'property.access'])
+    ->prefix('properties/{property}/night-audit')
+    ->name('night-audit.')
+    ->group(function () {
+        Route::post('/close', [NightAuditController::class, 'close'])->name('close');
+    });
+
+// Audit log (read-only)
+Route::middleware(['auth:sanctum', 'permission:audit.view'])->group(function () {
+    Route::get('/audit-logs', [AuditLogController::class, 'index'])->name('audit-logs.index');
+});
+
+// Hotel configuration (per property). {resource} is a key from ConfigRegistry.
+Route::middleware(['auth:sanctum', 'permission:config.view'])->group(function () {
+    Route::get('/config/resources', [ConfigController::class, 'resources'])->name('config.resources');
+
+    Route::middleware('property.access')
+        ->prefix('properties/{property}/config/{resource}')
+        ->name('config.')
+        ->group(function () {
+            Route::get('/', [ConfigController::class, 'index'])->name('index');
+            Route::get('/{record}', [ConfigController::class, 'show'])->whereNumber('record')->name('show');
+        });
+});
+
+Route::middleware(['auth:sanctum', 'permission:config.manage', 'property.access'])
+    ->prefix('properties/{property}/config/{resource}')
+    ->name('config.')
+    ->group(function () {
+        Route::post('/', [ConfigController::class, 'store'])->name('store');
+        Route::patch('/{record}', [ConfigController::class, 'update'])->whereNumber('record')->name('update');
+        Route::delete('/{record}', [ConfigController::class, 'destroy'])->whereNumber('record')->name('destroy');
+    });
+
+// Hotel portal (per property)
+Route::middleware(['auth:sanctum', 'property.access'])->prefix('properties/{property}')->group(function () {
+    Route::get('/summary', HotelSummaryController::class)->name('hotel.summary');
+
+    Route::middleware('permission:front_desk.view')->group(function () {
+        Route::get('/reservations', [ReservationController::class, 'index'])->name('front-desk.reservations.index');
+        Route::get('/in-house', [ReservationController::class, 'inHouse'])->name('front-desk.in-house');
+        Route::get('/room-types', [ReservationController::class, 'roomTypes'])->name('front-desk.room-types');
+        Route::get('/booking-options', [ReservationController::class, 'bookingOptions'])->name('front-desk.booking-options');
+        Route::get('/guests', [GuestController::class, 'index'])->name('front-desk.guests.index');
+        Route::get('/guests/lookup', [GuestController::class, 'lookup'])->name('front-desk.guests.lookup');
+        Route::get('/group-bookings', [GroupBookingController::class, 'index'])->name('front-desk.group-bookings.index');
+        Route::post('/group-bookings', [GroupBookingController::class, 'store'])->name('front-desk.group-bookings.store');
+        Route::get('/group-bookings/{group}', [GroupBookingController::class, 'show'])->whereNumber('group')->name('front-desk.group-bookings.show');
+        Route::post('/group-bookings/{group}/check-in', [GroupBookingController::class, 'checkIn'])->whereNumber('group')->name('front-desk.group-bookings.check-in');
+        Route::get('/folios', [FolioController::class, 'index'])->name('front-desk.folios.index');
+        Route::get('/folios/{folio}', [FolioController::class, 'show'])->whereNumber('folio')->name('front-desk.folios.show');
+        Route::post('/folios/{folio}/charges', [FolioController::class, 'postCharge'])->whereNumber('folio')->name('front-desk.folios.charges');
+        Route::post('/folios/{folio}/payments', [FolioController::class, 'recordPayment'])->whereNumber('folio')->name('front-desk.folios.payments');
+        Route::post('/reservations', [ReservationController::class, 'store'])->name('front-desk.reservations.store');
+        Route::post('/reservations/room-assignments', [ReservationController::class, 'assignRooms'])->name('front-desk.reservations.assign-rooms');
+        Route::patch('/reservations/{reservation}/times', [ReservationController::class, 'updateTimes'])->whereNumber('reservation')->name('front-desk.reservations.times');
+        Route::patch('/rooms/{room}/housekeeping', [RoomController::class, 'updateHousekeeping'])->whereNumber('room')->name('front-desk.rooms.housekeeping');
+        Route::post('/reservations/{reservation}/check-in', [ReservationController::class, 'checkIn'])->whereNumber('reservation')->name('front-desk.reservations.check-in');
+        Route::get('/reservations/{reservation}', [ReservationController::class, 'show'])->whereNumber('reservation')->name('front-desk.reservations.show');
+        Route::patch('/reservations/{reservation}/special-requests', [ReservationController::class, 'updateSpecialRequests'])->whereNumber('reservation')->name('front-desk.reservations.special-requests');
+        Route::patch('/reservations/{reservation}/identity', [CheckInDetailsController::class, 'updateIdentity'])->whereNumber('reservation')->name('front-desk.reservations.identity');
+        Route::put('/reservations/{reservation}/occupants', [CheckInDetailsController::class, 'syncOccupants'])->whereNumber('reservation')->name('front-desk.reservations.occupants');
+        Route::patch('/reservations/{reservation}/charges-allowed', [CheckInDetailsController::class, 'updateChargesAllowed'])->whereNumber('reservation')->name('front-desk.reservations.charges-allowed');
+        Route::post('/reservations/{reservation}/security-deposit', [CheckInDetailsController::class, 'recordSecurityDeposit'])->whereNumber('reservation')->name('front-desk.reservations.security-deposit');
+        Route::get('/reservations/{reservation}/room-transfer-options', [RoomTransferController::class, 'options'])->whereNumber('reservation')->name('front-desk.reservations.room-transfer-options');
+        Route::post('/reservations/{reservation}/room-transfer', [RoomTransferController::class, 'transfer'])->whereNumber('reservation')->name('front-desk.reservations.room-transfer');
+        Route::post('/reservations/{reservation}/check-out', [ReservationController::class, 'checkOut'])->whereNumber('reservation')->name('front-desk.reservations.check-out');
+        Route::post('/reservations/{reservation}/instructions', [ReservationController::class, 'addInstruction'])->whereNumber('reservation')->name('front-desk.reservations.instructions.store');
+        Route::patch('/reservations/{reservation}/instructions/{instruction}', [ReservationController::class, 'setInstructionDone'])->whereNumber(['reservation', 'instruction'])->name('front-desk.reservations.instructions.done');
+    });
+
+    // Housekeeping portal. Supervisor-only actions also check housekeeping.supervise in the controller.
+    Route::middleware('permission:housekeeping.view')->prefix('housekeeping')->name('housekeeping.')->group(function () {
+        Route::get('/board', [HousekeepingBoardController::class, 'board'])->name('board');
+        Route::get('/summary', [HousekeepingBoardController::class, 'summary'])->name('summary');
+        Route::get('/housekeepers', [HousekeepingBoardController::class, 'housekeepers'])->name('housekeepers');
+        Route::get('/tasks', [HousekeepingTaskController::class, 'index'])->name('tasks.index');
+        Route::get('/lost-and-found', [LostAndFoundController::class, 'index'])->name('lost-and-found.index');
+        Route::get('/maintenance', [MaintenanceRequestController::class, 'index'])->name('maintenance.index');
+        Route::get('/laundry', [LaundryController::class, 'index'])->name('laundry.index');
+        Route::get('/laundry/rates', [LaundryController::class, 'rates'])->name('laundry.rates');
+
+        Route::middleware('permission:housekeeping.update')->group(function () {
+            Route::patch('/rooms/{room}/status', [HousekeepingBoardController::class, 'updateStatus'])->whereNumber('room')->name('rooms.status');
+            Route::post('/tasks', [HousekeepingTaskController::class, 'store'])->name('tasks.store');
+            Route::post('/tasks/stayovers', [HousekeepingTaskController::class, 'queueStayovers'])->name('tasks.stayovers');
+            Route::post('/tasks/{task}/take', [HousekeepingTaskController::class, 'take'])->whereNumber('task')->name('tasks.take');
+            Route::post('/tasks/{task}/decline', [HousekeepingTaskController::class, 'decline'])->whereNumber('task')->name('tasks.decline');
+            Route::post('/tasks/{task}/start', [HousekeepingTaskController::class, 'start'])->whereNumber('task')->name('tasks.start');
+            Route::post('/tasks/{task}/complete', [HousekeepingTaskController::class, 'complete'])->whereNumber('task')->name('tasks.complete');
+            Route::post('/tasks/{task}/fail', [HousekeepingTaskController::class, 'fail'])->whereNumber('task')->name('tasks.fail');
+            Route::patch('/tasks/{task}/assign', [HousekeepingTaskController::class, 'assign'])->whereNumber('task')->name('tasks.assign');
+            Route::post('/lost-and-found', [LostAndFoundController::class, 'store'])->name('lost-and-found.store');
+            Route::patch('/lost-and-found/{item}', [LostAndFoundController::class, 'update'])->whereNumber('item')->name('lost-and-found.update');
+            Route::post('/maintenance', [MaintenanceRequestController::class, 'store'])->name('maintenance.store');
+            Route::patch('/maintenance/{ticket}', [MaintenanceRequestController::class, 'update'])->whereNumber('ticket')->name('maintenance.update');
+            Route::post('/laundry', [LaundryController::class, 'store'])->name('laundry.store');
+            Route::post('/laundry/rates', [LaundryController::class, 'storeRate'])->name('laundry.rates.store');
+            Route::patch('/laundry/rates/{rate}', [LaundryController::class, 'updateRate'])->whereNumber('rate')->name('laundry.rates.update');
+            Route::post('/laundry/{order}/advance', [LaundryController::class, 'advance'])->whereNumber('order')->name('laundry.advance');
+            Route::post('/laundry/{order}/deliver', [LaundryController::class, 'deliver'])->whereNumber('order')->name('laundry.deliver');
+            Route::post('/laundry/{order}/cancel', [LaundryController::class, 'cancel'])->whereNumber('order')->name('laundry.cancel');
+        });
+    });
+
+    // Food and beverage portal: the restaurant point of sale. Every action needs fb.view for now.
+    Route::middleware('permission:fb.view')
+        ->prefix('fb/pos')
+        ->name('fb.pos.')
+        ->group(function () {
+            Route::get('/menu', [RestaurantPosController::class, 'menu'])->name('menu');
+            Route::get('/rooms', [RestaurantPosController::class, 'rooms'])->name('rooms');
+            Route::get('/checks', [RestaurantPosController::class, 'checks'])->name('checks.index');
+            Route::post('/checks', [RestaurantPosController::class, 'store'])->name('checks.store');
+            Route::get('/checks/{check}', [RestaurantPosController::class, 'show'])->whereNumber('check')->name('checks.show');
+            Route::post('/checks/{check}/items', [RestaurantPosController::class, 'addItem'])->whereNumber('check')->name('checks.items.store');
+            Route::patch('/checks/{check}/items/{item}', [RestaurantPosController::class, 'updateItem'])->whereNumber(['check', 'item'])->name('checks.items.update');
+            Route::delete('/checks/{check}/items/{item}', [RestaurantPosController::class, 'removeItem'])->whereNumber(['check', 'item'])->name('checks.items.destroy');
+            Route::post('/checks/{check}/kot', [RestaurantPosController::class, 'sendKot'])->whereNumber('check')->name('checks.kot');
+            Route::post('/checks/{check}/settle', [RestaurantPosController::class, 'settle'])->whereNumber('check')->name('checks.settle');
+        });
+
+    Route::middleware('permission:fb.view')
+        ->prefix('fb/outlets')
+        ->name('fb.outlets.')
+        ->group(function () {
+            Route::get('/', [OutletController::class, 'index'])->name('index');
+            Route::post('/', [OutletController::class, 'store'])->name('store');
+            Route::patch('/{outlet}', [OutletController::class, 'update'])->whereNumber('outlet')->name('update');
+        });
+
+    Route::middleware('permission:fb.view')
+        ->prefix('fb/menu')
+        ->name('fb.menu.')
+        ->group(function () {
+            Route::get('/items', [MenuController::class, 'index'])->name('items.index');
+            Route::post('/items', [MenuController::class, 'store'])->name('items.store');
+            Route::patch('/items/{item}', [MenuController::class, 'update'])->whereNumber('item')->name('items.update');
+        });
+
+    Route::middleware('permission:fb.view')
+        ->prefix('fb/ingredients')
+        ->name('fb.ingredients.')
+        ->group(function () {
+            Route::get('/', [IngredientController::class, 'index'])->name('index');
+            Route::post('/', [IngredientController::class, 'store'])->name('store');
+            Route::patch('/{ingredient}', [IngredientController::class, 'update'])->whereNumber('ingredient')->name('update');
+        });
+
+    Route::middleware('permission:fb.view')
+        ->prefix('fb/inventory')
+        ->name('fb.inventory.')
+        ->group(function () {
+            Route::get('/stock', [KitchenInventoryController::class, 'index'])->name('stock.index');
+            Route::post('/stock/{ingredient}/receive', [KitchenInventoryController::class, 'receive'])->whereNumber('ingredient')->name('stock.receive');
+            Route::post('/stock/{ingredient}/wastage', [KitchenInventoryController::class, 'wastage'])->whereNumber('ingredient')->name('stock.wastage');
+            Route::post('/stock/{ingredient}/count', [KitchenInventoryController::class, 'count'])->whereNumber('ingredient')->name('stock.count');
+            Route::put('/stock/{ingredient}/par', [KitchenInventoryController::class, 'par'])->whereNumber('ingredient')->name('stock.par');
+            Route::get('/stock/{ingredient}/ledger', [KitchenInventoryController::class, 'ledger'])->whereNumber('ingredient')->name('stock.ledger');
+        });
+
+    Route::middleware('permission:fb.view')
+        ->prefix('fb/kitchen')
+        ->name('fb.kitchen.')
+        ->group(function () {
+            Route::get('/tickets', [KitchenDisplayController::class, 'tickets'])->name('tickets.index');
+            Route::post('/tickets/{check}/serve', [KitchenDisplayController::class, 'serve'])->whereNumber('check')->name('tickets.serve');
+        });
+
+    Route::middleware('permission:staff.view')->group(function () {
+        Route::get('/staff', [StaffController::class, 'index'])->name('staff.index');
+        Route::get('/assignable-roles', [StaffController::class, 'assignableRoles'])->name('staff.assignable-roles');
+    });
+
+    Route::middleware('permission:staff.manage')->group(function () {
+        Route::post('/staff', [StaffController::class, 'store'])->name('staff.store');
+        Route::patch('/staff/{user}', [StaffController::class, 'update'])->name('staff.update');
+        Route::put('/staff/{user}/roles', [StaffController::class, 'syncRoles'])->name('staff.roles');
+        Route::post('/staff/{user}/password', [StaffController::class, 'resetPassword'])->name('staff.password');
+        Route::delete('/staff/{user}', [StaffController::class, 'destroy'])->name('staff.destroy');
+    });
+});

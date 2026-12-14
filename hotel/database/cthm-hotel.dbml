@@ -1,0 +1,3581 @@
+// cthm-hotel database, ported from Kamra PMS (Apache-2.0)
+// Generated from hotel/database/migrations. 138 hotel tables + users.
+
+Project cthm_hotel {
+  database_type: 'MySQL'
+  Note: 'Hotel PMS schema for cthm-hotel (Laravel)'
+}
+
+Table users {
+  id bigint [pk, increment]
+  name varchar [not null]
+  email varchar [not null, unique]
+  password varchar [not null]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Laravel default users table'
+}
+
+Table properties {
+  id bigint [pk, increment]
+  property_name varchar(255) [not null, unique]
+  legal_name varchar(255)
+  short_code varchar(255) [unique]
+  property_kind varchar(140) [default: 'Hotel', note: 'one of: Hotel | Short Term Rental']
+  phone varchar(255)
+  email varchar(255)
+  website varchar(255)
+  address_line varchar(255)
+  city varchar(255)
+  state varchar(255)
+  country varchar(255) [default: 'India']
+  pincode varchar(255)
+  timezone varchar(255) [default: 'Asia/Kolkata']
+  currency varchar(3) [default: 'INR', note: 'Currency name']
+  checkin_time time [default: '14:00:00']
+  checkout_time time [default: '11:00:00']
+  auto_check_in boolean [default: false]
+  auto_check_out boolean [default: false]
+  minimum_nights int [default: 1]
+  booking_mode varchar(140) [default: 'Instant', note: 'one of: Instant | Request to Book']
+  hold_minutes int [default: 120]
+  security_deposit_amount decimal(18,2) [default: 5000]
+  cleaning_fee decimal(18,2) [default: 0]
+  cleaning_fee_taxable boolean [default: true]
+  room_levy_label varchar(255)
+  room_levy_percent decimal(9,4) [default: 0]
+  room_levy_basis varchar(140) [default: 'Percent of room rate', note: 'one of: Percent of room rate | Per person per night | Per night']
+  room_levy_amount decimal(18,2)
+  room_levy_max_nights int
+  room_levy_children_exempt boolean [default: false]
+  room_levy_child_exempt_age int [default: 0]
+  room_levy_taxable boolean [default: true]
+  rates_include_levy boolean [default: false]
+  levy_room_only boolean [default: true]
+  whole_price_follows_dates boolean [default: true]
+  default_company_billing varchar(140) [default: 'Room and F&B (liquor to guest)', note: 'one of: Room and F&B (liquor to guest) | Room only | Everything except liquor | Nothing (guest pays unless rules say so)']
+  access_instructions text
+  require_precheckin_for_access boolean [default: false]
+  hourly_view_start time [default: '06:00:00']
+  hourly_view_end time [default: '23:00:00']
+  auto_send_checkin_links boolean [default: false]
+  gstin varchar(255)
+  permit_id varchar(255)
+  invoice_footer text
+  disabled boolean [default: false]
+  locale varchar(255) [default: 'en-IN']
+  gst_mode varchar(140) [default: 'Slab', note: 'one of: Slab | Fixed']
+  gst_slab_threshold decimal(18,2) [default: 7500]
+  gst_rate_low decimal(9,4) [default: 5]
+  gst_rate_high decimal(9,4) [default: 18]
+  rates_include_tax boolean [default: false]
+  enabled_modules text
+  booking_engine_enabled boolean [default: true]
+  booking_payment_mode varchar(140) [default: 'Pay at hotel', note: 'one of: Pay at hotel | Advance percent | Registration fee | Full online']
+  advance_percent decimal(9,4)
+  registration_fee decimal(18,2)
+  require_cashier_pin boolean [default: false]
+  petty_cash_float decimal(18,2) [default: 0]
+  business_date date
+  showcase_description text
+  hero_image varchar(2048) [note: 'file path']
+  star_category varchar(140) [note: 'one of: 1 Star | 2 Star | 3 Star | 4 Star | 5 Star | Boutique | Homestay']
+  google_reviews_url varchar(255)
+  tripadvisor_url varchar(255)
+  property_amenities text
+  logo_url varchar(2048) [note: 'file path']
+  brand_accent varchar(255) [default: '#0f6b54']
+  id_retention varchar(140) [default: 'Verify & Discard', note: 'one of: Store | Verify & Discard']
+  guest_retention_months int [default: 36]
+  message_retention_days int [default: 90]
+  privacy_contact varchar(255)
+  sell_message text
+  free_cancel_days int [default: 1]
+  cancellation_fee varchar(140) [default: 'First Night', note: 'one of: None | First Night | Full Stay']
+  no_show_charge varchar(140) [default: 'First Night', note: 'one of: None | First Night | Full Stay']
+  no_show_timing varchar(140) [default: 'At audit for arrival date', note: 'one of: At audit for arrival date | One day later']
+  protect_late_arrivals boolean [default: true]
+  waive_no_show_fee_for_ota boolean [default: true]
+  no_show_credit_default varchar(140) [default: 'Refund', note: 'one of: Refund | Keep as forfeited deposit']
+  non_guaranteed_release_time time
+  deposit_pct decimal(9,4) [default: 0]
+  driving_directions text
+  latitude decimal(18,6)
+  longitude decimal(18,6)
+  house_rules text
+  pets_policy text
+  pets_allowed boolean [default: false]
+  pet_charge decimal(18,2) [default: 0]
+  pet_charge_basis varchar(140) [default: 'Per stay', note: 'one of: Per stay | Per night']
+  children_policy text
+  extra_bed_policy text
+  meta_title varchar(255)
+  meta_description text
+  booking_language varchar(255)
+  og_image varchar(2048) [note: 'file path']
+  page_slug varchar(255)
+  ga4_measurement_id varchar(255)
+  meta_pixel_id varchar(255)
+  overbooking_pct decimal(9,4)
+  setup_wants text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Property (table).'
+}
+
+Table rate_plans {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  rate_plan_name varchar(255) [not null]
+  code varchar(255)
+  modifier_type varchar(140) [default: 'Percent', note: 'one of: Percent | Amount | Absolute']
+  modifier_value decimal(18,6)
+  cancellation_policy text
+  is_default boolean [default: false]
+  disabled boolean [default: false]
+  billing_basis varchar(140) [default: 'Nightly', note: 'one of: Nightly | Hourly | Block']
+  hourly_rate decimal(18,2)
+  min_hours decimal(18,6) [default: 1]
+  block_hours decimal(18,6) [default: 3]
+  block_rate decimal(18,2)
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id, code) [unique]
+  }
+
+  Note: 'Rate Plan (table).'
+}
+
+Table corporate_accounts {
+  id bigint [pk, increment]
+  company_name varchar(255) [not null, unique]
+  gstin varchar(255)
+  contact_name varchar(255)
+  contact_phone varchar(255)
+  contact_email varchar(255)
+  negotiated_rate_plan_id "bigint unsigned"
+  credit_allowed boolean [default: false]
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Corporate Account (table).'
+}
+
+Table city_ledger_accounts {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  company_id "bigint unsigned" [not null]
+  account_number varchar(255)
+  billing_address text
+  credit_limit decimal(18,2) [default: 0]
+  use_default_credit_days boolean [default: true]
+  credit_days int [default: 0]
+  balance decimal(18,2) [default: 0]
+  disabled boolean [default: false]
+  restricted boolean [default: false]
+  restricted_reason varchar(255)
+  idempotency_key varchar(255)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'City Ledger Account (table).'
+}
+
+Table discount_vouchers {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  voucher_code varchar(255) [not null]
+  discount_type varchar(140) [default: 'Percent', note: 'one of: Percent | Amount']
+  value decimal(18,6) [not null]
+  valid_from date
+  valid_to date
+  min_nights int [default: 1]
+  max_uses int [default: 0]
+  times_used int [default: 0]
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id, voucher_code) [unique]
+  }
+
+  Note: 'Discount Voucher (table).'
+}
+
+Table guests {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:G-{#####}']
+  first_name varchar(255) [not null]
+  last_name varchar(255)
+  full_name varchar(255)
+  phone varchar(255)
+  email varchar(255)
+  vip boolean [default: false]
+  id_type varchar(255)
+  id_number varchar(255)
+  id_place_of_issue varchar(255)
+  id_issue_date date
+  id_expiry_date date
+  nationality varchar(255)
+  guest_notes text
+  blacklisted boolean [default: false]
+  blacklist_reason text
+  address_line varchar(255)
+  city varchar(255)
+  id_file varchar(2048) [note: 'file path']
+  address_proof_file varchar(2048) [note: 'file path']
+  photo varchar(2048) [note: 'file path']
+  visa_type varchar(255)
+  visa_number varchar(255)
+  visa_expiry_date date
+  visa_file varchar(2048) [note: 'file path']
+  guest_category varchar(140) [default: 'Standard', note: 'one of: Standard | VIP | Corporate | Complimentary | Crew']
+  date_of_birth date
+  gender varchar(140) [note: 'one of: Male | Female | Other | Prefer not to say']
+  marketing_consent boolean [default: false]
+  marketing_consent_date datetime
+  marketing_consent_source varchar(140) [note: 'one of: Booking Page | Desk | WhatsApp Keyword']
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Guest (table).'
+}
+
+Table travel_agents {
+  id bigint [pk, increment]
+  agent_name varchar(255) [not null, unique]
+  agent_type varchar(140) [default: 'Travel Agent', note: 'one of: Travel Agent | OTA | Tour Operator | Corporate Desk']
+  commission_pct decimal(9,4)
+  contact_name varchar(255)
+  contact_phone varchar(255)
+  contact_email varchar(255)
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Travel Agent (table).'
+}
+
+Table itineraries {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:ITN-{YYYY}-{#####}']
+  guest_id "bigint unsigned" [not null]
+  guest_name varchar(255) [note: 'copied from guest.full_name']
+  company_id "bigint unsigned"
+  travel_agent_id "bigint unsigned"
+  booked_by_name varchar(255)
+  booked_by_phone varchar(255)
+  idempotency_key varchar(255) [unique]
+  notes text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Itinerary (table).'
+}
+
+Table meal_plans {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  code varchar(140) [not null, note: 'one of: EP | CP | MAP | AP']
+  label varchar(255)
+  price_per_adult decimal(18,2)
+  price_per_child decimal(18,2)
+  is_default boolean [default: false]
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id, code) [unique]
+  }
+
+  Note: 'Meal Plan (table).'
+}
+
+Table room_types {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  room_type_code varchar(255) [not null]
+  room_type_name varchar(255) [not null]
+  listing_slug varchar(255)
+  room_category varchar(140) [default: 'Private', note: 'one of: Villa | Private | Shared']
+  description text
+  location_name varchar(255)
+  location_slug varchar(255)
+  location_address text
+  google_maps_url varchar(255)
+  latitude decimal(18,6)
+  longitude decimal(18,6)
+  base_price decimal(18,2) [not null]
+  base_occupancy int [default: 2]
+  single_occupancy_price decimal(18,2)
+  extra_adult_price decimal(18,2)
+  extra_bed_price decimal(18,2)
+  max_extra_beds int [default: 0]
+  small_group_max_adults int
+  small_group_price_per_adult decimal(18,2)
+  small_group_days varchar(255)
+  small_group_whole_stay boolean [default: false]
+  room_levy_amount decimal(18,2)
+  free_child_age int [default: 5]
+  child_age_limit int [default: 11]
+  child_price decimal(18,2)
+  children_within_base_occupancy boolean [default: false]
+  tax_percent decimal(9,4)
+  adults_capacity int [default: 2]
+  children_capacity int [default: 1]
+  max_total_occupants int
+  bed_type varchar(140) [note: 'one of: King | Queen | Twin | Double | Single']
+  room_view varchar(255)
+  smoking_allowed boolean [default: false]
+  air_conditioning varchar(140) [default: 'Non AC', note: 'one of: AC | Non AC']
+  bathroom varchar(140) [default: 'Attached', note: 'one of: Attached | Common']
+  kitchen boolean [default: false]
+  amenities text
+  image varchar(2048) [note: 'file path']
+  disabled boolean [default: false]
+  overbooking_pct decimal(9,4)
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id, room_type_code) [unique]
+  }
+
+  Note: 'Room Type (table).'
+}
+
+Table rooms {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  room_number varchar(255) [not null]
+  room_type_id "bigint unsigned" [not null]
+  floor varchar(255)
+  housekeeping_status varchar(140) [default: 'Clean', note: 'one of: Clean | Dirty | Inspected | Ready | Out of Order']
+  occupancy_status varchar(140) [default: 'Vacant', note: 'one of: Vacant | Occupied']
+  notes text
+  accessible boolean [default: false]
+  accessibility_features text
+  connects_to_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id, room_number) [unique]
+  }
+
+  Note: 'Room (table).'
+}
+
+Table sellable_units {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  unit_name varchar(255) [not null]
+  unit_kind varchar(140) [not null, default: 'individual', note: 'one of: individual | whole_property | composite']
+  is_active boolean [default: true]
+  room_type_id "bigint unsigned" [not null]
+  competition_group varchar(255) [not null]
+  is_auto_assignable boolean [default: true]
+  base_occupancy int [default: 2]
+  max_occupants int
+  turnover_buffer_hours int [default: 0]
+  external_ids longtext
+  notes text
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id, unit_name) [unique]
+  }
+
+  Note: 'Sellable Unit (table).'
+}
+
+Table reservations {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:RES-{YYYY}-{#####}']
+  property_id "bigint unsigned" [not null]
+  guest_id "bigint unsigned" [not null]
+  guest_name varchar(255) [note: 'copied from guest.full_name']
+  status varchar(140) [default: 'Confirmed', note: 'one of: Waitlist | Inquiry | Quoted | Requested | Held | Pending Payment | Confirmed | Checked In | Checked Out | Cancelled | No Show']
+  source varchar(140) [default: 'Manual', note: 'one of: Manual | AI Agent | Phone | Walk-in | OTA | Website | PMS']
+  channel varchar(255)
+  source_tag varchar(255)
+  ota_ref varchar(255)
+  ota_live_key varchar(255) [unique]
+  idempotency_key varchar(255)
+  hold_expires_on datetime
+  room_type_id "bigint unsigned" [not null]
+  room_id "bigint unsigned"
+  sellable_unit_id "bigint unsigned"
+  check_in_date date [not null]
+  check_out_date date [not null]
+  nights int
+  adults int [default: 2]
+  children int [default: 0]
+  actual_check_in datetime
+  actual_check_out datetime
+  check_out_business_date date
+  booked_check_out_date date
+  early_departure_reason text
+  checked_in_by_id "bigint unsigned"
+  checked_in_at datetime
+  room_assigned_by_id "bigint unsigned"
+  room_assigned_at datetime
+  keys_issued_by_id "bigint unsigned"
+  keys_issued_at datetime
+  key_count int
+  key_cards text
+  room_charges_allowed boolean [default: true]
+  checkin_steps longtext
+  amount_before_tax decimal(18,2)
+  tax_amount decimal(18,2)
+  amount_after_tax decimal(18,2)
+  advance_paid decimal(18,2)
+  is_pay_at_hotel boolean [default: false]
+  special_requests text
+  booking_type varchar(140) [default: 'Individual', note: 'one of: Individual | Group | Corporate']
+  market_segment varchar(140) [note: 'one of: Corporate | Leisure | Group | MICE | Government | Wedding | Long Stay | Airline Crew | Complimentary | House Use']
+  company_id "bigint unsigned"
+  group_booking_id "bigint unsigned"
+  itinerary_id "bigint unsigned"
+  pays_own_charges boolean [default: false]
+  meal_plan_id "bigint unsigned"
+  rate_plan_id "bigint unsigned"
+  voucher_id "bigint unsigned"
+  discount_amount decimal(18,2)
+  voucher_cap decimal(18,2)
+  auto_price boolean [default: true]
+  agreed_rate decimal(18,2)
+  price_kept_for varchar(255)
+  is_day_use boolean [default: false]
+  planned_check_in_time time
+  planned_check_out_time time
+  precheckin_token varchar(255)
+  precheckin_status varchar(140) [default: 'Not Started', note: 'one of: Not Started | Submitted | Verified']
+  precheckin_on datetime
+  precheckin_signature longtext
+  precheckin_consent boolean [default: false]
+  id_document varchar(2048) [note: 'file path']
+  id_document_source varchar(140) [note: 'one of: Guest | Desk']
+  id_document_on datetime
+  id_document_discarded boolean [default: false]
+  precheckin_verified_by_id "bigint unsigned"
+  precheckin_verified_on datetime
+  precheckin_link_sent datetime
+  eta varchar(255)
+  late_arrival boolean [default: false]
+  travel_agent_id "bigint unsigned"
+  commission_amount decimal(18,2)
+  booked_by_name varchar(255)
+  booked_by_phone varchar(255)
+  booker_relation varchar(140) [note: 'one of: Assistant | Family | Company Travel Desk | Travel Agent | Other']
+  contact_preference varchar(140) [default: 'Guest', note: 'one of: Guest | Booker | Both']
+  cancellation_reason varchar(140) [note: 'one of: Guest request | Change of plans | Duplicate booking | Payment failed | Weather / travel disruption | Booked elsewhere | Other']
+  cancellation_note text
+  cancellation_number varchar(255)
+  cancellation_fee decimal(18,2)
+  cancelled_on datetime
+  advance_due decimal(18,2)
+  payment_policy varchar(255)
+  quote_snapshot longtext
+  rate_lock_key varchar(255)
+  access_released boolean [default: false]
+  access_released_on datetime
+  arrival_mode varchar(140) [note: 'one of: Air | Road | Rail | Sea | Own vehicle']
+  arrival_ref varchar(255)
+  arrival_datetime datetime
+  pickup_required boolean [default: false]
+  pickup_note varchar(255)
+  departure_mode varchar(140) [note: 'one of: Air | Road | Rail | Sea | Own vehicle']
+  departure_ref varchar(255)
+  departure_datetime datetime
+  drop_required boolean [default: false]
+  drop_note varchar(255)
+  purpose varchar(140) [note: 'one of: Leisure | Business | Event / Wedding | Medical | Pilgrimage | Crew | Other']
+  extra_beds int
+  over_capacity_guests int
+  over_capacity_charge decimal(18,2)
+  over_capacity_reason text
+  pets int [default: 0]
+  levy_exempt boolean [default: false]
+  infants int
+  valet_parking boolean [default: false]
+  early_checkin boolean [default: false]
+  late_checkout boolean [default: false]
+  needs_accessible boolean [default: false]
+  needs_connecting boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Reservation (table).'
+}
+
+Table room_blocks {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  room_id "bigint unsigned" [not null]
+  reason varchar(140) [not null, default: 'House Use', note: 'one of: House Use | VIP Hold | Owner | Maintenance | Other']
+  from_date date [not null]
+  to_date date [not null]
+  block_status varchar(140) [default: 'Active', note: 'one of: Active | Released']
+  note text
+  released_by_id "bigint unsigned"
+  released_on datetime
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Room Block (table).'
+}
+
+Table venues {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  venue_name varchar(255) [not null]
+  venue_code varchar(255)
+  venue_type varchar(140) [default: 'Banquet Hall', note: 'one of: Banquet Hall | Lawn | Poolside | Rooftop | Board Room | Conference Hall | Restaurant | Other']
+  capacity int
+  min_capacity int
+  area_sqft int
+  base_price decimal(18,2)
+  hourly_rate decimal(18,2)
+  min_hours decimal(18,6) [default: 4]
+  gst_rate decimal(9,4) [default: 18]
+  rates_include_tax boolean [default: false]
+  setup_styles text
+  floor_plan varchar(2048) [note: 'file path']
+  layout_note text
+  running_cost decimal(18,2)
+  amenities text
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id, venue_name) [unique]
+  }
+
+  Note: 'Venue (table).'
+}
+
+Table venue_bookings {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:EVT-{YYYY}-{####}']
+  property_id "bigint unsigned" [not null]
+  venue_id "bigint unsigned" [not null]
+  event_type varchar(140) [default: 'Wedding', note: 'one of: Wedding | Reception | Sangeet | Mehendi | Engagement | Conference | Seminar | Training | Product Launch | Birthday | Anniversary | Corporate Offsite | Exhibition | Other']
+  event_name varchar(255)
+  status varchar(140) [default: 'Enquiry', note: 'one of: Enquiry | Tentative | Confirmed | Completed | Cancelled | Lost']
+  enquiry_date date
+  source varchar(140) [default: 'Phone', note: 'one of: Walk-in | Phone | Email | Website | Referral | Travel Agent | Repeat Guest | Social | Other']
+  sales_owner_id "bigint unsigned"
+  follow_up_date date
+  tentative_until date
+  lost_reason text
+  event_date date [not null]
+  end_date date
+  start_time time
+  end_time time
+  session varchar(140) [note: 'one of: Morning | Afternoon | Evening | Full Day | Custom Hours']
+  billable_hours decimal(18,6)
+  setup_style varchar(140) [default: 'Round Table', note: 'one of: Theatre | Classroom | U-Shape | Boardroom | Cluster | Round Table | Herringbone | Floating | Custom']
+  setup_notes text
+  setup_from datetime
+  teardown_by datetime
+  customer_name varchar(255) [not null]
+  customer_id "bigint unsigned"
+  customer_phone varchar(255)
+  customer_email varchar(255)
+  customer_confirmed_on date
+  customer_confirm_channel varchar(140) [note: 'one of: Phone | Email | WhatsApp']
+  customer_confirm_outcome varchar(140) [note: 'one of: Confirmed | Changes Requested | Declined']
+  customer_confirm_notes text
+  company_id "bigint unsigned"
+  travel_agent_id "bigint unsigned"
+  billing_name varchar(255)
+  gstin varchar(255)
+  billing_address text
+  place_of_supply varchar(255)
+  attendees int
+  pax_guaranteed int
+  pax_actual int
+  rate_basis varchar(140) [default: 'Per Pax', note: 'one of: Per Pax | Per Plate | Lump Sum | Per Hour']
+  hall_deal varchar(140) [default: 'Hall & Food', note: 'one of: Hall & Food | Hall free over a minimum spend | Hall rent only | Food only']
+  minimum_fnb_spend decimal(18,2)
+  fnb_spend decimal(18,2)
+  hall_waived boolean [default: false]
+  green_room_id "bigint unsigned"
+  green_room_from date
+  green_room_to date
+  green_room_complimentary boolean [default: true]
+  green_room_block_id "bigint unsigned"
+  venue_rental_list decimal(18,2)
+  venue_rental decimal(18,2)
+  subtotal decimal(18,2)
+  discount_amount decimal(18,2)
+  service_charge_percent decimal(9,4)
+  service_charge decimal(18,2)
+  taxable_amount decimal(18,2)
+  tax_amount decimal(18,2)
+  grand_total decimal(18,2)
+  non_chargeable_value decimal(18,2)
+  food_cost decimal(18,2)
+  service_cost decimal(18,2)
+  total_cost decimal(18,2)
+  input_tax_credit decimal(18,2)
+  itc_eligible boolean [default: false]
+  net_cost decimal(18,2)
+  gross_margin decimal(18,2)
+  margin_percent decimal(9,4)
+  quoted_amount decimal(18,2)
+  advance_received decimal(18,2)
+  balance_due decimal(18,2)
+  quote_version int
+  quote_number varchar(255)
+  quote_sent_on date
+  quote_emailed_on datetime
+  quote_valid_till date
+  beo_number varchar(255)
+  beo_generated_on datetime
+  invoice_number varchar(255)
+  invoice_date date
+  contract_signed_on date
+  payment_terms_note text
+  folio_id "bigint unsigned"
+  posted_to_folio boolean [default: false]
+  refundable_deposit decimal(18,2)
+  deposit_held decimal(18,2)
+  damage_amount decimal(18,2)
+  damage_note text
+  deposit_refunded decimal(18,2)
+  closed_out_on datetime
+  closed_out_by_id "bigint unsigned"
+  tasting_status varchar(140) [note: 'one of: Requested | Scheduled | Done | Waived']
+  tasting_on datetime
+  tasting_pax int
+  tasting_chef_id "bigint unsigned"
+  tasting_invited_on datetime
+  tasting_notes text
+  wifi_ssid varchar(255)
+  wifi_password varchar(255)
+  speed_test_mbps decimal(18,6)
+  av_notes text
+  staff_male int
+  staff_female int
+  bar_setup varchar(140) [note: 'one of: No | Yes']
+  requirements text
+  beo_notes text
+  internal_notes text
+  group_booking_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Venue Booking (table).'
+}
+
+Table group_bookings {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:GRP-{YYYY}-{####}']
+  property_id "bigint unsigned" [not null]
+  group_name varchar(255) [not null]
+  company_id "bigint unsigned"
+  group_type varchar(140) [note: 'one of: Corporate | Wedding | Event | Tour | Other']
+  master_reservation_id "bigint unsigned"
+  master_pays varchar(140) [default: 'Nothing (guest pays unless rules say so)', note: 'one of: Room only | Room and F&B (liquor to guest) | Everything except liquor | Nothing (guest pays unless rules say so)']
+  check_in_date date [not null]
+  check_out_date date [not null]
+  status varchar(140) [default: 'Open', note: 'one of: Open | Confirmed | Cancelled']
+  notes text
+  cutoff_date date
+  attrition_pct decimal(9,4)
+  deposit_due decimal(18,2)
+  released_on datetime
+  event_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Group Booking (table).'
+}
+
+Table folios {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:FOLIO-{YYYY}-{#####}']
+  property_id "bigint unsigned" [not null]
+  reservation_id "bigint unsigned"
+  guest_id "bigint unsigned"
+  guest_name varchar(255) [note: 'copied from guest.full_name']
+  bill_to_name varchar(255)
+  billed_to_guest boolean [default: false]
+  billed_company_id "bigint unsigned"
+  status varchar(140) [default: 'Open', note: 'one of: Open | Closed']
+  opened_on datetime
+  closed_on datetime
+  invoice_number varchar(255)
+  charges_total decimal(18,2)
+  tax_total decimal(18,2)
+  rounding_adjustment decimal(18,2)
+  grand_total decimal(18,2)
+  payments_total decimal(18,2)
+  balance decimal(18,2)
+  folio_type varchar(140) [default: 'Guest', note: 'one of: Guest | Extra | Company | Group | Account']
+  payment_link_url varchar(255)
+  payment_link_id varchar(255)
+  payment_link_amount decimal(18,2)
+  group_booking_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Folio (table).'
+}
+
+Table reason_codes {
+  id bigint [pk, increment]
+  code varchar(255) [not null, unique]
+  description varchar(255) [not null]
+  category varchar(140) [not null, note: 'one of: Void | Adjust | Rate Change | Refund | Paid Out | NC | Payment Reversal | POS Refund']
+  requires_supervisor boolean [default: false]
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Reason Code (table).'
+}
+
+Table allowance_requests {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: ALW-.#####']
+  serial varchar(255) [unique]
+  property_id "bigint unsigned" [not null]
+  folio_id "bigint unsigned" [not null]
+  reservation_id "bigint unsigned"
+  kind varchar(140) [default: 'Allowance', note: 'one of: Allowance | Write Off']
+  city_ledger_account_id "bigint unsigned"
+  amount decimal(18,2) [not null]
+  gst_rate decimal(9,4)
+  reason_code_id "bigint unsigned"
+  reason text [not null]
+  status varchar(140) [default: 'Pending', note: 'one of: Pending | Approved | Rejected']
+  requested_by_id "bigint unsigned"
+  requested_on datetime
+  channel varchar(255)
+  decided_by_id "bigint unsigned"
+  decided_on datetime
+  decision_note text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Allowance Request (table).'
+}
+
+Table banquet_checklist_templates {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  department varchar(140) [not null, note: 'one of: Sales | Finance | Housekeeping | F&B | Engineering | HR']
+  event_type varchar(255)
+  enabled boolean [default: true]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Banquet Checklist Template (table).'
+}
+
+Table banquet_checklist_template_tasks {
+  id bigint [pk, increment]
+  banquet_checklist_template_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  title varchar(255) [not null]
+  due_offset_days int [default: 3]
+  sort_order int [default: 0]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Banquet Checklist Template Task (child rows of Banquet Checklist Template).'
+}
+
+Table banquet_dishes {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:BDISH-{#####}']
+  property_id "bigint unsigned" [not null]
+  dish_name varchar(255) [not null]
+  course_type varchar(140) [default: 'Main Course', note: 'one of: Welcome Drink | Starters | Soup | Salad | Main Course | Breads | Rice | Accompaniments | Live Counter | Dessert | Beverage | Other']
+  food_type varchar(140) [default: 'Veg', note: 'one of: Veg | Non-Veg | Jain | Vegan | Egg']
+  kitchen varchar(140) [default: 'Main Kitchen', note: 'one of: Main Kitchen | Tandoor | Chinese | Continental | Bakery | Cold Kitchen | Live Counter | Outsourced']
+  portion_per_pax decimal(18,6) [default: 1]
+  allergens varchar(255)
+  cost_per_portion decimal(18,2)
+  description text
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Banquet Dish (table).'
+}
+
+Table banquet_menus {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:BMENU-{#####}']
+  property_id "bigint unsigned" [not null]
+  menu_name varchar(255) [not null]
+  menu_code varchar(255)
+  meal_period varchar(140) [default: 'Dinner', note: 'one of: Breakfast | Brunch | Lunch | Hi-Tea | Dinner | All Day | Snacks']
+  food_type varchar(140) [default: 'Veg', note: 'one of: Veg | Non-Veg | Mixed | Jain | Vegan']
+  service_style varchar(140) [default: 'Buffet', note: 'one of: Buffet | Plated | Family Style | Live Counter | Boxed | Cocktail']
+  cuisine varchar(255)
+  rate_per_pax decimal(18,2) [not null]
+  min_pax int
+  gst_rate decimal(9,4) [default: 5]
+  rates_include_tax boolean [default: false]
+  inclusions text
+  exclusions text
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Banquet Menu (table).'
+}
+
+Table banquet_service_items {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:BSVC-{#####}']
+  property_id "bigint unsigned" [not null]
+  item_name varchar(255) [not null]
+  category varchar(140) [default: 'Audio Visual', note: 'one of: Audio Visual | Decor | Entertainment | Furniture & Setup | Staffing | Beverage | Alcohol | Accommodation | Stationery | Other']
+  uom varchar(140) [default: 'Per Event', note: 'one of: Per Event | Per Hour | Per Day | Per Pax | Per Unit']
+  stock_qty int
+  rate decimal(18,2)
+  cost_rate decimal(18,2)
+  cost_gst_rate decimal(9,4) [default: 18]
+  gst_rate decimal(9,4) [default: 18]
+  rates_include_tax boolean [default: false]
+  chargeable boolean [default: true]
+  is_alcohol boolean [default: false]
+  on_pack_list boolean [default: true]
+  description text
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Banquet Service Item (table).'
+}
+
+Table banquet_function_items {
+  id bigint [pk, increment]
+  venue_booking_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  item_type varchar(140) [not null, default: 'Other', note: 'one of: Venue Rental | Menu | Food & Beverage | Alcohol | Audio Visual | Decor | Entertainment | Furniture & Setup | Staffing | Accommodation | Stationery | Other']
+  item_name varchar(255) [not null]
+  banquet_menu_id "bigint unsigned"
+  service_item_id "bigint unsigned"
+  description text
+  qty decimal(18,6) [default: 1]
+  actual_qty decimal(18,6)
+  uom varchar(140) [default: 'Lot', note: 'one of: Pax | Hour | Day | Unit | Lot']
+  list_rate decimal(18,2)
+  rate decimal(18,2)
+  cost_rate decimal(18,2)
+  chargeable boolean [default: true]
+  is_alcohol boolean [default: false]
+  on_pack_list boolean [default: false]
+  amount decimal(18,2)
+  net_amount decimal(18,2)
+  rates_include_tax boolean [default: false]
+  tax_exempt boolean [default: false]
+  gst_rate decimal(9,4)
+  gst_amount decimal(18,2)
+  total decimal(18,2)
+  cost_amount decimal(18,2)
+  input_tax decimal(18,2)
+  notes varchar(255)
+  is_supplementary boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Banquet Function Item (child rows of Venue Booking).'
+}
+
+Table banquet_function_tasks {
+  id bigint [pk, increment]
+  venue_booking_id "bigint unsigned" [not null]
+  property_id "bigint unsigned" [not null]
+  department varchar(140) [not null, note: 'one of: Sales | Finance | Housekeeping | F&B | Engineering | HR']
+  title varchar(255) [not null]
+  due_date date
+  status varchar(140) [default: 'Open', note: 'one of: Open | Done']
+  completed_on datetime
+  completed_by_id "bigint unsigned"
+  template_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Banquet Function Task (table).'
+}
+
+Table banquet_menu_courses {
+  id bigint [pk, increment]
+  banquet_menu_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  course varchar(255) [not null]
+  dishes text
+  choice_of int
+  is_live_counter boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Banquet Menu Course (child rows of Banquet Menu).'
+}
+
+Table banquet_menu_dishes {
+  id bigint [pk, increment]
+  banquet_menu_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  course varchar(255) [not null]
+  dish_id "bigint unsigned" [not null]
+  dish_name varchar(255) [note: 'copied from dish.dish_name']
+  food_type varchar(255) [note: 'copied from dish.food_type']
+  is_default boolean [default: false]
+  supplement_per_pax decimal(18,2)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Banquet Menu Dish (child rows of Banquet Menu).'
+}
+
+Table banquet_open_items {
+  id bigint [pk, increment]
+  venue_booking_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  title varchar(255) [not null]
+  detail text
+  owner_side varchar(140) [default: 'Hotel', note: 'one of: Hotel | Client']
+  due_date date
+  price_impact decimal(18,2)
+  status varchar(140) [default: 'Open', note: 'one of: Open | Agreed | Dropped']
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Banquet Open Item (child rows of Venue Booking).'
+}
+
+Table banquet_payment_terms {
+  id bigint [pk, increment]
+  venue_booking_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  milestone varchar(255) [not null]
+  due_date date
+  percent decimal(9,4)
+  amount decimal(18,2)
+  status varchar(140) [default: 'Pending', note: 'one of: Pending | Overdue | Received | Waived']
+  received_on date
+  reference varchar(255)
+  payment_link_id varchar(255)
+  payment_link_url varchar(255)
+  guest_reminded_on date
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Banquet Payment Term (child rows of Venue Booking).'
+}
+
+Table banquet_quote_revisions {
+  id bigint [pk, increment]
+  venue_booking_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  version int
+  revised_on datetime
+  revised_by_id "bigint unsigned"
+  grand_total decimal(18,2)
+  pax int
+  change_note text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Banquet Quote Revision (child rows of Venue Booking).'
+}
+
+Table banquet_receipts {
+  id bigint [pk, increment]
+  venue_booking_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  receipt_date date
+  kind varchar(140) [default: 'Advance', note: 'one of: Advance | Payment | Security Deposit | Refund']
+  mode varchar(140) [default: 'Bank Transfer', note: 'one of: Cash | Card | UPI | QRIS | Alipay | WeChat Pay | Bank Transfer | Cheque | Other | Payment Link']
+  amount decimal(18,2)
+  reference varchar(255)
+  received_by_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Banquet Receipt (child rows of Venue Booking).'
+}
+
+Table banquet_selections {
+  id bigint [pk, increment]
+  venue_booking_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  banquet_menu_id "bigint unsigned" [not null]
+  course varchar(255)
+  dish_id "bigint unsigned"
+  dish_name varchar(255) [not null]
+  food_type varchar(255)
+  kitchen varchar(255)
+  supplement_per_pax decimal(18,2)
+  cost_per_portion decimal(18,2)
+  portion_per_pax decimal(18,6) [default: 1]
+  note varchar(255)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Banquet Selection (child rows of Venue Booking).'
+}
+
+Table cancellation_tiers {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  days_before int [not null]
+  charge_pct decimal(9,4) [not null]
+  label varchar(255)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Cancellation Tier (child rows of Property).'
+}
+
+Table cancelled_invoices {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  folio_id "bigint unsigned" [not null]
+  invoice_number varchar(255) [not null]
+  grand_total decimal(18,2)
+  cancelled_on datetime
+  reason text [not null]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Cancelled Invoice (table).'
+}
+
+Table cashiers {
+  id bigint [pk, increment]
+  cashier_id varchar(255) [not null, unique]
+  user_id "bigint unsigned" [not null]
+  property_id "bigint unsigned" [not null]
+  is_floating boolean [default: false]
+  disabled boolean [default: false]
+  max_cash_refund decimal(18,2) [default: 5000]
+  allowed_modes text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Cashier (table).'
+}
+
+Table kitchen_printers {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  printer_name varchar(255) [not null]
+  connection varchar(140) [default: 'Print station', note: 'one of: Print station | Direct IP']
+  paper_width varchar(140) [default: '80 mm', note: 'one of: 80 mm | 58 mm']
+  copies int [default: 1]
+  ip_address varchar(255)
+  port int [default: 9100]
+  fallback_printer_id "bigint unsigned"
+  disabled boolean [default: false]
+  last_seen datetime
+  last_printed datetime
+  last_error text
+  prints_kots boolean [default: true]
+  prints_bills boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id, printer_name) [unique]
+  }
+
+  Note: 'Kitchen Printer (table).'
+}
+
+Table pos_outlets {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  outlet_name varchar(255) [not null]
+  outlet_type varchar(140) [default: 'Restaurant', note: 'one of: Restaurant | Room Service | Bar | Spa | Shop | Other']
+  gst_rate decimal(9,4) [default: 5]
+  prices_include_tax boolean [default: false]
+  levy_label varchar(255)
+  levy_percent decimal(9,4) [default: 0]
+  levy_taxable boolean [default: true]
+  prices_include_levy boolean [default: false]
+  disabled boolean [default: false]
+  kot_mode varchar(140) [default: 'Use F&B setting', note: 'one of: Use F&B setting | Auto-accept and print | Kitchen presses Start']
+  logo varchar(2048) [note: 'file path']
+  receipt_design varchar(140) [default: 'Columns', note: 'one of: Columns | Stacked']
+  print_barcode boolean [default: true]
+  tables text
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id, outlet_name) [unique]
+  }
+
+  Note: 'POS Outlet (table).'
+}
+
+Table cashier_terminals {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  terminal_name varchar(255) [not null]
+  kind varchar(140) [default: 'Front Desk', note: 'one of: Front Desk | Restaurant | Bar | Spa | Cash Office | Other']
+  outlet_id "bigint unsigned"
+  default_float decimal(18,2)
+  disabled boolean [default: false]
+  bill_printer_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id, terminal_name) [unique]
+  }
+
+  Note: 'Cashier Terminal (table).'
+}
+
+Table cashier_sessions {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  cashier_id "bigint unsigned" [not null]
+  user_id "bigint unsigned" [not null]
+  business_date date [not null]
+  terminal varchar(255)
+  status varchar(140) [not null, default: 'Open', note: 'one of: Open | Closed']
+  opening_float decimal(18,2) [default: 0]
+  system_cash decimal(18,2) [default: 0]
+  system_card decimal(18,2) [default: 0]
+  system_upi decimal(18,2) [default: 0]
+  system_other decimal(18,2) [default: 0]
+  paid_outs decimal(18,2) [default: 0]
+  drops decimal(18,2) [default: 0]
+  petty_cash decimal(18,2) [default: 0]
+  expected_cash decimal(18,2) [default: 0]
+  counted_cash decimal(18,2)
+  variance decimal(18,2)
+  opened_at datetime
+  closed_at datetime
+  closed_by_id "bigint unsigned"
+  close_notes text
+  cashier_terminal_id "bigint unsigned"
+  outlet_id "bigint unsigned"
+  variance_status varchar(140) [note: 'one of: Needs Review | Approved']
+  variance_approved_by_id "bigint unsigned"
+  cash_count json
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Cashier Session (table).'
+}
+
+Table cash_transfers {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:CT-{####}']
+  property_id "bigint unsigned" [not null]
+  kind varchar(140) [not null, default: 'Drop', note: 'one of: Drop | Bank Deposit']
+  status varchar(140) [default: 'Pending', note: 'one of: Pending | Received | Rejected']
+  amount decimal(18,2) [not null]
+  business_date date
+  from_session_id "bigint unsigned"
+  from_terminal_id "bigint unsigned"
+  to_terminal_id "bigint unsigned"
+  requested_by_id "bigint unsigned"
+  requested_at datetime
+  received_by_id "bigint unsigned"
+  received_at datetime
+  notes text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Cash Transfer (table).'
+}
+
+Table cashier_pins {
+  id bigint [pk, increment]
+  user_id "bigint unsigned" [not null, unique]
+  pin text [not null, note: 'secret: store with the \'encrypted\' cast']
+  pin_attempts int [default: 0]
+  locked_until datetime
+  must_reset boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Cashier PIN (table).'
+}
+
+Table pos_orders {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:ORD-{YYYY}-{#####}']
+  property_id "bigint unsigned" [not null]
+  outlet_id "bigint unsigned" [not null]
+  status varchar(140) [default: 'Placed', note: 'one of: Placed | Confirmed | Preparing | Delivered | Cancelled']
+  source varchar(140) [default: 'Manual', note: 'one of: Manual | AI Agent | QR | Phone']
+  room_id "bigint unsigned"
+  reservation_id "bigint unsigned"
+  order_total decimal(18,2)
+  levy_label varchar(255)
+  levy_percent decimal(9,4)
+  levy_taxable boolean [default: true]
+  levy_amount decimal(18,2)
+  prices_include_tax boolean [default: false]
+  prices_include_levy boolean [default: false]
+  menu_discount decimal(18,2)
+  menu_total decimal(18,2)
+  menu_tax_percent decimal(9,4)
+  menu_tax decimal(18,2)
+  posted_to_folio boolean [default: false]
+  notes text
+  allergy_note varchar(255)
+  captain_id "bigint unsigned"
+  waiter varchar(255)
+  settled_by_id "bigint unsigned"
+  table_no varchar(255)
+  discount_amount decimal(18,2)
+  discount_reason varchar(255)
+  kot_fired boolean [default: false]
+  subtotal decimal(18,2)
+  order_type varchar(140) [default: 'Dine In', note: 'one of: Dine In | Room Service | Takeaway | Delivery']
+  kot_no int
+  accepted_at datetime
+  paid boolean [default: false]
+  payment_mode varchar(140) [note: 'one of: Cash | Card | UPI | QRIS | Alipay | WeChat Pay | Bank Transfer']
+  card_network varchar(140) [note: 'one of: Visa | Mastercard | RuPay | American Express | Diners Club | Discover | JCB | UnionPay | Maestro | Mir | Elo | Other']
+  card_last4 varchar(255)
+  paid_amount decimal(18,2)
+  paid_tax decimal(18,2)
+  refunded_amount decimal(18,2)
+  guests int
+  customer_name varchar(255)
+  customer_phone varchar(255)
+  delivery_address text
+  nc boolean [default: false]
+  nc_authorized_by varchar(255)
+  nc_note text
+  last_kot_ticket longtext
+  guest_id "bigint unsigned"
+  cancel_reason text
+  cancelled_by_id "bigint unsigned"
+  cancelled_at datetime
+  cancel_approved_by_id "bigint unsigned"
+  business_date date
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'POS Order (table).'
+}
+
+Table cashier_transactions {
+  id bigint [pk, increment]
+  session_id "bigint unsigned" [not null]
+  property_id "bigint unsigned" [not null]
+  kind varchar(140) [not null, note: 'one of: Payment | Refund | Paid Out | Drop | Petty Cash | Exchange']
+  mode varchar(140) [default: 'Cash', note: 'one of: Cash | Foreign Cash | Card | UPI | QRIS | Alipay | WeChat Pay | Bank Transfer | OTA Prepaid | Company Credit | Payment Link | Other']
+  amount decimal(18,2) [not null]
+  business_date date [not null]
+  folio_id "bigint unsigned"
+  pos_order_id "bigint unsigned"
+  reference varchar(255)
+  card_network varchar(140) [note: 'one of: Visa | Mastercard | RuPay | American Express | Diners Club | Discover | JCB | UnionPay | Maestro | Mir | Elo | Other']
+  card_last4 varchar(255)
+  posted_by_id "bigint unsigned" [not null]
+  posted_at datetime [not null]
+  notes text
+  outlet_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Cashier Transaction (table).'
+}
+
+Table city_ledger_entries {
+  id bigint [pk, increment]
+  account_id "bigint unsigned" [not null]
+  property_id "bigint unsigned" [not null]
+  posting_date date [not null]
+  kind varchar(140) [not null, note: 'one of: Invoice | Payment | Credit Note | Adjustment | Write Off']
+  folio_id "bigint unsigned"
+  invoice_number varchar(255)
+  invoice_date date
+  due_date date
+  debit decimal(18,2) [default: 0]
+  credit decimal(18,2) [default: 0]
+  reference varchar(255)
+  notes text
+  idempotency_key varchar(255)
+  received_on date
+  reverses_id "bigint unsigned"
+  disputed boolean [default: false]
+  dispute_note text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'City Ledger Entry (table).'
+}
+
+Table company_billing_rules {
+  id bigint [pk, increment]
+  corporate_account_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  charge_type varchar(140) [not null, note: 'one of: Room | Meal Plan | Food & Beverage | Minibar | Laundry | Spa | Early Check-in | Late Checkout | Discount | Misc']
+  pay_by varchar(140) [not null, default: 'Company', note: 'one of: Company | Guest']
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Company Billing Rule (child rows of Corporate Account).'
+}
+
+Table company_payment_requests {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: CLP-.#####']
+  property_id "bigint unsigned" [not null]
+  account_id "bigint unsigned" [not null]
+  company varchar(255)
+  amount decimal(18,2) [not null]
+  mode varchar(255)
+  reference varchar(255)
+  received_on date
+  allocations longtext
+  withholdings longtext
+  idempotency_key varchar(255)
+  status varchar(140) [default: 'Pending', note: 'one of: Pending | Confirmed | Rejected']
+  requested_by_id "bigint unsigned"
+  requested_on datetime
+  channel varchar(255)
+  decided_by_id "bigint unsigned"
+  decided_on datetime
+  decision_note text
+  payment_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Company Payment Request (table).'
+}
+
+Table credit_notes {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  folio_id "bigint unsigned" [not null]
+  original_invoice varchar(255) [not null]
+  credit_note_number varchar(255)
+  issue_date date [not null]
+  amount decimal(18,2) [not null]
+  tax_amount decimal(18,2) [default: 0]
+  reason text [not null]
+  status varchar(140) [default: 'Issued', note: 'one of: Issued | Cancelled']
+  issued_by_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Credit Note (table).'
+}
+
+Table daily_kpi_snapshots {
+  id bigint [pk, increment]
+  snapshot_key varchar(255) [unique]
+  property_id "bigint unsigned" [not null]
+  business_date date [not null]
+  occupancy_pct decimal(9,4)
+  adr decimal(18,2)
+  revpar decimal(18,2)
+  room_revenue decimal(18,2)
+  total_revenue decimal(18,2)
+  collections_total decimal(18,2)
+  ar_balance decimal(18,2)
+  figures json
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Daily KPI Snapshot (table).'
+}
+
+Table erpnext_sync_logs {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: Prompt']
+  property_id "bigint unsigned" [not null]
+  kind varchar(140) [note: 'one of: Business Date | Supplier Bill | Supplier Payment']
+  reference varchar(255)
+  journal_entry varchar(255)
+  status varchar(140) [note: 'one of: Posted | Reversed']
+  total decimal(18,2)
+  note text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'ERPNext Sync Log (table).'
+}
+
+Table exchange_rates {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  currency varchar(255) [not null]
+  rate_date date [not null]
+  buy_rate decimal(18,6) [not null]
+  sell_rate decimal(18,6) [not null]
+  service_tax_pct decimal(9,4) [default: 0]
+  max_exchange decimal(18,2)
+  disabled boolean [default: false]
+  source varchar(140) [default: 'Manual', note: 'one of: Manual | Online']
+  set_by_id "bigint unsigned"
+  market_rate decimal(18,6)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Exchange Rate (table).'
+}
+
+Table exchange_transactions {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  session_id "bigint unsigned"
+  guest_id "bigint unsigned"
+  folio_id "bigint unsigned"
+  direction varchar(140) [not null, note: 'one of: Buy | Sell']
+  currency varchar(255) [not null]
+  fx_amount decimal(18,6) [not null]
+  exchange_rate decimal(18,6) [not null]
+  local_amount decimal(18,2) [not null]
+  service_tax decimal(18,2) [default: 0]
+  business_date date [not null]
+  posted_by_id "bigint unsigned"
+  posted_at datetime
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Exchange Transaction (table).'
+}
+
+Table experiences {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  experience_name varchar(255) [not null]
+  category varchar(140) [note: 'one of: Spa | Tour | Dining | Activity | Transport | Other']
+  price decimal(18,2)
+  duration varchar(255)
+  gst_rate decimal(9,4) [default: 18]
+  description text
+  image_url varchar(255)
+  show_on_booking_page boolean [default: true]
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id, experience_name) [unique]
+  }
+
+  Note: 'Experience (table).'
+}
+
+Table external_pos_charges {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: prompt']
+  property_id "bigint unsigned" [not null]
+  ticket_id varchar(255) [not null]
+  outlet_name varchar(255)
+  posted_by_id "bigint unsigned"
+  reservation_id "bigint unsigned"
+  room_id "bigint unsigned"
+  folio_id "bigint unsigned"
+  charge_type varchar(255)
+  description varchar(255)
+  amount decimal(18,2)
+  is_alcohol boolean [default: false]
+  balance_after decimal(18,2)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'External POS Charge (table).'
+}
+
+Table floors {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  floor_name varchar(255) [not null]
+  sort_order int [default: 0]
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id, floor_name) [unique]
+  }
+
+  Note: 'Floor (table).'
+}
+
+Table transaction_codes {
+  id bigint [pk, increment]
+  code varchar(255) [not null, unique]
+  description varchar(255) [not null]
+  property_id "bigint unsigned"
+  txn_type varchar(140) [not null, default: 'Revenue', note: 'one of: Revenue | Payment | Tax | Package | Adjustment']
+  revenue_group varchar(255)
+  subgroup varchar(255)
+  default_tax_rate decimal(9,4) [default: 0]
+  is_alcohol boolean [default: false]
+  charge_type varchar(140) [note: 'one of: Room | Meal Plan | Food & Beverage | Minibar | Laundry | Spa | Taxi | Early Check-in | Late Checkout | Early Departure | Cleaning Fee | Extra Guests | Pet Charge | Room Levy | Discount | Stolen / Damaged Items | Misc | Allowance | Rate Adjustment | Opening Balance']
+  disabled boolean [default: false]
+  gl_code varchar(255)
+  payment_mode varchar(255)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Transaction Code (table).'
+}
+
+Table folio_charges {
+  id bigint [pk, increment]
+  folio_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  posting_date date [not null]
+  stay_date date
+  charge_type varchar(140) [not null, note: 'one of: Room | Meal Plan | Food & Beverage | Minibar | Laundry | Spa | Taxi | Early Check-in | Late Checkout | Early Departure | Cleaning Fee | Extra Guests | Pet Charge | Room Levy | Discount | Stolen / Damaged Items | Misc | Allowance | Rate Adjustment | Opening Balance']
+  transaction_code_id "bigint unsigned"
+  gl_code varchar(255)
+  corrects_row varchar(255)
+  idempotency_key varchar(255)
+  levy_link varchar(255)
+  description varchar(255)
+  allowance_serial varchar(255)
+  qty decimal(18,6) [default: 1]
+  rate decimal(18,2)
+  amount decimal(18,2) [not null]
+  gst_rate decimal(9,4)
+  gst_amount decimal(18,2)
+  total decimal(18,2)
+  auto_posted boolean [default: false]
+  is_alcohol boolean [default: false]
+  reservation_id "bigint unsigned"
+  reversal_of varchar(255)
+  void_reason text
+  voided_by_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Folio Charge (child rows of Folio).'
+}
+
+Table folio_ledger_entries {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  folio_id "bigint unsigned" [not null]
+  ledger varchar(140) [not null, default: 'Guest', note: 'one of: Guest | Deposit | AR | Package']
+  business_date date [not null]
+  transaction_code_id "bigint unsigned"
+  description varchar(255)
+  debit decimal(18,2) [default: 0]
+  credit decimal(18,2) [default: 0]
+  cashier_id "bigint unsigned"
+  session_id "bigint unsigned"
+  reversal_of_id "bigint unsigned"
+  source_doctype varchar(255)
+  source_name varchar(255)
+  posted_by_id "bigint unsigned"
+  posted_at datetime
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Folio Ledger Entry (table).'
+}
+
+Table folio_payments {
+  id bigint [pk, increment]
+  folio_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  posting_date date [not null]
+  payment_kind varchar(140) [default: 'Payment', note: 'one of: Payment | Advance | Security Deposit | Refund']
+  mode varchar(140) [not null, note: 'one of: Cash | Foreign Cash | Card | UPI | QRIS | Alipay | WeChat Pay | Bank Transfer | OTA Prepaid | Company Credit | Payment Link | Cheque | Other']
+  amount decimal(18,2) [not null]
+  reference varchar(255)
+  card_network varchar(140) [note: 'one of: Visa | Mastercard | RuPay | American Express | Diners Club | Discover | JCB | UnionPay | Maestro | Mir | Elo | Other']
+  card_last4 varchar(255)
+  currency varchar(255)
+  fx_amount decimal(18,6)
+  exchange_rate decimal(18,6) [default: 1]
+  idempotency_key varchar(255)
+  transaction_code_id "bigint unsigned"
+  gl_code varchar(255)
+  refund_of varchar(255)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Folio Payment (child rows of Folio).'
+}
+
+Table folio_reprints {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  folio_id "bigint unsigned" [not null]
+  invoice_number varchar(255)
+  reprint_of varchar(140) [default: 'Guest Folio', note: 'one of: Guest Folio | Proforma | Credit Note | Payment Receipt']
+  printed_on datetime [not null]
+  printed_by_id "bigint unsigned"
+  reason varchar(255)
+  revision int [default: 1]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Folio Reprint (table).'
+}
+
+Table group_room_blocks {
+  id bigint [pk, increment]
+  group_booking_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  room_type_id "bigint unsigned" [not null]
+  rooms_blocked int [not null]
+  rooms_released int
+  block_rate decimal(18,2)
+  nightly_counts text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Group Room Block (child rows of Group Booking).'
+}
+
+Table holiday_packages {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:PKG-{#####}']
+  property_id "bigint unsigned" [not null]
+  package_name varchar(255) [not null]
+  room_type_id "bigint unsigned"
+  start_date date [not null]
+  end_date date [not null]
+  package_nights int [not null, default: 3]
+  extra_night_percent decimal(9,4) [default: 100]
+  extra_night_price decimal(18,2)
+  price_1_pax decimal(18,2)
+  price_2_pax decimal(18,2) [not null]
+  price_3_pax decimal(18,2)
+  price_4_pax decimal(18,2)
+  price_5_pax decimal(18,2)
+  extra_adult_price decimal(18,2)
+  child_price decimal(18,2)
+  flyer_image varchar(2048) [note: 'file path']
+  ota_strategy varchar(140) [default: 'Markup', note: 'one of: Markup | Stop Sell | None']
+  ota_daily_rate decimal(18,2)
+  advance_percent decimal(9,4) [default: 50]
+  non_refundable boolean [default: true]
+  inclusions text
+  priority int [default: 20]
+  minimum_nights int [default: 3]
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Holiday Package (table).'
+}
+
+Table housekeeping_tasks {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:HK-{#####}']
+  property_id "bigint unsigned" [not null]
+  room_id "bigint unsigned" [not null]
+  task_type varchar(140) [default: 'Checkout Clean', note: 'one of: Checkout Clean | Stayover Clean | Deep Clean | Inspection | Maintenance']
+  priority varchar(140) [default: 'Medium', note: 'one of: Low | Medium | High | Urgent']
+  status varchar(140) [default: 'Pending', note: 'one of: Pending | In Progress | Done | Verified']
+  assigned_to_user_id "bigint unsigned"
+  assignment_status varchar(140) [default: 'Unassigned', note: 'one of: Unassigned | Assigned | Accepted']
+  due_by datetime
+  notes text
+  reservation_id "bigint unsigned"
+  reject_reason text
+  breached boolean [default: false]
+  escalation_level int [default: 0]
+  completed_on datetime
+  clean_task_id "bigint unsigned"
+  inspection_result varchar(140) [note: 'one of: Passed | Failed']
+  fail_reason text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Housekeeping Task (table).'
+}
+
+Table hurdle_rates {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  room_type_id "bigint unsigned"
+  occupancy_from decimal(9,4) [not null]
+  premium_pct decimal(9,4)
+  min_rate decimal(18,2)
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Hurdle Rate (table).'
+}
+
+Table ingredients {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:ING-{#####}']
+  property_id "bigint unsigned" [not null]
+  ingredient_name varchar(255) [not null]
+  category varchar(255)
+  uom varchar(255) [not null, default: 'kg']
+  buy_uom varchar(255)
+  buy_size decimal(18,6)
+  cost_per_unit decimal(18,2)
+  gst_rate decimal(9,4) [default: 5]
+  is_active boolean [default: true]
+  unit_locked boolean [default: false]
+  is_made boolean [default: false]
+  batch_qty decimal(18,6)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Ingredient (table).'
+}
+
+Table ingredient_ledger_entries {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:SLE-{YYYY}-{#####}']
+  property_id "bigint unsigned" [not null]
+  outlet_id "bigint unsigned" [not null]
+  ingredient_id "bigint unsigned" [not null]
+  qty_change decimal(18,6)
+  balance_after decimal(18,6)
+  posted_at datetime
+  counted_qty decimal(18,6)
+  reason varchar(140) [not null, note: 'one of: Opening | Received | Consumed | Wastage | Count | Return | Production']
+  reference_doctype varchar(140) [note: 'DocType name']
+  reference_name varchar(255)
+  note text
+  supplier varchar(255)
+  invoice_no varchar(255)
+  batch_id varchar(255)
+  cost_per_unit decimal(18,2)
+  purchase_qty decimal(18,6)
+  purchase_uom varchar(255)
+  purchase_size decimal(18,6)
+  purchase_price decimal(18,2)
+  price_entry varchar(140) [note: 'one of: Entered | Not entered']
+  cost_before decimal(18,2)
+  cost_after decimal(18,2)
+  cancelled boolean [default: false]
+  cancelled_by_id "bigint unsigned"
+  cancelled_at datetime
+  cancel_reason text
+  original_qty_change decimal(18,6)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Ingredient Ledger Entry (table).'
+}
+
+Table ingredient_stocks {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  outlet_id "bigint unsigned" [not null]
+  ingredient_id "bigint unsigned" [not null]
+  qty_on_hand decimal(18,6)
+  par_level decimal(18,6)
+  last_counted_at datetime
+  last_counted_by_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (outlet_id, ingredient_id) [unique]
+  }
+
+  Note: 'Ingredient Stock (table).'
+}
+
+Table kitchen_printer_routes {
+  id bigint [pk, increment]
+  kitchen_printer_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  outlet_id "bigint unsigned" [not null]
+  prep_station varchar(140) [note: 'one of: Kitchen | Tandoor | Grill | Fryer | Bar']
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Kitchen Printer Route (child rows of Kitchen Printer).'
+}
+
+Table laundry_orders {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:LND-{YYYY}-{#####}']
+  property_id "bigint unsigned" [not null]
+  order_type varchar(140) [default: 'Guest', note: 'one of: Guest | House']
+  room_id "bigint unsigned"
+  reservation_id "bigint unsigned"
+  guest_name varchar(255)
+  house_label varchar(255)
+  status varchar(140) [default: 'Requested', note: 'one of: Requested | Collected | In Process | Ready | Delivered | Cancelled']
+  express boolean [default: false]
+  complimentary boolean [default: false]
+  notes text
+  total decimal(18,2)
+  collected_by_id "bigint unsigned"
+  collected_at datetime
+  ready_by datetime
+  delivered_by_id "bigint unsigned"
+  delivered_at datetime
+  posted_to_folio boolean [default: false]
+  shortage_note text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Laundry Order (table).'
+}
+
+Table laundry_order_items {
+  id bigint [pk, increment]
+  laundry_order_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  item_name varchar(255) [not null]
+  service_type varchar(140) [note: 'one of: Wash & Iron | Dry Clean | Iron Only']
+  qty int
+  returned_qty int
+  rate decimal(18,2)
+  amount decimal(18,2)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Laundry Order Item (child rows of Laundry Order).'
+}
+
+Table laundry_rates {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  item_name varchar(255) [not null]
+  service_type varchar(140) [not null, note: 'one of: Wash & Iron | Dry Clean | Iron Only']
+  rate decimal(18,2) [not null]
+  express_rate decimal(18,2)
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Laundry Rate (table).'
+}
+
+Table long_stay_discounts {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:LOS-{####}']
+  property_id "bigint unsigned" [not null]
+  room_type_id "bigint unsigned"
+  min_nights int [not null]
+  discount_percent decimal(9,4) [not null]
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Long Stay Discount (table).'
+}
+
+Table lost_and_found_items {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:LF-{#####}']
+  property_id "bigint unsigned" [not null]
+  item_description varchar(255) [not null]
+  condition varchar(140) [default: 'Found', note: 'one of: Found | Missing | Damaged']
+  found_in_room_id "bigint unsigned"
+  found_on date [not null]
+  found_by varchar(255)
+  status varchar(140) [default: 'In Storage', note: 'one of: In Storage | Returned | Disposed']
+  guest_id "bigint unsigned"
+  returned_on date
+  notes text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Lost And Found Item (table).'
+}
+
+Table menu_items {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:MI-{#####}']
+  property_id "bigint unsigned" [not null]
+  outlet_id "bigint unsigned" [not null]
+  item_name varchar(255) [not null]
+  category varchar(255)
+  price decimal(18,2) [not null]
+  is_veg boolean [default: false]
+  available boolean [default: true]
+  is_alcohol boolean [default: false]
+  image varchar(2048) [note: 'file path']
+  description text
+  course varchar(255) [default: 'Main']
+  allergens varchar(255)
+  prep_station varchar(255) [default: 'Kitchen']
+  stock_ingredient_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Menu Item (table).'
+}
+
+Table menu_item_ingredients {
+  id bigint [pk, increment]
+  parent_type varchar [not null]
+  parent_id "bigint unsigned" [not null, note: 'polymorphic parent']
+  parent_field varchar(140) [not null, note: 'Table field on the parent: Banquet Dish.recipe, Ingredient.recipe, Menu Item.recipe, Menu Modifier Option.ingredients']
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  ingredient_id "bigint unsigned" [not null]
+  qty decimal(18,6) [not null]
+  note varchar(255)
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (parent_type, parent_id)
+  }
+
+  Note: 'Menu Item Ingredient (child rows of Banquet Dish, Ingredient, Menu Item, Menu Modifier Option).'
+}
+
+Table menu_modifier_groups {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:MMG-{#####}']
+  property_id "bigint unsigned" [not null]
+  outlet_id "bigint unsigned" [not null]
+  group_name varchar(255) [not null]
+  required boolean [default: false]
+  multi boolean [default: false]
+  max_choices int
+  sort_order int [default: 0]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Menu Modifier Group (table).'
+}
+
+Table menu_item_modifier_groups {
+  id bigint [pk, increment]
+  menu_item_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  modifier_group_id "bigint unsigned" [not null]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Menu Item Modifier Group (child rows of Menu Item).'
+}
+
+Table menu_modifier_options {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:MMO-{#####}']
+  property_id "bigint unsigned" [not null]
+  modifier_group_id "bigint unsigned" [not null]
+  option_name varchar(255) [not null]
+  price decimal(18,2) [default: 0]
+  sort_order int [default: 0]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Menu Modifier Option (table).'
+}
+
+Table night_audit_runs {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  business_date date [not null]
+  status varchar(140) [default: 'Completed', note: 'one of: Completed | Completed with Warnings | Draft']
+  room_charges_posted int
+  amount_posted decimal(18,2)
+  no_shows_flagged int
+  late_arrivals_held int
+  no_show_fees_waived int
+  folios_opened int
+  run_trigger varchar(140) [default: 'Manual', note: 'one of: Manual | Scheduled | System']
+  run_by_id "bigint unsigned"
+  exceptions int
+  acknowledgements longtext
+  auditor_notes longtext
+  eod_step int [default: 1]
+  eod_state longtext
+  log text
+  report_pack longtext
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (business_date, property_id) [unique]
+  }
+
+  Note: 'Night Audit Run (table).'
+}
+
+Table night_audit_logs {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  business_date date
+  status varchar(140) [note: 'one of: Closed | Held | Skipped | Failed']
+  run_trigger varchar(140) [note: 'one of: Scheduled | Manual']
+  user_id "bigint unsigned"
+  started_at datetime
+  finished_at datetime
+  audit_id "bigint unsigned"
+  message text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Night Audit Log (table).'
+}
+
+Table pos_order_items {
+  id bigint [pk, increment]
+  pos_order_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  menu_item_id "bigint unsigned" [not null]
+  item_name varchar(255) [note: 'copied from menu_item.item_name']
+  qty decimal(18,6) [default: 1]
+  rate decimal(18,2) [note: 'copied from menu_item.price']
+  menu_rate decimal(18,2)
+  amount decimal(18,2)
+  instructions varchar(255)
+  modifiers longtext
+  modifier_total decimal(18,2)
+  kot_status varchar(140) [default: 'New', note: 'one of: New | Fired | Prepared']
+  fired_at datetime
+  started_at datetime
+  prepared_at datetime
+  picked_up_at datetime
+  stock_posted boolean [default: false]
+  stock_item varchar(255)
+  voided boolean [default: false]
+  void_reason varchar(255)
+  void_seen boolean [default: false]
+  voided_by_id "bigint unsigned"
+  void_approved_by_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'POS Order Item (child rows of POS Order).'
+}
+
+Table pos_outlet_waiters {
+  id bigint [pk, increment]
+  pos_outlet_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  waiter_name varchar(255) [not null]
+  active boolean [default: true]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'POS Outlet Waiter (child rows of POS Outlet).'
+}
+
+Table pos_refunds {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:RFD-{YYYY}-{#####}']
+  property_id "bigint unsigned" [not null]
+  outlet_id "bigint unsigned"
+  pos_order_id "bigint unsigned" [not null]
+  business_date date
+  amount decimal(18,2)
+  tax_amount decimal(18,2)
+  levy_amount decimal(18,2)
+  mode varchar(255)
+  card_network varchar(255)
+  card_last4 varchar(255)
+  reason_code_id "bigint unsigned"
+  note text
+  approved_by_id "bigint unsigned"
+  refunded_by_id "bigint unsigned"
+  cashier_session_id "bigint unsigned"
+  idempotency_key varchar(255) [unique]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'POS Refund (table).'
+}
+
+Table pos_refund_lines {
+  id bigint [pk, increment]
+  pos_refund_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  order_item varchar(255)
+  item_name varchar(255)
+  qty decimal(18,6)
+  amount decimal(18,2)
+  is_beverage boolean [default: false]
+  back_to_stock boolean [default: false]
+  stock_item varchar(255)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'POS Refund Line (child rows of POS Refund).'
+}
+
+Table pos_table_reservations {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:TRES-{YYYY}-{#####}']
+  property_id "bigint unsigned"
+  outlet_id "bigint unsigned" [not null]
+  table_no varchar(255) [not null]
+  reserved_at datetime [not null]
+  status varchar(140) [default: 'Booked', note: 'one of: Booked | Seated | Cancelled | No Show']
+  guest_name varchar(255) [not null]
+  phone varchar(255)
+  party_size int
+  notes text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'POS Table Reservation (table).'
+}
+
+Table payment_gateway_settings {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  gateway varchar(140) [default: 'Razorpay', note: 'one of: Razorpay | Cashfree']
+  enabled boolean [default: true]
+  test_mode boolean [default: false]
+  key_id varchar(255)
+  key_secret text [note: 'secret: store with the \'encrypted\' cast']
+  webhook_secret text [note: 'secret: store with the \'encrypted\' cast']
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id) [unique]
+  }
+
+  Note: 'Payment Gateway Settings (table).'
+}
+
+Table petty_cash_vouchers {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  session_id "bigint unsigned" [not null]
+  voucher_date date [not null]
+  payee varchar(255) [not null]
+  category varchar(140) [default: 'Miscellaneous', note: 'one of: Supplies | Maintenance | Transport | Staff Welfare | Miscellaneous']
+  amount decimal(18,2) [not null]
+  reason text [not null]
+  approver_id "bigint unsigned"
+  status varchar(140) [default: 'Posted', note: 'one of: Posted | Cancelled']
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Petty Cash Voucher (table).'
+}
+
+Table print_jobs {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  printer_id "bigint unsigned" [not null]
+  kind varchar(140) [default: 'KOT', note: 'one of: KOT | Void | Reprint | Test | Bill']
+  status varchar(140) [default: 'Queued', note: 'one of: Queued | Printing | Printed | Failed']
+  pos_order_id "bigint unsigned"
+  outlet_id "bigint unsigned"
+  kot_no int
+  attempts int [default: 0]
+  claimed_at datetime
+  printed_at datetime
+  error text
+  payload longtext
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Print Job (table).'
+}
+
+Table proforma_folios {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  folio_id "bigint unsigned" [not null]
+  reservation_id "bigint unsigned"
+  generated_on datetime [not null]
+  generated_by_id "bigint unsigned"
+  grand_total decimal(18,2)
+  balance decimal(18,2)
+  payload longtext
+  notes text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Proforma Folio (table).'
+}
+
+Table property_faqs {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  question varchar(255) [not null]
+  answer text [not null]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Property FAQ (child rows of Property).'
+}
+
+Table property_photos {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  url varchar(2048) [not null, note: 'file path']
+  caption varchar(255)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Property Photo (child rows of Property).'
+}
+
+Table property_settings {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  setting_key varchar(255) [not null]
+  value text
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id, setting_key) [unique]
+  }
+
+  Note: 'Property Setting (table).'
+}
+
+Table rate_guardrails {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:GUARD-{####}']
+  property_id "bigint unsigned" [not null]
+  room_type_id "bigint unsigned"
+  floor_price decimal(18,2) [not null]
+  ceiling_price decimal(18,2) [not null]
+  days_of_week varchar(255)
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Rate Guardrail (table).'
+}
+
+Table rate_restrictions {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:RR-{#####}']
+  property_id "bigint unsigned" [not null]
+  restriction_name varchar(255) [not null]
+  rate_plan_id "bigint unsigned"
+  room_type_id "bigint unsigned"
+  start_date date [not null]
+  end_date date [not null]
+  days_of_week varchar(255)
+  min_nights int
+  max_nights int
+  closed_to_arrival boolean [default: false]
+  closed_to_departure boolean [default: false]
+  stop_sell boolean [default: false]
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Rate Restriction (table).'
+}
+
+Table recreation_customers {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:RC-{#####}']
+  property_id "bigint unsigned" [not null]
+  full_name varchar(255) [not null]
+  phone varchar(255)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Recreation Customer (table).'
+}
+
+Table recreation_facilities {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:FAC-{#####}']
+  property_id "bigint unsigned" [not null]
+  facility_name varchar(255) [not null]
+  category varchar(140) [not null, default: 'Gym', note: 'one of: Gym | Pool | Spa | Sauna | Steam | Yoga | Court | Other']
+  capacity int [not null, default: 1]
+  access varchar(140) [not null, default: 'Both', note: 'one of: Complimentary | Paid | Both']
+  price decimal(18,2) [default: 0]
+  status varchar(140) [not null, default: 'Open', note: 'one of: Open | Maintenance']
+  opens time
+  closes time
+  slot_minutes int
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Recreation Facility (table).'
+}
+
+Table recreation_therapists {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:RTH-{#####}']
+  property_id "bigint unsigned" [not null]
+  therapist_name varchar(255) [not null]
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Recreation Therapist (table).'
+}
+
+Table recreation_treatments {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:RT-{#####}']
+  property_id "bigint unsigned" [not null]
+  treatment_name varchar(255) [not null]
+  duration int [not null, default: 60]
+  price decimal(18,2)
+  facility_id "bigint unsigned"
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Recreation Treatment (table).'
+}
+
+Table recreation_plans {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:RP-{#####}']
+  property_id "bigint unsigned" [not null]
+  plan_name varchar(255) [not null]
+  facility_id "bigint unsigned"
+  period varchar(140) [not null, default: 'Month', note: 'one of: Day | Week | Month | Year']
+  price decimal(18,2) [not null, default: 0]
+  visit_limit int [default: 0]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Recreation Plan (table).'
+}
+
+Table recreation_memberships {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:RM-{#####}']
+  property_id "bigint unsigned" [not null]
+  customer_id "bigint unsigned" [not null]
+  customer_name varchar(255)
+  plan_id "bigint unsigned" [not null]
+  plan_name varchar(255)
+  starts_on date [not null]
+  ends_on date [not null]
+  status varchar(140) [not null, default: 'Active', note: 'one of: Active | Expired | Cancelled']
+  visits_used int [default: 0]
+  amount decimal(18,2) [default: 0]
+  paid boolean [default: false]
+  payment_mode varchar(255)
+  renewed_from_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Recreation Membership (table).'
+}
+
+Table recreation_visits {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:RV-{#####}']
+  property_id "bigint unsigned" [not null]
+  facility_id "bigint unsigned" [not null]
+  facility_name varchar(255)
+  reservation_id "bigint unsigned"
+  guest_id "bigint unsigned"
+  customer_id "bigint unsigned"
+  membership_id "bigint unsigned"
+  booking_id "bigint unsigned"
+  who varchar(255) [not null]
+  status varchar(140) [not null, default: 'In', note: 'one of: In | Out']
+  started_at datetime [not null]
+  ended_at datetime
+  payment_mode varchar(140) [not null, note: 'one of: Folio | Cash | Membership | Complimentary']
+  amount decimal(18,2) [default: 0]
+  paid_by varchar(255)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Recreation Visit (table).'
+}
+
+Table recreation_bookings {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:RB-{#####}']
+  property_id "bigint unsigned" [not null]
+  facility_id "bigint unsigned" [not null]
+  facility_name varchar(255)
+  treatment_id "bigint unsigned"
+  therapist_id "bigint unsigned"
+  starts_at datetime [not null]
+  ends_at datetime [not null]
+  reservation_id "bigint unsigned"
+  customer_id "bigint unsigned"
+  who varchar(255)
+  status varchar(140) [default: 'Booked', note: 'one of: Booked | Arrived | Cancelled | No Show']
+  price decimal(18,2)
+  visit_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Recreation Booking (table).'
+}
+
+Table recreation_plan_facilities {
+  id bigint [pk, increment]
+  recreation_plan_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  facility_id "bigint unsigned" [not null]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Recreation Plan Facility (child rows of Recreation Plan).'
+}
+
+Table reservation_night_rates {
+  id bigint [pk, increment]
+  reservation_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  stay_date date [not null]
+  rate decimal(18,2)
+  gst_rate decimal(9,4)
+  meal_amount decimal(18,2)
+  demand_premium_pct decimal(9,4)
+  hand_price decimal(18,2)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Reservation Night Rate (child rows of Reservation).'
+}
+
+Table revenue_budgets {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  period varchar(255) [not null]
+  room_revenue_target decimal(18,2)
+  occupancy_target decimal(9,4)
+  adr_target decimal(18,2)
+  revpar_target decimal(18,2)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Revenue Budget (table).'
+}
+
+Table room_asset_items {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  item_name varchar(255) [not null]
+  group_name varchar(255)
+  sort_order int
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Room Asset Item (table).'
+}
+
+Table room_assets {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  room_id "bigint unsigned" [not null]
+  item_id "bigint unsigned" [not null]
+  quantity int
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Room Asset (table).'
+}
+
+Table room_asset_counts {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: RAC-.#####']
+  property_id "bigint unsigned" [not null]
+  room_id "bigint unsigned" [not null]
+  reservation_id "bigint unsigned"
+  housekeeping_task_id "bigint unsigned"
+  status varchar(140) [note: 'one of: All present | Items missing | Settled']
+  counted_by_id "bigint unsigned"
+  counted_on datetime
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Room Asset Count (table).'
+}
+
+Table room_asset_count_lines {
+  id bigint [pk, increment]
+  room_asset_count_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  item_id "bigint unsigned" [not null]
+  item_name varchar(255)
+  group_name varchar(255)
+  expected int
+  counted int
+  short int
+  decision varchar(140) [note: 'one of: Charged | Not charged']
+  confirmed boolean [default: false]
+  amount decimal(18,2)
+  decided_by_id "bigint unsigned"
+  decided_on datetime
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Room Asset Count Line (child rows of Room Asset Count).'
+}
+
+Table room_asset_rooms {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  room_id "bigint unsigned" [not null]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Room Asset Room (table).'
+}
+
+Table room_discrepancies {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: RSD-.#####']
+  property_id "bigint unsigned" [not null]
+  room_id "bigint unsigned" [not null]
+  issue varchar(255) [not null]
+  front_office varchar(255)
+  housekeeping varchar(255)
+  reservation_id "bigint unsigned"
+  status varchar(140) [default: 'Open', note: 'one of: Open | Closed']
+  case_owner_id "bigint unsigned"
+  opened_by_id "bigint unsigned"
+  opened_on datetime
+  note text
+  closed_by_id "bigint unsigned"
+  closed_on datetime
+  close_reason text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Room Discrepancy (table).'
+}
+
+Table room_type_media {
+  id bigint [pk, increment]
+  room_type_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  media_type varchar(140) [default: 'Image', note: 'one of: Image | Video']
+  url varchar(255) [not null]
+  caption varchar(255)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Room Type Media (child rows of Room Type).'
+}
+
+Table sop_templates {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  key varchar(255) [not null]
+  title varchar(255)
+  active boolean [default: true]
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id, key) [unique]
+  }
+
+  Note: 'SOP Template (table).'
+}
+
+Table sop_steps {
+  id bigint [pk, increment]
+  sop_template_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  step_key varchar(255) [not null]
+  step_type varchar(140) [default: 'confirm', note: 'one of: auto_check | confirm | action | ask_guest']
+  title varchar(255) [not null]
+  instruction text
+  prompt_to_guest text
+  is_blocking boolean [default: false]
+  sequence int [default: 0]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'SOP Step (child rows of SOP Template).'
+}
+
+Table seasons {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:SEA-{#####}']
+  property_id "bigint unsigned" [not null]
+  season_name varchar(255) [not null]
+  room_type_id "bigint unsigned"
+  start_date date [not null]
+  end_date date [not null]
+  adjustment_type varchar(140) [default: 'Percent', note: 'one of: Percent | Amount | Absolute']
+  adjustment_value decimal(18,6)
+  priority int [default: 0]
+  minimum_nights int
+  non_refundable boolean [default: false]
+  full_payment boolean [default: false]
+  advance_percent decimal(9,4)
+  no_small_group boolean [default: false]
+  is_holiday boolean [default: false]
+  disabled boolean [default: false]
+  days_of_week varchar(255)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Season (table).'
+}
+
+Table security_deposits {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:DEP-{#####}']
+  reservation_id "bigint unsigned" [not null]
+  property_id "bigint unsigned"
+  guest_id "bigint unsigned"
+  status varchar(140) [not null, default: 'Required', note: 'one of: Required | Waived | Collected | Held | Withheld | Refunded']
+  method varchar(140) [default: 'payment', note: 'one of: payment | cash | authorization | waiver']
+  required_amount decimal(18,2) [not null]
+  collected_amount decimal(18,2) [default: 0]
+  withheld_amount decimal(18,2) [default: 0]
+  refunded_amount decimal(18,2) [default: 0]
+  balance decimal(18,2) [default: 0]
+  reason text
+  evidence varchar(255)
+  refund_reference varchar(255)
+  notes text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Security Deposit (table).'
+}
+
+Table sellable_unit_rooms {
+  id bigint [pk, increment]
+  sellable_unit_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  room_id "bigint unsigned" [not null]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Sellable Unit Room (child rows of Sellable Unit).'
+}
+
+Table service_tickets {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:TKT-{#####}']
+  property_id "bigint unsigned" [not null]
+  subject varchar(255) [not null]
+  category varchar(140) [not null, note: 'one of: Housekeeping | Room Service | Maintenance | Front Desk | Concierge | Complaint | Other']
+  priority varchar(140) [default: 'Medium', note: 'one of: Low | Medium | High | Urgent']
+  status varchar(140) [default: 'Open', note: 'one of: Open | In Progress | Resolved | Closed | Cancelled']
+  source varchar(140) [default: 'Manual', note: 'one of: Manual | AI Agent | Voice | WhatsApp | QR']
+  room_id "bigint unsigned"
+  linked_to_id "bigint unsigned"
+  reservation_id "bigint unsigned"
+  guest_id "bigint unsigned"
+  guest_name varchar(255) [note: 'copied from guest.full_name']
+  assigned_to_user_id "bigint unsigned"
+  description text
+  due_by datetime
+  resolved_on datetime
+  breached boolean [default: false]
+  resolution_note text
+  assigned_by_id "bigint unsigned"
+  assigned_at datetime
+  first_response_at datetime
+  resolved_by_id "bigint unsigned"
+  reopened_count int [default: 0]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Service Ticket (table).'
+}
+
+Table shift_handovers {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  shift varchar(140) [not null, note: 'one of: Morning | Evening | Night']
+  shift_date date [not null]
+  status varchar(140) [default: 'Open', note: 'one of: Open | Closed']
+  handed_over_to_id "bigint unsigned"
+  opening_cash decimal(18,2)
+  cash_collected decimal(18,2)
+  payouts decimal(18,2)
+  closing_cash decimal(18,2)
+  handover_notes text
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (shift_date, shift) [unique]
+  }
+
+  Note: 'Shift Handover (table).'
+}
+
+Table stay_addons {
+  id bigint [pk, increment]
+  reservation_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  experience_id "bigint unsigned" [not null]
+  description varchar(255)
+  qty decimal(18,6) [default: 1]
+  rate decimal(18,2)
+  amount decimal(18,2)
+  gst_rate decimal(9,4)
+  levy_percent decimal(9,4)
+  posted boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Stay Addon (child rows of Reservation).'
+}
+
+Table stay_instructions {
+  id bigint [pk, increment]
+  reservation_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  department varchar(140) [not null, note: 'one of: Front Desk | Housekeeping | F&B | Concierge | Transport | Maintenance | Security']
+  instruction text [not null]
+  status varchar(140) [default: 'Open', note: 'one of: Open | Done']
+  done_by_id "bigint unsigned"
+  done_on datetime
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Stay Instruction (child rows of Reservation).'
+}
+
+Table stay_occupants {
+  id bigint [pk, increment]
+  reservation_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  guest_stated_age int
+  full_name varchar(255) [not null]
+  age int
+  gender varchar(140) [note: 'one of: Male | Female | Other']
+  nationality varchar(255) [default: 'Indian']
+  id_type varchar(255)
+  id_number varchar(255)
+  phone varchar(255)
+  id_file varchar(255)
+  photo varchar(255)
+  arrived_at datetime
+  left_at datetime
+  from_precheckin boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Stay Occupant (child rows of Reservation).'
+}
+
+Table tax_withholdings {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: TWH-.#####']
+  property_id "bigint unsigned" [not null]
+  account_id "bigint unsigned" [not null]
+  company varchar(255)
+  folio_id "bigint unsigned" [not null]
+  invoice_number varchar(255)
+  payment_id "bigint unsigned"
+  entry_id "bigint unsigned"
+  tax_code varchar(255)
+  tax_label varchar(255)
+  rate decimal(9,4)
+  amount decimal(18,2) [not null]
+  withheld_on date
+  status varchar(140) [default: 'Awaiting Certificate', note: 'one of: Awaiting Certificate | Certificate Received | Reversed']
+  certificate_number varchar(255)
+  certificate_period varchar(255)
+  certificate_received_on date
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Tax Withheld (table).'
+}
+
+Table ticket_events {
+  id bigint [pk, increment]
+  ticket_id "bigint unsigned" [not null]
+  property_id "bigint unsigned" [not null]
+  kind varchar(140) [not null, note: 'one of: Created | Assigned | Status | Priority | Note | Reopened']
+  by_id "bigint unsigned"
+  at datetime
+  from_value varchar(255)
+  to_value varchar(255)
+  note text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Ticket Event (table).'
+}
+
+Table turnover_profiles {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  profile_name varchar(255) [not null]
+  is_default boolean [default: false]
+  clean_duration_minutes int [default: 120]
+  inspect_duration_minutes int [default: 30]
+  buffer_after_ready_minutes int [default: 0]
+  same_day_turn_allowed boolean [default: true]
+  requires_inspection boolean [default: false]
+  ready_marked_by varchar(140) [default: 'Housekeeping', note: 'one of: Housekeeping | Front Desk | Hotel Admin']
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id, profile_name) [unique]
+  }
+
+  Note: 'Turnover Profile (table).'
+}
+
+Table unit_owners {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:OWN-{#####}']
+  owner_name varchar(255) [not null]
+  property_id "bigint unsigned" [not null]
+  access varchar(140) [not null, default: 'Read only', note: 'one of: Read only | Manage']
+  show_guest_contact boolean [default: false]
+  commission_percent decimal(9,4) [default: 0]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Unit Owner (table).'
+}
+
+Table unit_owner_costs {
+  id bigint [pk, increment]
+  unit_owner_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  posting_date date [not null]
+  room_id "bigint unsigned"
+  description varchar(255) [not null]
+  amount decimal(18,2) [not null]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Unit Owner Cost (child rows of Unit Owner).'
+}
+
+Table unit_owner_room_types {
+  id bigint [pk, increment]
+  unit_owner_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  room_type_id "bigint unsigned" [not null]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Unit Owner Room Type (child rows of Unit Owner).'
+}
+
+Table unit_owner_units {
+  id bigint [pk, increment]
+  unit_owner_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  room_id "bigint unsigned" [not null]
+  commission_percent decimal(9,4)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Unit Owner Unit (child rows of Unit Owner).'
+}
+
+Table unit_owner_users {
+  id bigint [pk, increment]
+  unit_owner_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  user_id "bigint unsigned" [not null]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Unit Owner User (child rows of Unit Owner).'
+}
+
+Table vendors {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  vendor_name varchar(255) [not null]
+  expense_category varchar(140) [default: 'Other', note: 'one of: Food & Beverage Supplies | Linen & Laundry | Housekeeping Supplies | Utilities | Repairs & Maintenance | Staff Costs | Rent & Leases | Commissions & Marketing | Professional Fees | Other']
+  payment_terms_days int [default: 30]
+  tax_id varchar(255)
+  contact_name varchar(255)
+  phone varchar(255)
+  email varchar(255)
+  notes text
+  disabled boolean [default: false]
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Vendor (table).'
+}
+
+Table vendor_bills {
+  id bigint [pk, increment]
+  code varchar(140) [not null, unique, note: 'document number, Kamra naming: format:VB-{YYYY}-{#####}']
+  property_id "bigint unsigned" [not null]
+  vendor_id "bigint unsigned" [not null]
+  vendor_name varchar(255) [note: 'copied from vendor.vendor_name']
+  bill_number varchar(255)
+  bill_date date [not null]
+  due_date date [not null]
+  expense_category varchar(140) [not null, default: 'Other', note: 'one of: Food & Beverage Supplies | Linen & Laundry | Housekeeping Supplies | Utilities | Repairs & Maintenance | Staff Costs | Rent & Leases | Commissions & Marketing | Professional Fees | Other']
+  description text
+  amount decimal(18,2) [not null]
+  tax_rate decimal(9,4)
+  tax_amount decimal(18,2)
+  total decimal(18,2)
+  paid decimal(18,2)
+  outstanding decimal(18,2)
+  status varchar(140) [default: 'Awaiting Approval', note: 'one of: Awaiting Approval | Approved | Part Paid | Paid | Cancelled']
+  entered_by_id "bigint unsigned"
+  approved_by_id "bigint unsigned"
+  approved_on datetime
+  cancel_reason text
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Vendor Bill (table).'
+}
+
+Table vendor_bill_payments {
+  id bigint [pk, increment]
+  vendor_bill_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  payment_date date [not null]
+  amount decimal(18,2) [not null]
+  mode varchar(255)
+  reference varchar(255)
+  paid_by_id "bigint unsigned"
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Vendor Bill Payment (child rows of Vendor Bill).'
+}
+
+Table venue_amenities {
+  id bigint [pk, increment]
+  venue_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  amenity varchar(255) [not null]
+  category varchar(140) [default: 'Climate', note: 'one of: Climate | Power | Audio Visual | Parking | Access | Service | Kitchen | Safety | Other']
+  included boolean [default: true]
+  rate decimal(18,2)
+  uom varchar(140) [default: 'Per Event', note: 'one of: Per Event | Per Hour | Per Day | Per Pax | Per Unit']
+  note varchar(255)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Venue Amenity (child rows of Venue).'
+}
+
+Table venue_sections {
+  id bigint [pk, increment]
+  venue_id "bigint unsigned" [not null]
+  idx "int unsigned" [not null, default: 0, note: 'row order within the parent']
+  section varchar(255) [not null]
+  area_sqft int
+  seats int
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Venue Section (child rows of Venue).'
+}
+
+Table zatca_invoices {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  document_type varchar(140) [default: 'Invoice', note: 'one of: Invoice | Credit Note']
+  invoice_kind varchar(140) [default: 'Simplified', note: 'one of: Simplified | Standard']
+  invoice_number varchar(255) [not null]
+  billing_reference varchar(255)
+  source_doctype varchar(140) [note: 'DocType name']
+  source_name "bigint unsigned" [note: 'id in the table named by source_doctype']
+  issued_on datetime
+  status varchar(140) [default: 'Generated', note: 'one of: Generated | Reported | Cleared | Rejected']
+  currency varchar(255)
+  tax_exclusive decimal(18,2)
+  vat_total decimal(18,2)
+  tax_inclusive decimal(18,2)
+  uuid varchar(255) [unique]
+  icv int
+  invoice_hash varchar(255)
+  previous_hash varchar(255)
+  qr longtext
+  reason text
+  xml longtext
+  zatca_response longtext
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'ZATCA Invoice (table).'
+}
+
+Table zatca_settings {
+  id bigint [pk, increment]
+  property_id "bigint unsigned" [not null]
+  enabled boolean [default: true]
+  environment varchar(140) [default: 'Sandbox', note: 'one of: Sandbox | Simulation | Production']
+  seller_name varchar(255)
+  vat_number varchar(255)
+  cr_number varchar(255)
+  building_number varchar(255)
+  street_name varchar(255)
+  district varchar(255)
+  city_name varchar(255)
+  postal_code varchar(255)
+  additional_number varchar(255)
+  onboarding_status varchar(140) [default: 'Not onboarded', note: 'one of: Not onboarded | Compliance CSID | Production CSID']
+  egs_serial varchar(255)
+  csid_certificate longtext
+  csid_secret text [note: 'secret: store with the \'encrypted\' cast']
+  private_key text [note: 'secret: store with the \'encrypted\' cast']
+  last_icv int [default: 0]
+  last_invoice_hash text
+  created_at timestamp
+  updated_at timestamp
+
+  indexes {
+    (property_id) [unique]
+  }
+
+  Note: 'ZATCA Settings (table).'
+}
+
+Ref: allowance_requests.city_ledger_account_id > city_ledger_accounts.id [delete: set null]
+Ref: allowance_requests.decided_by_id > users.id [delete: set null]
+Ref: allowance_requests.folio_id > folios.id
+Ref: allowance_requests.property_id > properties.id
+Ref: allowance_requests.reason_code_id > reason_codes.id [delete: set null]
+Ref: allowance_requests.requested_by_id > users.id [delete: set null]
+Ref: allowance_requests.reservation_id > reservations.id [delete: set null]
+Ref: banquet_checklist_template_tasks.banquet_checklist_template_id > banquet_checklist_templates.id [delete: cascade]
+Ref: banquet_checklist_templates.property_id > properties.id
+Ref: banquet_dishes.property_id > properties.id
+Ref: banquet_function_items.banquet_menu_id > banquet_menus.id [delete: set null]
+Ref: banquet_function_items.service_item_id > banquet_service_items.id [delete: set null]
+Ref: banquet_function_items.venue_booking_id > venue_bookings.id [delete: cascade]
+Ref: banquet_function_tasks.completed_by_id > users.id [delete: set null]
+Ref: banquet_function_tasks.property_id > properties.id
+Ref: banquet_function_tasks.template_id > banquet_checklist_templates.id [delete: set null]
+Ref: banquet_function_tasks.venue_booking_id > venue_bookings.id
+Ref: banquet_menu_courses.banquet_menu_id > banquet_menus.id [delete: cascade]
+Ref: banquet_menu_dishes.banquet_menu_id > banquet_menus.id [delete: cascade]
+Ref: banquet_menu_dishes.dish_id > banquet_dishes.id
+Ref: banquet_menus.property_id > properties.id
+Ref: banquet_open_items.venue_booking_id > venue_bookings.id [delete: cascade]
+Ref: banquet_payment_terms.venue_booking_id > venue_bookings.id [delete: cascade]
+Ref: banquet_quote_revisions.revised_by_id > users.id [delete: set null]
+Ref: banquet_quote_revisions.venue_booking_id > venue_bookings.id [delete: cascade]
+Ref: banquet_receipts.received_by_id > users.id [delete: set null]
+Ref: banquet_receipts.venue_booking_id > venue_bookings.id [delete: cascade]
+Ref: banquet_selections.banquet_menu_id > banquet_menus.id
+Ref: banquet_selections.dish_id > banquet_dishes.id [delete: set null]
+Ref: banquet_selections.venue_booking_id > venue_bookings.id [delete: cascade]
+Ref: banquet_service_items.property_id > properties.id
+Ref: cancellation_tiers.property_id > properties.id [delete: cascade]
+Ref: cancelled_invoices.folio_id > folios.id
+Ref: cancelled_invoices.property_id > properties.id
+Ref: cash_transfers.from_session_id > cashier_sessions.id [delete: set null]
+Ref: cash_transfers.from_terminal_id > cashier_terminals.id [delete: set null]
+Ref: cash_transfers.property_id > properties.id
+Ref: cash_transfers.received_by_id > users.id [delete: set null]
+Ref: cash_transfers.requested_by_id > users.id [delete: set null]
+Ref: cash_transfers.to_terminal_id > cashier_terminals.id [delete: set null]
+Ref: cashier_pins.user_id > users.id
+Ref: cashier_sessions.cashier_id > cashiers.id
+Ref: cashier_sessions.cashier_terminal_id > cashier_terminals.id [delete: set null]
+Ref: cashier_sessions.closed_by_id > users.id [delete: set null]
+Ref: cashier_sessions.outlet_id > pos_outlets.id [delete: set null]
+Ref: cashier_sessions.property_id > properties.id
+Ref: cashier_sessions.user_id > users.id
+Ref: cashier_sessions.variance_approved_by_id > users.id [delete: set null]
+Ref: cashier_terminals.bill_printer_id > kitchen_printers.id [delete: set null]
+Ref: cashier_terminals.outlet_id > pos_outlets.id [delete: set null]
+Ref: cashier_terminals.property_id > properties.id
+Ref: cashier_transactions.folio_id > folios.id [delete: set null]
+Ref: cashier_transactions.outlet_id > pos_outlets.id [delete: set null]
+Ref: cashier_transactions.pos_order_id > pos_orders.id [delete: set null]
+Ref: cashier_transactions.posted_by_id > users.id
+Ref: cashier_transactions.property_id > properties.id
+Ref: cashier_transactions.session_id > cashier_sessions.id
+Ref: cashiers.property_id > properties.id
+Ref: cashiers.user_id > users.id
+Ref: city_ledger_accounts.company_id > corporate_accounts.id
+Ref: city_ledger_accounts.property_id > properties.id
+Ref: city_ledger_entries.account_id > city_ledger_accounts.id
+Ref: city_ledger_entries.folio_id > folios.id [delete: set null]
+Ref: city_ledger_entries.property_id > properties.id
+Ref: city_ledger_entries.reverses_id > city_ledger_entries.id [delete: set null]
+Ref: company_billing_rules.corporate_account_id > corporate_accounts.id [delete: cascade]
+Ref: company_payment_requests.account_id > city_ledger_accounts.id
+Ref: company_payment_requests.decided_by_id > users.id [delete: set null]
+Ref: company_payment_requests.payment_id > city_ledger_entries.id [delete: set null]
+Ref: company_payment_requests.property_id > properties.id
+Ref: company_payment_requests.requested_by_id > users.id [delete: set null]
+Ref: corporate_accounts.negotiated_rate_plan_id > rate_plans.id [delete: set null]
+Ref: credit_notes.folio_id > folios.id
+Ref: credit_notes.issued_by_id > users.id [delete: set null]
+Ref: credit_notes.property_id > properties.id
+Ref: daily_kpi_snapshots.property_id > properties.id
+Ref: discount_vouchers.property_id > properties.id
+Ref: erpnext_sync_logs.property_id > properties.id
+Ref: exchange_rates.property_id > properties.id
+Ref: exchange_rates.set_by_id > users.id [delete: set null]
+Ref: exchange_transactions.folio_id > folios.id [delete: set null]
+Ref: exchange_transactions.guest_id > guests.id [delete: set null]
+Ref: exchange_transactions.posted_by_id > users.id [delete: set null]
+Ref: exchange_transactions.property_id > properties.id
+Ref: exchange_transactions.session_id > cashier_sessions.id [delete: set null]
+Ref: experiences.property_id > properties.id
+Ref: external_pos_charges.folio_id > folios.id [delete: set null]
+Ref: external_pos_charges.posted_by_id > users.id [delete: set null]
+Ref: external_pos_charges.property_id > properties.id
+Ref: external_pos_charges.reservation_id > reservations.id [delete: set null]
+Ref: external_pos_charges.room_id > rooms.id [delete: set null]
+Ref: floors.property_id > properties.id
+Ref: folio_charges.folio_id > folios.id [delete: cascade]
+Ref: folio_charges.reservation_id > reservations.id [delete: set null]
+Ref: folio_charges.transaction_code_id > transaction_codes.id [delete: set null]
+Ref: folio_charges.voided_by_id > users.id [delete: set null]
+Ref: folio_ledger_entries.cashier_id > cashiers.id [delete: set null]
+Ref: folio_ledger_entries.folio_id > folios.id
+Ref: folio_ledger_entries.posted_by_id > users.id [delete: set null]
+Ref: folio_ledger_entries.property_id > properties.id
+Ref: folio_ledger_entries.reversal_of_id > folio_ledger_entries.id [delete: set null]
+Ref: folio_ledger_entries.session_id > cashier_sessions.id [delete: set null]
+Ref: folio_ledger_entries.transaction_code_id > transaction_codes.id [delete: set null]
+Ref: folio_payments.folio_id > folios.id [delete: cascade]
+Ref: folio_payments.transaction_code_id > transaction_codes.id [delete: set null]
+Ref: folio_reprints.folio_id > folios.id
+Ref: folio_reprints.printed_by_id > users.id [delete: set null]
+Ref: folio_reprints.property_id > properties.id
+Ref: folios.billed_company_id > corporate_accounts.id [delete: set null]
+Ref: folios.group_booking_id > group_bookings.id [delete: set null]
+Ref: folios.guest_id > guests.id [delete: set null]
+Ref: folios.property_id > properties.id
+Ref: folios.reservation_id > reservations.id [delete: set null]
+Ref: group_bookings.company_id > corporate_accounts.id [delete: set null]
+Ref: group_bookings.event_id > venue_bookings.id [delete: set null]
+Ref: group_bookings.master_reservation_id > reservations.id [delete: set null]
+Ref: group_bookings.property_id > properties.id
+Ref: group_room_blocks.group_booking_id > group_bookings.id [delete: cascade]
+Ref: group_room_blocks.room_type_id > room_types.id
+Ref: holiday_packages.property_id > properties.id
+Ref: holiday_packages.room_type_id > room_types.id [delete: set null]
+Ref: housekeeping_tasks.assigned_to_user_id > users.id [delete: set null]
+Ref: housekeeping_tasks.clean_task_id > housekeeping_tasks.id [delete: set null]
+Ref: housekeeping_tasks.property_id > properties.id
+Ref: housekeeping_tasks.reservation_id > reservations.id [delete: set null]
+Ref: housekeeping_tasks.room_id > rooms.id
+Ref: hurdle_rates.property_id > properties.id
+Ref: hurdle_rates.room_type_id > room_types.id [delete: set null]
+Ref: ingredient_ledger_entries.cancelled_by_id > users.id [delete: set null]
+Ref: ingredient_ledger_entries.ingredient_id > ingredients.id
+Ref: ingredient_ledger_entries.outlet_id > pos_outlets.id
+Ref: ingredient_ledger_entries.property_id > properties.id
+Ref: ingredient_stocks.ingredient_id > ingredients.id
+Ref: ingredient_stocks.last_counted_by_id > users.id [delete: set null]
+Ref: ingredient_stocks.outlet_id > pos_outlets.id
+Ref: ingredient_stocks.property_id > properties.id
+Ref: ingredients.property_id > properties.id
+Ref: itineraries.company_id > corporate_accounts.id [delete: set null]
+Ref: itineraries.guest_id > guests.id
+Ref: itineraries.travel_agent_id > travel_agents.id [delete: set null]
+Ref: kitchen_printer_routes.kitchen_printer_id > kitchen_printers.id [delete: cascade]
+Ref: kitchen_printer_routes.outlet_id > pos_outlets.id
+Ref: kitchen_printers.fallback_printer_id > kitchen_printers.id [delete: set null]
+Ref: kitchen_printers.property_id > properties.id
+Ref: laundry_order_items.laundry_order_id > laundry_orders.id [delete: cascade]
+Ref: laundry_orders.collected_by_id > users.id [delete: set null]
+Ref: laundry_orders.delivered_by_id > users.id [delete: set null]
+Ref: laundry_orders.property_id > properties.id
+Ref: laundry_orders.reservation_id > reservations.id [delete: set null]
+Ref: laundry_orders.room_id > rooms.id [delete: set null]
+Ref: laundry_rates.property_id > properties.id
+Ref: long_stay_discounts.property_id > properties.id
+Ref: long_stay_discounts.room_type_id > room_types.id [delete: set null]
+Ref: lost_and_found_items.found_in_room_id > rooms.id [delete: set null]
+Ref: lost_and_found_items.guest_id > guests.id [delete: set null]
+Ref: lost_and_found_items.property_id > properties.id
+Ref: meal_plans.property_id > properties.id
+Ref: menu_item_ingredients.ingredient_id > ingredients.id
+Ref: menu_item_modifier_groups.menu_item_id > menu_items.id [delete: cascade]
+Ref: menu_item_modifier_groups.modifier_group_id > menu_modifier_groups.id
+Ref: menu_items.outlet_id > pos_outlets.id
+Ref: menu_items.property_id > properties.id
+Ref: menu_items.stock_ingredient_id > ingredients.id [delete: set null]
+Ref: menu_modifier_groups.outlet_id > pos_outlets.id
+Ref: menu_modifier_groups.property_id > properties.id
+Ref: menu_modifier_options.modifier_group_id > menu_modifier_groups.id
+Ref: menu_modifier_options.property_id > properties.id
+Ref: night_audit_logs.audit_id > night_audit_runs.id [delete: set null]
+Ref: night_audit_logs.property_id > properties.id
+Ref: night_audit_logs.user_id > users.id [delete: set null]
+Ref: night_audit_runs.property_id > properties.id
+Ref: night_audit_runs.run_by_id > users.id [delete: set null]
+Ref: payment_gateway_settings.property_id > properties.id
+Ref: petty_cash_vouchers.approver_id > users.id [delete: set null]
+Ref: petty_cash_vouchers.property_id > properties.id
+Ref: petty_cash_vouchers.session_id > cashier_sessions.id
+Ref: pos_order_items.menu_item_id > menu_items.id
+Ref: pos_order_items.pos_order_id > pos_orders.id [delete: cascade]
+Ref: pos_order_items.void_approved_by_id > users.id [delete: set null]
+Ref: pos_order_items.voided_by_id > users.id [delete: set null]
+Ref: pos_orders.cancel_approved_by_id > users.id [delete: set null]
+Ref: pos_orders.cancelled_by_id > users.id [delete: set null]
+Ref: pos_orders.captain_id > users.id [delete: set null]
+Ref: pos_orders.guest_id > guests.id [delete: set null]
+Ref: pos_orders.outlet_id > pos_outlets.id
+Ref: pos_orders.property_id > properties.id
+Ref: pos_orders.reservation_id > reservations.id [delete: set null]
+Ref: pos_orders.room_id > rooms.id [delete: set null]
+Ref: pos_orders.settled_by_id > users.id [delete: set null]
+Ref: pos_outlet_waiters.pos_outlet_id > pos_outlets.id [delete: cascade]
+Ref: pos_outlets.property_id > properties.id
+Ref: pos_refund_lines.pos_refund_id > pos_refunds.id [delete: cascade]
+Ref: pos_refunds.approved_by_id > users.id [delete: set null]
+Ref: pos_refunds.cashier_session_id > cashier_sessions.id [delete: set null]
+Ref: pos_refunds.outlet_id > pos_outlets.id [delete: set null]
+Ref: pos_refunds.pos_order_id > pos_orders.id
+Ref: pos_refunds.property_id > properties.id
+Ref: pos_refunds.reason_code_id > reason_codes.id [delete: set null]
+Ref: pos_refunds.refunded_by_id > users.id [delete: set null]
+Ref: pos_table_reservations.outlet_id > pos_outlets.id
+Ref: pos_table_reservations.property_id > properties.id [delete: set null]
+Ref: print_jobs.outlet_id > pos_outlets.id [delete: set null]
+Ref: print_jobs.pos_order_id > pos_orders.id [delete: set null]
+Ref: print_jobs.printer_id > kitchen_printers.id
+Ref: print_jobs.property_id > properties.id
+Ref: proforma_folios.folio_id > folios.id
+Ref: proforma_folios.generated_by_id > users.id [delete: set null]
+Ref: proforma_folios.property_id > properties.id
+Ref: proforma_folios.reservation_id > reservations.id [delete: set null]
+Ref: property_faqs.property_id > properties.id [delete: cascade]
+Ref: property_photos.property_id > properties.id [delete: cascade]
+Ref: property_settings.property_id > properties.id
+Ref: rate_guardrails.property_id > properties.id
+Ref: rate_guardrails.room_type_id > room_types.id [delete: set null]
+Ref: rate_plans.property_id > properties.id
+Ref: rate_restrictions.property_id > properties.id
+Ref: rate_restrictions.rate_plan_id > rate_plans.id [delete: set null]
+Ref: rate_restrictions.room_type_id > room_types.id [delete: set null]
+Ref: recreation_bookings.customer_id > recreation_customers.id [delete: set null]
+Ref: recreation_bookings.facility_id > recreation_facilities.id
+Ref: recreation_bookings.property_id > properties.id
+Ref: recreation_bookings.reservation_id > reservations.id [delete: set null]
+Ref: recreation_bookings.therapist_id > recreation_therapists.id [delete: set null]
+Ref: recreation_bookings.treatment_id > recreation_treatments.id [delete: set null]
+Ref: recreation_bookings.visit_id > recreation_visits.id [delete: set null]
+Ref: recreation_customers.property_id > properties.id
+Ref: recreation_facilities.property_id > properties.id
+Ref: recreation_memberships.customer_id > recreation_customers.id
+Ref: recreation_memberships.plan_id > recreation_plans.id
+Ref: recreation_memberships.property_id > properties.id
+Ref: recreation_memberships.renewed_from_id > recreation_memberships.id [delete: set null]
+Ref: recreation_plan_facilities.facility_id > recreation_facilities.id
+Ref: recreation_plan_facilities.recreation_plan_id > recreation_plans.id [delete: cascade]
+Ref: recreation_plans.facility_id > recreation_facilities.id [delete: set null]
+Ref: recreation_plans.property_id > properties.id
+Ref: recreation_therapists.property_id > properties.id
+Ref: recreation_treatments.facility_id > recreation_facilities.id [delete: set null]
+Ref: recreation_treatments.property_id > properties.id
+Ref: recreation_visits.booking_id > recreation_bookings.id
+Ref: recreation_visits.customer_id > recreation_customers.id [delete: set null]
+Ref: recreation_visits.facility_id > recreation_facilities.id
+Ref: recreation_visits.guest_id > guests.id [delete: set null]
+Ref: recreation_visits.membership_id > recreation_memberships.id [delete: set null]
+Ref: recreation_visits.property_id > properties.id
+Ref: recreation_visits.reservation_id > reservations.id [delete: set null]
+Ref: reservation_night_rates.reservation_id > reservations.id [delete: cascade]
+Ref: reservations.checked_in_by_id > users.id [delete: set null]
+Ref: reservations.company_id > corporate_accounts.id [delete: set null]
+Ref: reservations.group_booking_id > group_bookings.id
+Ref: reservations.guest_id > guests.id
+Ref: reservations.itinerary_id > itineraries.id [delete: set null]
+Ref: reservations.keys_issued_by_id > users.id [delete: set null]
+Ref: reservations.meal_plan_id > meal_plans.id [delete: set null]
+Ref: reservations.precheckin_verified_by_id > users.id [delete: set null]
+Ref: reservations.property_id > properties.id
+Ref: reservations.rate_plan_id > rate_plans.id [delete: set null]
+Ref: reservations.room_assigned_by_id > users.id [delete: set null]
+Ref: reservations.room_id > rooms.id [delete: set null]
+Ref: reservations.room_type_id > room_types.id
+Ref: reservations.sellable_unit_id > sellable_units.id [delete: set null]
+Ref: reservations.travel_agent_id > travel_agents.id [delete: set null]
+Ref: reservations.voucher_id > discount_vouchers.id [delete: set null]
+Ref: revenue_budgets.property_id > properties.id
+Ref: room_asset_count_lines.decided_by_id > users.id [delete: set null]
+Ref: room_asset_count_lines.item_id > room_asset_items.id
+Ref: room_asset_count_lines.room_asset_count_id > room_asset_counts.id [delete: cascade]
+Ref: room_asset_counts.counted_by_id > users.id [delete: set null]
+Ref: room_asset_counts.housekeeping_task_id > housekeeping_tasks.id [delete: set null]
+Ref: room_asset_counts.property_id > properties.id
+Ref: room_asset_counts.reservation_id > reservations.id [delete: set null]
+Ref: room_asset_counts.room_id > rooms.id
+Ref: room_asset_items.property_id > properties.id
+Ref: room_asset_rooms.property_id > properties.id
+Ref: room_asset_rooms.room_id > rooms.id
+Ref: room_assets.item_id > room_asset_items.id
+Ref: room_assets.property_id > properties.id
+Ref: room_assets.room_id > rooms.id
+Ref: room_blocks.property_id > properties.id
+Ref: room_blocks.released_by_id > users.id [delete: set null]
+Ref: room_blocks.room_id > rooms.id
+Ref: room_discrepancies.case_owner_id > users.id [delete: set null]
+Ref: room_discrepancies.closed_by_id > users.id [delete: set null]
+Ref: room_discrepancies.opened_by_id > users.id [delete: set null]
+Ref: room_discrepancies.property_id > properties.id
+Ref: room_discrepancies.reservation_id > reservations.id [delete: set null]
+Ref: room_discrepancies.room_id > rooms.id
+Ref: room_type_media.room_type_id > room_types.id [delete: cascade]
+Ref: room_types.property_id > properties.id
+Ref: rooms.connects_to_id > rooms.id [delete: set null]
+Ref: rooms.property_id > properties.id
+Ref: rooms.room_type_id > room_types.id
+Ref: seasons.property_id > properties.id
+Ref: seasons.room_type_id > room_types.id [delete: set null]
+Ref: security_deposits.guest_id > guests.id [delete: set null]
+Ref: security_deposits.property_id > properties.id [delete: set null]
+Ref: security_deposits.reservation_id > reservations.id
+Ref: sellable_unit_rooms.room_id > rooms.id
+Ref: sellable_unit_rooms.sellable_unit_id > sellable_units.id [delete: cascade]
+Ref: sellable_units.property_id > properties.id
+Ref: sellable_units.room_type_id > room_types.id
+Ref: service_tickets.assigned_by_id > users.id [delete: set null]
+Ref: service_tickets.assigned_to_user_id > users.id [delete: set null]
+Ref: service_tickets.guest_id > guests.id [delete: set null]
+Ref: service_tickets.linked_to_id > service_tickets.id [delete: set null]
+Ref: service_tickets.property_id > properties.id
+Ref: service_tickets.reservation_id > reservations.id [delete: set null]
+Ref: service_tickets.resolved_by_id > users.id [delete: set null]
+Ref: service_tickets.room_id > rooms.id [delete: set null]
+Ref: shift_handovers.handed_over_to_id > users.id [delete: set null]
+Ref: shift_handovers.property_id > properties.id
+Ref: sop_steps.sop_template_id > sop_templates.id [delete: cascade]
+Ref: sop_templates.property_id > properties.id
+Ref: stay_addons.experience_id > experiences.id
+Ref: stay_addons.reservation_id > reservations.id [delete: cascade]
+Ref: stay_instructions.done_by_id > users.id [delete: set null]
+Ref: stay_instructions.reservation_id > reservations.id [delete: cascade]
+Ref: stay_occupants.reservation_id > reservations.id [delete: cascade]
+Ref: tax_withholdings.account_id > city_ledger_accounts.id
+Ref: tax_withholdings.entry_id > city_ledger_entries.id [delete: set null]
+Ref: tax_withholdings.folio_id > folios.id
+Ref: tax_withholdings.payment_id > city_ledger_entries.id [delete: set null]
+Ref: tax_withholdings.property_id > properties.id
+Ref: ticket_events.by_id > users.id [delete: set null]
+Ref: ticket_events.property_id > properties.id
+Ref: ticket_events.ticket_id > service_tickets.id
+Ref: transaction_codes.property_id > properties.id [delete: set null]
+Ref: turnover_profiles.property_id > properties.id
+Ref: unit_owner_costs.room_id > rooms.id [delete: set null]
+Ref: unit_owner_costs.unit_owner_id > unit_owners.id [delete: cascade]
+Ref: unit_owner_room_types.room_type_id > room_types.id
+Ref: unit_owner_room_types.unit_owner_id > unit_owners.id [delete: cascade]
+Ref: unit_owner_units.room_id > rooms.id
+Ref: unit_owner_units.unit_owner_id > unit_owners.id [delete: cascade]
+Ref: unit_owner_users.unit_owner_id > unit_owners.id [delete: cascade]
+Ref: unit_owner_users.user_id > users.id
+Ref: unit_owners.property_id > properties.id
+Ref: vendor_bill_payments.paid_by_id > users.id [delete: set null]
+Ref: vendor_bill_payments.vendor_bill_id > vendor_bills.id [delete: cascade]
+Ref: vendor_bills.approved_by_id > users.id [delete: set null]
+Ref: vendor_bills.entered_by_id > users.id [delete: set null]
+Ref: vendor_bills.property_id > properties.id
+Ref: vendor_bills.vendor_id > vendors.id
+Ref: vendors.property_id > properties.id
+Ref: venue_amenities.venue_id > venues.id [delete: cascade]
+Ref: venue_bookings.closed_out_by_id > users.id [delete: set null]
+Ref: venue_bookings.company_id > corporate_accounts.id [delete: set null]
+Ref: venue_bookings.customer_id > guests.id [delete: set null]
+Ref: venue_bookings.folio_id > folios.id
+Ref: venue_bookings.green_room_block_id > room_blocks.id [delete: set null]
+Ref: venue_bookings.green_room_id > rooms.id [delete: set null]
+Ref: venue_bookings.group_booking_id > group_bookings.id
+Ref: venue_bookings.property_id > properties.id
+Ref: venue_bookings.sales_owner_id > users.id [delete: set null]
+Ref: venue_bookings.tasting_chef_id > users.id [delete: set null]
+Ref: venue_bookings.travel_agent_id > travel_agents.id [delete: set null]
+Ref: venue_bookings.venue_id > venues.id
+Ref: venue_sections.venue_id > venues.id [delete: cascade]
+Ref: venues.property_id > properties.id
+Ref: zatca_invoices.property_id > properties.id
+Ref: zatca_settings.property_id > properties.id
+
+TableGroup property_rooms {
+  floors
+  properties
+  property_faqs
+  property_photos
+  property_settings
+  room_blocks
+  room_discrepancies
+  room_type_media
+  room_types
+  rooms
+  sellable_unit_rooms
+  sellable_units
+  turnover_profiles
+}
+
+TableGroup room_assets {
+  room_asset_count_lines
+  room_asset_counts
+  room_asset_items
+  room_asset_rooms
+  room_assets
+}
+
+TableGroup reservations_guests {
+  experiences
+  group_bookings
+  group_room_blocks
+  guests
+  holiday_packages
+  itineraries
+  reservation_night_rates
+  reservations
+  stay_addons
+  stay_instructions
+  stay_occupants
+  travel_agents
+}
+
+TableGroup rates_revenue {
+  cancellation_tiers
+  daily_kpi_snapshots
+  discount_vouchers
+  hurdle_rates
+  long_stay_discounts
+  meal_plans
+  rate_guardrails
+  rate_plans
+  rate_restrictions
+  revenue_budgets
+  seasons
+}
+
+TableGroup folios_billing {
+  allowance_requests
+  cancelled_invoices
+  city_ledger_accounts
+  city_ledger_entries
+  company_billing_rules
+  company_payment_requests
+  corporate_accounts
+  credit_notes
+  external_pos_charges
+  folio_charges
+  folio_ledger_entries
+  folio_payments
+  folio_reprints
+  folios
+  proforma_folios
+  reason_codes
+  security_deposits
+  tax_withholdings
+  transaction_codes
+}
+
+TableGroup cashier_accounting {
+  cash_transfers
+  cashier_pins
+  cashier_sessions
+  cashier_terminals
+  cashier_transactions
+  cashiers
+  erpnext_sync_logs
+  exchange_rates
+  exchange_transactions
+  night_audit_logs
+  night_audit_runs
+  payment_gateway_settings
+  petty_cash_vouchers
+  vendor_bill_payments
+  vendor_bills
+  vendors
+}
+
+TableGroup housekeeping_service {
+  housekeeping_tasks
+  laundry_order_items
+  laundry_orders
+  laundry_rates
+  lost_and_found_items
+  service_tickets
+  shift_handovers
+  sop_steps
+  sop_templates
+  ticket_events
+}
+
+TableGroup restaurant_pos_kitchen {
+  ingredient_ledger_entries
+  ingredient_stocks
+  ingredients
+  kitchen_printer_routes
+  kitchen_printers
+  menu_item_ingredients
+  menu_item_modifier_groups
+  menu_items
+  menu_modifier_groups
+  menu_modifier_options
+  pos_order_items
+  pos_orders
+  pos_outlet_waiters
+  pos_outlets
+  pos_refund_lines
+  pos_refunds
+  pos_table_reservations
+  print_jobs
+}
+
+TableGroup banquets_venues {
+  banquet_checklist_template_tasks
+  banquet_checklist_templates
+  banquet_dishes
+  banquet_function_items
+  banquet_function_tasks
+  banquet_menu_courses
+  banquet_menu_dishes
+  banquet_menus
+  banquet_open_items
+  banquet_payment_terms
+  banquet_quote_revisions
+  banquet_receipts
+  banquet_selections
+  banquet_service_items
+  venue_amenities
+  venue_bookings
+  venue_sections
+  venues
+}
+
+TableGroup recreation_spa {
+  recreation_bookings
+  recreation_customers
+  recreation_facilities
+  recreation_memberships
+  recreation_plan_facilities
+  recreation_plans
+  recreation_therapists
+  recreation_treatments
+  recreation_visits
+}
+
+TableGroup unit_owners {
+  unit_owner_costs
+  unit_owner_room_types
+  unit_owner_units
+  unit_owner_users
+  unit_owners
+}
+
+TableGroup country_compliance {
+  zatca_invoices
+  zatca_settings
+}

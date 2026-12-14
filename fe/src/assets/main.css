@@ -1,0 +1,46 @@
+@import "tailwindcss";
+
+/* Scan the app's own files so utility classes are generated. */
+@source "../**/*.vue";
+@source "../**/*.ts";
+
+/*
+ * Palette: #35004B (brand) and #FFFFFF. Other colours are tints or shades of
+ * the brand hue, so neutrals belong to the same system.
+ */
+@theme {
+  --color-brand: #35004b;
+  --color-brand-dark: #24002f;
+  --color-brand-soft: #f3e9f7;
+  --color-brand-line: #e9ddef;
+  --color-ink: #1c1023;
+  --color-muted: #6b6274;
+
+  /* Purple-tinted neutrals, replacing Tailwind's default grays. */
+  --color-gray-50: #faf8fc;
+  --color-gray-100: #f3e9f7;
+  --color-gray-200: #e9ddef;
+  --color-gray-300: #d2c3dc;
+  --color-gray-400: #a596b0;
+  --color-gray-500: #6b6274;
+  --color-gray-600: #55485e;
+  --color-gray-700: #41374b;
+  --color-gray-800: #2c2236;
+  --color-gray-900: #1c1023;
+
+  --font-sans: Verdana, Geneva, sans-serif;
+  --font-display: Verdana, Geneva, sans-serif;
+}
+
+@layer base {
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
+  }
+}

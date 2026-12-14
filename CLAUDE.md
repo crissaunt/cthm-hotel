@@ -1,0 +1,117 @@
+# cthm-hotel
+
+Working notes for Claude Code. Read this first, then the rules in `hotel/CLAUDE.md` (Laravel) before touching PHP.
+
+## What the project does
+
+cthm-hotel is a hotel property management system (PMS) for running daily hotel operations. One login can run several properties; each property has its own rooms, rates, staff roles, business date and settings. The demo property is "Hospitality Management" (short code HM), timezone Asia/Manila, currency PHP, check-in 14:00, check-out 12:00.
+
+Screens that work today:
+
+- **Front desk** (`/front-desk/*`): Overview, In House ("Guests in Hotel"), Bookings, Room Plan (tape chart), Room Status (board), Guests (history), Bills & Payments (billing), End of Day (night audit), Booking Calendar, Phone Bookings, Blocked Rooms, Group Bookings, Reports.
+- **Housekeeping** (`/housekeeping/*`): Room Board, Tasks, Lost & Found, Laundry, Maintenance, Daily Summary.
+- **Food and beverage** (`/food-and-beverage/*`, gated by `fb.view`): a shell with seven modules (Restaurant POS, F&B Dashboard, Kitchen Display, Menu, Ingredients, Kitchen Inventory, Outlets). Every module is a placeholder page until it is built.
+- **Hotel and admin** (`/hotel`, `/admin`, `/properties`, `/users`, `/roles`, `/role-profiles`, `/business-date`, `/config`): staff, property settings, business date, audit log.
+
+Gaps, as of the latest work (check before relying on any of these): the laundry folio posting, the cashier till, the room move from the tape chart and room board, the rate change, group cancel and edit, cancel and no-show, the occupant list on the registration card, ID photos, signature capture, deposit waive and refund, and the Check out button on the In House tab. Booking payment is not recorded: the new booking form's Payment picker is not sent to the server.
+
+`docs/system-context.md` is out of date. It says the project has no controllers or screens yet. That is no longer true.
+
+## Where things live
+
+```
+hotel/   Laravel 13 API on PHP 8.5, Sanctum auth, PostgreSQL in dev, SQLite in tests
+fe/      Vue 3 + TypeScript + Vite + Tailwind 4 + FontAwesome (the front-end app)
+context/ background notes (mostly empty)
+docs/    system notes and configuration notes (system-context.md is stale)
+skills/  content-writing skill
+scripts/ validation: validate-on-edit.sh (the edit hook) and validate.sh (run every check by hand, --watch to loop)
+```
+
+**Validation loop.** `.claude/settings.json` runs `scripts/validate-on-edit.sh` after every Edit or Write. A PHP edit under `hotel/` runs Pint on that file and the full Pest suite. A front-end edit under `fe/` runs `vue-tsc --build` and `vite build`. A failure comes back as a blocker: fix it before moving on to anything else.
+
+### Back end (`hotel/`)
+
+- `routes/api.php`: every API route, in one file. The property routes sit under `/api/properties/{property}/...` with `property.access` and `permission:` middleware. Housekeeping routes are under `/housekeeping`, with read routes gated by `housekeeping.view` and write routes by `housekeeping.update`.
+- `app/Http/Controllers/`, by area:
+  - `FrontDesk/`: reservations, guests, rooms, folios, night audit, group bookings, room transfers, check-in details.
+  - `Housekeeping/`: board, tasks, lost and found, maintenance, laundry.
+  - `Hotel/`, `Config/`, `Properties/`, `Users/`, `Roles/`, `RoleProfiles/`, `Auth/`, `Audit/`, `BusinessDate/`.
+- `app/Support/`: shared logic used by controllers.
+  - `Access/`: permission and role definitions, including `RoleDefinitions`.
+  - `Folio/`: `Folios::openMissing()` and `recalculate()`.
+  - `Housekeeping.php`: task creation and time helpers.
+  - `NightAudit.php`, `RoomOccupancy.php`, `RoomReadiness.php`, `GuestIdentity.php`, `BusinessDate.php`, `Audit/AuditLogger`.
+  - `SampleData.php`: demo data.
+- `database/migrations/`: the schema. The table list is also in `database/cthm-hotel.dbml`.
+- `tests/Feature/Http/Controllers/<Area>/`: Pest feature tests, one file per controller. `tests/Support/Access.php` has helpers: `Access::propertyPayload()` and `Access::userWith([...permissions])`.
+
+Operational tables (reservations, guests, folios, laundry, housekeeping tasks) are read and written with `DB::table()`, not Eloquent models. Match the nearby code.
+
+### Front end (`fe/src/`)
+
+- `router/index.ts`: all routes. Each area has a layout (`FrontDeskLayout`, `HousekeepingLayout`, `HotelLayout`).
+- `lib/`:
+  - `api.ts`: the axios client. The token is stored under `cthm_token`. `errorMessage(e)` gives the first Laravel validation message.
+  - `session.ts`: `can(permission)` for showing or hiding controls. The API enforces the same permissions.
+  - `properties.ts`: `workingProperty`, the property the user is working in.
+  - `front-desk.ts`: sidebar entries for the front desk.
+  - `housekeeping.ts`: housekeeping sidebar entries, task and room types, `hkUrl()`, `loadBoard()`.
+  - `fb.ts`: food and beverage module list and `fbUrl()`. The shell is `layouts/FbLayout.vue`; placeholder pages are in `views/fb/`.
+  - `reservation-detail.ts`: the reservation detail type, `PAYMENT_MODES`, `ID_TYPES`, `GENDERS`, `formatMoney`, `shortDate`.
+  - `laundry.ts`: laundry types, the next-step map, `piecesOf()`.
+- `components/`: sidebars and dialogs, for example `CheckInSidebar`, `NewBookingPanel`, `RoomTransferDialog`, `CheckOutDialog`, `RegistrationCardDialog`, `ReservationDetailPanel`, `LaundryLogSidebar`, `LaundryDocketDialog`, `NewHousekeepingTaskSidebar`.
+- `views/front-desk/`, `views/housekeeping/`, `views/hotel/`, and the rest by area.
+- `icons.ts`: every FontAwesome icon used in the app must be imported and added to the library here. `Icon.vue` takes the icon name, for example `shirt`, `print` or `xmark`.
+
+## Conventions
+
+**Permissions and access.** Permission names look like `front_desk.view`, `housekeeping.view`, `housekeeping.update`, `housekeeping.supervise`, `config.view`. A supervisor is a user with `housekeeping.supervise`. Every property route also checks that the user is attached to that property, so a user with access to one hotel gets a 403 on another.
+
+**Errors.** Validation failures use `ValidationException::withMessages` (422). Business rules that fail use `abort_if` or `abort_unless` with a plain message. The UI shows the first message through `errorMessage(e)`.
+
+**Audit.** Every change that matters records an event with `AuditLogger::record(event, subject, changes, property)`. Event names look like `reservation.room_transferred` and `laundry.advanced`.
+
+**Business date.** Use `BusinessDate::current($property)`, not `now()`, for anything tied to the hotel day (arrivals, departures, stays, charges).
+
+**Money.** Store decimals in the database and cast with `(float)` before returning them. PostgreSQL returns decimals as strings. Currency symbol is ₱ (PHP) throughout the UI. The laundry screens and docket use the same format helper, so keep new money output consistent.
+
+**Sidebars and overlays.** Panels open as right-side sidebars or centred dialogs with local state, not as new URLs. Use `fixed inset-y-0 right-0 z-50` for a sidebar and `z-40 bg-ink/40` for its backdrop. Sidebars and dialogs take focus when they open (`tabindex="-1"` and `focus()` on mount) so Escape works.
+
+**Shadows.** No shadow on in-page cards and sections. Keep shadows on sidebars, modals, popovers and controls only.
+
+**Tailwind.** Brand tokens: `bg-brand`, `bg-brand-soft`, `ring-brand-line`, `text-ink`, `text-muted`, `rounded-xs`, `rounded-sm`, `bg-ink/40` for overlays.
+
+**Test helpers.** Pest helper functions are global. Their names must be unique across the whole test suite. Use a short prefix per area, for example `ln` for laundry, `hk` for housekeeping, `transferRoom` for room transfers.
+
+**Naming in the UI.** Use plain words that front-desk staff recognise. Earlier renames: "In House" became "Guests in Hotel", "Reservations" became "Bookings".
+
+## How work gets done
+
+1. **Backend first.** Add the controller method, the route in `routes/api.php` and a Pest test in the matching `tests/Feature/Http/Controllers/<Area>/` folder. Run the narrowest test:
+   ```
+   cd hotel
+   php artisan test --compact tests/Feature/Http/Controllers/<Area>/<File>.php
+   vendor/bin/pint --dirty --format agent
+   ```
+   Before finishing a PHP change, run the area folder and the front-desk folder together, then `vendor/bin/pint --test --format agent`.
+2. **Then the screen.** Add the view or sidebar, register any new icon in `fe/src/icons.ts`, add a route in `router/index.ts` if it is a page, and add a sidebar entry in `lib/front-desk.ts` or `lib/housekeeping.ts`.
+3. **Check the front end.**
+   ```
+   cd fe
+   npx vue-tsc --build      # must exit 0
+   npx vite build           # must exit 0
+   ```
+4. **Check in the browser when the change is user-facing.** The dev app runs at `http://localhost:5173` and the API at `http://127.0.0.1:8000/api` (returns 401 when not logged in). Edge is installed; drive it with `playwright-core` from a folder outside the repo (for example the session scratch folder), using `channel: 'msedge'`. Keep test scripts out of the project.
+5. **Report what was not verified.** If a screen was not clicked through, say so.
+
+Dev servers: `composer run dev` in `hotel/` starts the API, and `npm run dev` in `fe/` starts Vite.
+
+## Working rules
+
+- Ask before writing to the dev database beyond what the user asked for. Say what each test writes, and clean up test records where the app allows it. Some records (delivered laundry, folio deposits, housekeeping tasks) cannot be deleted from the UI.
+- Never put login details, tokens or passwords in files, commits or CLAUDE.md. Pass them as environment variables for a one-off browser run.
+- Do not change user roles or permissions to make a test pass. Ask for an account with the right role instead.
+- Do not commit anything in `hotel/storage`, `.env` files or `node_modules`. The repo has existing uncommitted changes from earlier work; check `git status` before committing and only stage what the task changed.
+- Commit only when asked. Commit messages end with the attribution lines from the session.
+- Keep the file list in this document up to date when a new area or top-level folder is added.

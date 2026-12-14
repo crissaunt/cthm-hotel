@@ -1,0 +1,184 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { formatMoney, shortDate, type ReservationDetail } from '@/lib/reservation-detail'
+import { workingProperty } from '@/lib/properties'
+import Icon from '@/components/Icon.vue'
+
+const props = defineProps<{ detail: ReservationDetail; currency: string }>()
+const emit = defineEmits<{ close: [] }>()
+
+const propertyName = computed(() => workingProperty.list.find((item) => item.id === workingProperty.id)?.property_name ?? '')
+const money = (amount: number) => formatMoney(amount, props.currency)
+const balance = computed(() => props.detail.folio?.balance ?? 0)
+const guestCount = computed(() => {
+  const { adults, children } = props.detail.stay
+  return `${adults} adult${adults === 1 ? '' : 's'}${children ? `, ${children} child${children === 1 ? '' : 'ren'}` : ''}`
+})
+const occupantRows = [0, 1, 2]
+
+function printCard() {
+  window.print()
+}
+
+// Take focus when opened, so Esc closes this dialog and not the panel behind it.
+const dialogEl = ref<HTMLElement | null>(null)
+onMounted(() => dialogEl.value?.focus())
+</script>
+
+<template>
+  <div
+    class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-ink/40 p-4 outline-none"
+    ref="dialogEl"
+    tabindex="-1"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="registration-card-title"
+    @keydown.esc.stop="emit('close')"
+  >
+    <div class="my-4 w-full max-w-3xl rounded-sm bg-white shadow-xl">
+      <header class="print:hidden flex items-center justify-between gap-4 border-b border-brand-line px-6 py-4">
+        <div>
+          <h2 id="registration-card-title" class="text-lg font-semibold text-ink">Registration card</h2>
+          <p class="text-sm text-muted">{{ detail.ref }} · {{ detail.status }}</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            class="inline-flex items-center gap-2 rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white"
+            @click="printCard"
+          >
+            <Icon name="print" /> Print GRC
+          </button>
+          <button
+            type="button"
+            aria-label="Close"
+            class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+            @click="emit('close')"
+          >
+            <Icon name="xmark" />
+          </button>
+        </div>
+      </header>
+
+      <div class="grc-print p-6 sm:p-8">
+        <div class="flex items-start justify-between gap-4 border-b border-brand-line pb-4">
+          <div>
+            <p class="font-display text-lg font-semibold text-ink">{{ propertyName || 'Hotel' }}</p>
+            <p class="text-xs text-muted">Guest registration card</p>
+          </div>
+          <p class="text-sm text-muted">{{ detail.ref }}</p>
+        </div>
+
+        <div class="mt-6 grid gap-6 sm:grid-cols-2">
+          <section>
+            <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">Guest</h3>
+            <dl class="mt-3 space-y-2 text-sm">
+              <div class="flex justify-between gap-4"><dt class="text-muted">Name</dt><dd class="text-ink">{{ detail.guest.name }}</dd></div>
+              <div class="flex justify-between gap-4"><dt class="text-muted">Phone</dt><dd class="text-ink">{{ detail.guest.phone || '-' }}</dd></div>
+              <div class="flex justify-between gap-4"><dt class="text-muted">Email</dt><dd class="text-ink">{{ detail.guest.email || '-' }}</dd></div>
+              <div class="flex justify-between gap-4"><dt class="text-muted">ID</dt><dd class="text-ink">{{ detail.id_on_file ? 'On file' : 'Not on file' }}</dd></div>
+              <div v-if="detail.guest.vip_level" class="flex justify-between gap-4"><dt class="text-muted">VIP</dt><dd class="text-ink">{{ detail.guest.vip_level }}</dd></div>
+            </dl>
+          </section>
+
+          <section>
+            <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">Stay</h3>
+            <dl class="mt-3 space-y-2 text-sm">
+              <div class="flex justify-between gap-4">
+                <dt class="text-muted">Room</dt>
+                <dd class="text-right text-ink">{{ detail.room.type }}{{ detail.room.number ? ` · Room ${detail.room.number}` : ' · not assigned' }}</dd>
+              </div>
+              <div class="flex justify-between gap-4">
+                <dt class="text-muted">Check-in</dt>
+                <dd class="text-ink">{{ shortDate(detail.stay.arrival) }}{{ detail.stay.planned_check_in ? ` (${detail.stay.planned_check_in})` : '' }}</dd>
+              </div>
+              <div class="flex justify-between gap-4">
+                <dt class="text-muted">Check-out</dt>
+                <dd class="text-ink">{{ shortDate(detail.stay.departure) }}{{ detail.stay.planned_check_out ? ` (${detail.stay.planned_check_out})` : '' }}</dd>
+              </div>
+              <div class="flex justify-between gap-4"><dt class="text-muted">Nights</dt><dd class="text-ink">{{ detail.stay.nights }}</dd></div>
+              <div class="flex justify-between gap-4"><dt class="text-muted">Guests</dt><dd class="text-ink">{{ guestCount }}</dd></div>
+              <div class="flex justify-between gap-4"><dt class="text-muted">Source</dt><dd class="text-ink">{{ detail.source }}</dd></div>
+            </dl>
+          </section>
+        </div>
+
+        <section class="mt-6">
+          <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">Money</h3>
+          <dl class="mt-3 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
+            <div>
+              <dt class="text-xs text-muted">Charges</dt>
+              <dd class="text-ink">{{ money(detail.folio?.total ?? 0) }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-muted">Paid</dt>
+              <dd class="text-ink">{{ money(detail.folio?.paid ?? 0) }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-muted">Deposit held</dt>
+              <dd class="text-ink">{{ money(detail.security_deposit.held) }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-muted">{{ balance < 0 ? 'Credit' : 'Balance' }}</dt>
+              <dd class="text-ink">{{ money(Math.abs(balance)) }}</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section v-if="detail.special_requests" class="mt-6">
+          <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">Special requests</h3>
+          <p class="mt-2 text-sm text-ink">{{ detail.special_requests }}</p>
+        </section>
+
+        <section class="mt-6">
+          <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">Occupants</h3>
+          <table class="mt-3 w-full text-left text-sm">
+            <thead class="text-xs text-muted">
+              <tr>
+                <th class="py-2 font-medium">Name</th>
+                <th class="py-2 font-medium">Age</th>
+                <th class="py-2 font-medium">Gender</th>
+                <th class="py-2 font-medium">Nationality</th>
+                <th class="py-2 font-medium">ID</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in occupantRows" :key="row" class="border-t border-brand-line">
+                <td class="py-3">&nbsp;</td>
+                <td />
+                <td />
+                <td />
+                <td />
+              </tr>
+            </tbody>
+          </table>
+          <p class="mt-2 text-xs text-muted">The occupant register is not built yet, so this section is left blank.</p>
+        </section>
+
+        <p class="mt-8 text-xs text-muted">
+          I certify the details above are correct and agree to the hotel's policies on check-out time, damage to property and applicable taxes.
+        </p>
+        <div class="mt-8 grid grid-cols-2 gap-8 text-center text-xs text-muted">
+          <div class="border-t border-ink/40 pt-2">Guest signature</div>
+          <div class="border-t border-ink/40 pt-2">Front desk (name and sign)</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style>
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .grc-print,
+  .grc-print * {
+    visibility: visible;
+  }
+  .grc-print {
+    position: absolute;
+    inset: 0;
+  }
+}
+</style>

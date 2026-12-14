@@ -1,0 +1,150 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { RouterLink, RouterView, useRouter } from 'vue-router'
+import type { IconName } from '@fortawesome/fontawesome-svg-core'
+import { can, logout, session } from '@/lib/session'
+import { loadProperties, selectProperty, workingProperty } from '@/lib/properties'
+import { errorMessage } from '@/lib/api'
+import { frontDeskModules } from '@/lib/front-desk'
+import Icon from '@/components/Icon.vue'
+
+interface NavEntry {
+  to: string
+  label: string
+  icon: IconName
+}
+
+const router = useRouter()
+const error = ref('')
+const menuOpen = ref(false)
+
+const navItems: NavEntry[] = [
+  { to: '/front-desk', label: 'Today', icon: 'calendar-day' },
+  ...frontDeskModules.map((module) => ({ to: `/front-desk/${module.path}`, label: module.label, icon: module.icon })),
+]
+
+// Desktop: the sidebar shows icons only and opens over the page on hover. Labels are hidden until then.
+const label = 'ml-3 overflow-hidden whitespace-nowrap transition-[max-width,opacity] duration-300 ease-in-out max-w-xs opacity-100 md:max-w-0 md:opacity-0 md:group-hover:max-w-xs md:group-hover:opacity-100'
+const link = 'flex h-10 shrink-0 items-center rounded-full px-1 text-sm text-ink/75 transition-colors hover:bg-brand-soft hover:text-brand md:justify-center md:group-hover:justify-start'
+const iconBox = 'flex h-10 w-10 shrink-0 items-center justify-center'
+
+const current = computed(() => workingProperty.list.find((p) => p.id === workingProperty.id) ?? null)
+const initials = computed(() =>
+  (session.user?.name ?? '')
+    .split(' ')
+    .map((part) => part.charAt(0))
+    .slice(0, 2)
+    .join('')
+    .toUpperCase(),
+)
+
+onMounted(async () => {
+  try {
+    await loadProperties()
+  } catch (e) {
+    error.value = errorMessage(e)
+  }
+})
+
+async function signOut() {
+  await logout()
+  await router.push('/login')
+}
+</script>
+
+<template>
+  <div class="flex min-h-screen flex-col bg-white md:flex-row">
+    <!-- On desktop this column keeps its 5rem width; the panel inside grows over the page on hover. -->
+    <aside class="group border-r border-brand-line bg-white text-ink md:sticky md:top-0 md:z-30 md:h-screen md:w-20 md:shrink-0 md:border-r-0">
+      <div
+        class="flex flex-col bg-white md:absolute md:inset-y-0 md:left-0 md:w-20 md:overflow-hidden md:border-r md:border-brand-line md:transition-[width,box-shadow] md:duration-300 md:ease-in-out md:group-hover:w-64 md:group-hover:shadow-xl"
+      >
+        <div class="px-3 pb-4 pt-6">
+          <RouterLink to="/front-desk" class="flex items-center rounded-xl px-1" :title="current?.property_name ?? 'Front desk'">
+            <img src="/cthm_seal.svg" alt="" class="h-10 w-10 shrink-0 object-contain" />
+            <span :class="`${label} font-display text-xl font-semibold tracking-tight text-brand`">{{ current?.property_name ?? 'Front desk' }}</span>
+          </RouterLink>
+        </div>
+
+        <nav class="flex gap-1 overflow-x-auto px-3 pb-3 md:flex-1 md:flex-col md:overflow-y-auto md:overflow-x-hidden md:pb-4">
+          <RouterLink
+            v-for="item in navItems"
+            :key="item.to"
+            :to="item.to"
+            :class="link"
+            exact-active-class="bg-brand font-semibold text-white hover:bg-brand hover:text-white"
+          >
+            <span :class="iconBox">
+              <Icon :name="item.icon" />
+            </span>
+            <span :class="label">{{ item.label }}</span>
+          </RouterLink>
+        </nav>
+
+        <div v-if="can('hotel_portal.view')" class="hidden px-3 pb-4 md:block">
+          <RouterLink to="/hotel" :class="link">
+            <span :class="iconBox">
+              <Icon name="hotel" />
+            </span>
+            <span :class="label">Hotel portal</span>
+          </RouterLink>
+        </div>
+      </div>
+    </aside>
+
+    <div class="flex min-w-0 flex-1 flex-col">
+      <header class="flex items-center gap-4 bg-brand px-6 py-3 text-white lg:px-10">
+       
+
+        <div class="relative ml-auto">
+          <button
+            type="button"
+            class="flex items-center gap-3 rounded-full py-1 pl-1 pr-3 transition hover:bg-white/10"
+            @click="menuOpen = !menuOpen"
+          >
+            <span class="flex h-9 w-9 items-center justify-center rounded-full bg-white text-sm font-semibold text-brand">
+              {{ initials }}
+            </span>
+            <span class="hidden text-sm font-medium sm:block">{{ session.user?.name }}</span>
+          </button>
+          <div
+            v-if="menuOpen"
+            class="absolute right-0 z-40 mt-2 w-60 overflow-hidden rounded-xl bg-white text-ink shadow-lg ring-1 ring-brand-line"
+          >
+            <div class="border-b border-brand-line px-4 py-3">
+              <p class="text-sm font-medium">{{ session.user?.name }}</p>
+              <p class="truncate text-xs text-muted">{{ session.user?.email }}</p>
+            </div>
+            <button
+              type="button"
+              class="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-red-700 hover:bg-red-50"
+              @click="signOut"
+            >
+              <Icon name="right-from-bracket" /> Sign out
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main class="flex-1 bg-white px-6 py-8 lg:px-10">
+        <div class="mx-auto max-w-6xl">
+          <p v-if="error" class="mb-4 rounded-md bg-red-50 p-3 text-sm text-red-700">{{ error }}</p>
+
+          <div
+            v-if="workingProperty.loaded && !workingProperty.list.length"
+            class="max-w-md rounded-xl bg-white p-10 text-center shadow-sm ring-1 ring-brand-line"
+          >
+            <span class="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-brand-soft text-brand">
+              <Icon name="hotel" />
+            </span>
+            <h1 class="mt-4 text-xl font-semibold text-ink">No hotel assigned yet</h1>
+            <p class="mt-1 text-sm text-muted">Ask the system administrator to give your account access to a hotel.</p>
+          </div>
+
+          <RouterView v-else-if="workingProperty.loaded" :key="workingProperty.id ?? 0" />
+          <p v-else class="text-sm text-muted">Loading…</p>
+        </div>
+      </main>
+    </div>
+  </div>
+</template>
