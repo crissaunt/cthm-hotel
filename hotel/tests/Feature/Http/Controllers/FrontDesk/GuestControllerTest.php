@@ -116,14 +116,14 @@ it('reuses the guest record for the same phone and name, and makes a new one whe
     DB::table('rooms')->insert(['property_id' => $this->hotel->id, 'room_number' => '101', 'room_type_id' => $this->type->id, 'housekeeping_status' => 'Clean', 'created_at' => now(), 'updated_at' => now()]);
     Sanctum::actingAs($this->desk);
 
-    $book = fn (string $name, string $phone, string $in, string $out) => $this->postJson("/api/properties/{$this->hotel->id}/reservations", [
+    $book = fn (string $name, string $phone, string $in, string $out, bool $newGuest = false) => $this->postJson("/api/properties/{$this->hotel->id}/reservations", [...bfBookingFields(),
         'guest_name' => $name, 'phone' => $phone, 'room_type_id' => $this->type->id,
-        'check_in_date' => $in, 'check_out_date' => $out, 'adults' => 1,
+        'check_in_date' => $in, 'check_out_date' => $out, 'adults' => 1, 'new_guest' => $newGuest,
     ])->assertCreated()->json('data.id');
 
     $first = $book('Maria Santos', '0917 111 2222', '2026-12-12', '2026-12-13');
     $again = $book('maria  santos', '09171112222', '2026-12-14', '2026-12-15');
-    $other = $book('Jose Santos', '0917 111 2222', '2026-12-16', '2026-12-17');
+    $other = $book('Jose Santos', '0917 111 2222', '2026-12-16', '2026-12-17', true);
 
     $guestOf = fn (int $id) => DB::table('reservations')->where('id', $id)->value('guest_id');
 

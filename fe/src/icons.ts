@@ -68,6 +68,7 @@ import {
   faExpand,
   faTruck,
   faClockRotateLeft,
+  faHourglassHalf,
 } from '@fortawesome/free-solid-svg-icons'
 
 // Font Awesome Free (solid) icons, registered once and used by name via <Icon name="...">.
@@ -140,4 +141,5 @@ library.add(
   faExpand,
   faTruck,
   faClockRotateLeft,
+  faHourglassHalf,
 )

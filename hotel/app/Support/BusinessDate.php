@@ -31,6 +31,32 @@ final class BusinessDate
     }
 
     /**
+     * Takes the exclusive property lock and reads the business date from the locked row.
+     * Used by the night audit (which rolls the date) and by bookings and room moves, which already serialised on it.
+     * Call inside a transaction, before any other read that depends on the date.
+     */
+    public function lockForClose(Property $property): CarbonImmutable
+    {
+        Property::query()->whereKey($property->getKey())->lockForUpdate()->first();
+        $property->refresh();
+
+        return $this->current($property);
+    }
+
+    /**
+     * Takes a shared property lock and reads the business date from the locked row. Postings hold it, so the
+     * night audit cannot close the day while a posting is in flight, and a posting that waits for the audit
+     * sees the rolled date. Call inside a transaction, before the posting reads its own rows.
+     */
+    public function lockForPosting(Property $property): CarbonImmutable
+    {
+        Property::query()->whereKey($property->getKey())->sharedLock()->first();
+        $property->refresh();
+
+        return $this->current($property);
+    }
+
+    /**
      * Roll the business date forward one day and audit the change.
      */
     public function advance(Property $property, User $actor): CarbonImmutable

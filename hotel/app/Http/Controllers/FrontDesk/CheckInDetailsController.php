@@ -6,7 +6,9 @@ use App\Http\Controllers\Controller;
 use App\Models\Property;
 use App\Support\Audit\AuditLogger;
 use App\Support\BusinessDate;
-use App\Support\Folio\Folios;
+use App\Support\Folio\Deposits;
+use App\Support\Folio\PaymentModes;
+use App\Support\Money;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -25,13 +27,10 @@ class CheckInDetailsController extends Controller
 
     private const GENDERS = ['Male', 'Female', 'Other'];
 
-    /** Same list the folio payment endpoint accepts. */
-    private const PAYMENT_MODES = ['Cash', 'Foreign Cash', 'Card', 'UPI', 'QRIS', 'Alipay', 'WeChat Pay', 'Bank Transfer', 'OTA Prepaid', 'Company Credit', 'Payment Link', 'Cheque', 'Other'];
-
     public function __construct(
         private readonly BusinessDate $businessDate,
         private readonly AuditLogger $audit,
-        private readonly Folios $folios,
+        private readonly Deposits $deposits,
     ) {}
 
     /**
@@ -131,61 +130,49 @@ class CheckInDetailsController extends Controller
     }
 
     /**
-     * Takes the security deposit onto the guest's folio as a Security Deposit payment.
+     * Takes a security deposit for the stay. It goes to the deposit ledger, not the folio, so it does not lower the bill.
      */
     public function recordSecurityDeposit(Request $request, Property $property, int $reservation): JsonResponse
     {
         $validated = $request->validate([
-            'mode' => ['required', 'string', Rule::in(self::PAYMENT_MODES)],
-            'amount' => ['required', 'numeric', 'min:0.01', 'max:10000000'],
-            'reference' => ['nullable', 'string', 'max:255'],
-        ]);
+            'mode' => ['required', 'string', Rule::in(PaymentModes::ALL)],
+            'amount' => ['required', 'numeric', 'min:0.01', 'max:10000000', 'decimal:0,2'],
+            'reference' => ['nullable', 'string', 'max:255', Rule::requiredIf(fn (): bool => in_array($request->input('mode'), PaymentModes::NEEDS_REFERENCE, true))],
+            'idempotency_key' => ['nullable', 'string', 'max:100'],
+        ], ['reference.required' => 'Enter the reference number for this deposit.']);
 
-        $folioId = DB::transaction(function () use ($validated, $property, $reservation): int {
-            // Serialises money postings for this property, as the folio endpoints do.
-            Property::query()->whereKey($property->getKey())->lockForUpdate()->first();
+        $key = $request->header('Idempotency-Key') ?? ($validated['idempotency_key'] ?? null);
+
+        [$transactionId, $created] = DB::transaction(function () use ($request, $validated, $property, $reservation, $key): array {
+            // Shared lock, as every money posting: the audit cannot close the day under it.
+            $this->businessDate->lockForPosting($property);
 
             $record = $this->findStay($property, $reservation);
 
-            if (in_array($record->status, ['Cancelled', 'Checked Out', 'No Show'], true)) {
-                throw ValidationException::withMessages(['status' => 'This stay is closed, so no deposit can be taken.']);
-            }
+            // A retry of the same request (a double click or a lost reply) returns the first entry and takes no money.
+            // collect() still checks that the retry matches the first request's amount.
+            $replay = $this->deposits->replayed($property, $record, $key) !== null;
 
-            $this->folios->openMissing($property);
-
-            $folio = DB::table('folios')->where('reservation_id', $record->id)->first(['id', 'status']);
-
-            if ($folio === null) {
-                throw ValidationException::withMessages(['folio' => 'This stay has no folio to post the deposit to.']);
-            }
-
-            if (($folio->status ?? 'Open') !== 'Open') {
-                throw ValidationException::withMessages(['folio' => 'This folio is closed.']);
-            }
-
-            DB::table('folio_payments')->insert([
-                'folio_id' => $folio->id,
-                'posting_date' => $this->businessDate->current($property)->toDateString(),
-                'payment_kind' => 'Security Deposit',
+            $id = $this->deposits->collect($property, $record, Money::cents($validated['amount']), [
                 'mode' => $validated['mode'],
-                'amount' => round((float) $validated['amount'], 2),
                 'reference' => $validated['reference'] ?? null,
-                'created_at' => now(),
-                'updated_at' => now(),
+                'key' => $key,
+                'user_id' => $request->user()?->getKey(),
             ]);
 
-            $this->folios->recalculate((int) $folio->id);
-
-            return (int) $folio->id;
+            return [$id, ! $replay];
         });
 
-        $this->audit->record('security_deposit.collected', null, [
-            'folio_id' => $folioId,
-            'amount' => round((float) $validated['amount'], 2),
-            'mode' => $validated['mode'],
-        ], $property);
+        if ($created) {
+            $this->audit->record('security_deposit.collected', null, [
+                'reservation_id' => $reservation,
+                'transaction_id' => $transactionId,
+                'amount' => Money::decimal(Money::cents($validated['amount'])),
+                'mode' => $validated['mode'],
+            ], $property);
+        }
 
-        return response()->json(['data' => ['folio_id' => $folioId]], Response::HTTP_CREATED);
+        return response()->json(['data' => ['transaction_id' => $transactionId]], $created ? Response::HTTP_CREATED : Response::HTTP_OK);
     }
 
     private function findStay(Property $property, int $reservation): object

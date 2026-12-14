@@ -5,12 +5,14 @@ use App\Models\RoomType;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Tests\Support\Access;
+use Tests\Support\Finance;
 
 beforeEach(function () {
     $this->hotel = Property::create(Access::propertyPayload());
     $this->otherHotel = Property::create(Access::propertyPayload(['property_name' => 'Bohol Bay Resort', 'short_code' => 'BBR']));
 
-    $this->desk = Access::userWith(['front_desk.view']);
+    $this->desk = Access::userWith(['front_desk.view', 'folio.post']);
+    Finance::taxCodes($this->hotel->id);
     $this->desk->properties()->attach($this->hotel);
 
     $this->type = RoomType::forceCreate(['property_id' => $this->hotel->id, 'room_type_code' => 'STD', 'room_type_name' => 'Standard', 'base_price' => 2500]);
@@ -62,7 +64,7 @@ it('opens a folio for each live booking without a room charge and skips cancelle
     expect(DB::table('folio_charges')->count())->toBe(0);
 });
 
-it('posts a food and beverage charge with GST and updates the balance', function () {
+it('posts a food and beverage charge with VAT from its transaction code and updates the balance', function () {
     folioStay();
     Sanctum::actingAs($this->desk);
     $folioId = $this->getJson("/api/properties/{$this->hotel->id}/folios")->json('data.0.id');
@@ -72,13 +74,13 @@ it('posts a food and beverage charge with GST and updates the balance', function
         'description' => 'Dinner for one',
         'amount' => 1000,
     ])->assertCreated()
-        ->assertJsonPath('data.totals.grand_total', 1050)
-        ->assertJsonPath('data.totals.balance', 1050);
+        ->assertJsonPath('data.totals.grand_total', 1120)
+        ->assertJsonPath('data.totals.balance', 1120);
 
     expect(DB::table('folio_charges')->where('description', 'Dinner for one')->first())
-        ->gst_rate->toEqual(5)
-        ->gst_amount->toEqual(50)
-        ->total->toEqual(1050);
+        ->gst_rate->toEqual(12)
+        ->gst_amount->toEqual(120)
+        ->total->toEqual(1120);
 });
 
 it('records a payment against the folio and refuses a negative or unknown one', function () {
@@ -89,8 +91,8 @@ it('records a payment against the folio and refuses a negative or unknown one', 
     $this->postJson("/api/properties/{$this->hotel->id}/folios/{$folioId}/charges", [
         'charge_type' => 'Misc',
         'description' => 'Stay',
-        'amount' => 5600,
-    ])->assertCreated();
+        'amount' => 5000,
+    ])->assertCreated()->assertJsonPath('data.totals.grand_total', 5600);
 
     $this->postJson("/api/properties/{$this->hotel->id}/folios/{$folioId}/payments", [
         'mode' => 'Cash',

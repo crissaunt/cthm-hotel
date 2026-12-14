@@ -6,114 +6,637 @@ use App\Models\Property;
 use App\Models\User;
 use App\Support\Audit\AuditLogger;
 use App\Support\Folio\Folios;
+use App\Support\Folio\Ledger;
+use App\Support\Folio\TaxResolver;
+use Carbon\CarbonImmutable;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Http\Response;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpException;
+use Throwable;
 
 /**
- * Night audit: posts the room night of every guest in house, then rolls the business date forward.
- * This is the only way to close a business day, so no shortcut can skip the room nights or the departure check.
+ * Night audit: checks every department's records for the business date, posts the room night of every guest
+ * in house, then rolls the business date forward. This is the only way to close a business day.
+ *
+ * The checks() list is the single source of truth: the screen shows it and close() runs it again under the lock.
  */
 final class NightAudit
 {
+    /** Most items listed under one check. The count always shows the full number. */
+    private const ITEM_LIMIT = 20;
+
     public function __construct(
         private readonly BusinessDate $businessDate,
         private readonly AuditLogger $audit,
         private readonly Folios $folios,
+        private readonly Ledger $ledger,
     ) {}
 
     /**
-     * Closes the open business date. Refused while a guest due to leave is still checked in.
-     *
-     * @return array{closed_date: string, next_business_date: string, room_nights: int, room_nights_total: float, journal: list<array<string, mixed>>, totals: array{debit: float, credit: float}}
+     * The tax percent of a night spread evenly from the stay total (stays booked before night rates were stored).
      */
-    public function close(Property $property, User $user): array
+    private static function rateOf(float $amount, float $tax): string
     {
-        return DB::transaction(function () use ($property, $user): array {
-            // Serialises audits for this property, so one date cannot be closed twice.
-            Property::query()->whereKey($property->getKey())->lockForUpdate()->first();
+        $net = Money::cents($amount);
 
-            $date = $this->businessDate->current($property)->toDateString();
+        return $net === 0 ? '0' : TaxResolver::rateText(Money::divRound(Money::cents($tax) * 1_000_000, $net));
+    }
 
-            $departing = DB::table('reservations')
-                ->where('property_id', $property->getKey())
-                ->where('status', 'Checked In')
-                ->where('check_out_date', '<=', $date)
-                ->count();
+    /**
+     * The pre-close checks for the open business date. Read only: nothing is opened, posted or recorded.
+     *
+     * @return array{business_date: string, next_business_date: string, can_close: bool, summary: array{blocking_categories: int, blocking_records: int, warnings: int}, checks: list<array<string, mixed>>}
+     */
+    public function checks(Property $property): array
+    {
+        return $this->report($property, $this->businessDate->current($property)->toDateString());
+    }
 
-            if ($departing > 0) {
+    /**
+     * Closes the business day. $expectedDate is the date the caller saw; if the day has moved, nothing changes.
+     *
+     * @return array{closed_date: string, next_business_date: string, room_nights: int, room_nights_total: float, exceptions: int, journal: list<array<string, mixed>>, totals: array{debit: float, credit: float}}
+     */
+    public function close(Property $property, User $user, string $expectedDate): array
+    {
+        $startedAt = now();
+
+        try {
+            return DB::transaction(fn (): array => $this->closeLocked($property, $user, $expectedDate, $startedAt));
+        } catch (HttpException $exception) {
+            // A stale date changes nothing and is not an audit attempt.
+            throw $exception;
+        } catch (ValidationException $exception) {
+            $this->recordAttempt($property, $user, $expectedDate, $startedAt, 'Held', $this->messagesOf($exception));
+
+            throw $exception;
+        } catch (Throwable $exception) {
+            $this->recordAttempt($property, $user, $expectedDate, $startedAt, 'Failed', $exception->getMessage());
+
+            throw $exception;
+        }
+    }
+
+    /**
+     * @return array{closed_date: string, next_business_date: string, room_nights: int, room_nights_total: float, exceptions: int, journal: list<array<string, mixed>>, totals: array{debit: float, credit: float}}
+     */
+    private function closeLocked(Property $property, User $user, string $expectedDate, \DateTimeInterface $startedAt): array
+    {
+        $date = $this->businessDate->lockForClose($property)->toDateString();
+
+        abort_unless($date === $expectedDate, Response::HTTP_CONFLICT, 'The business date has changed. Reload the night audit.');
+
+        $checks = $this->evaluate($property, $date);
+        $this->throwIfBlocked($checks);
+
+        $activeStayIds = $this->activeStaysQuery($property, $date)->pluck('reservations.id')->map(fn (mixed $id): int => (int) $id)->all();
+        $foliosOpened = $this->countOf($checks, 'folios_missing');
+        $this->folios->openMissing($property, $activeStayIds);
+
+        $this->verifyFolios($property, $date);
+
+        $postedNights = 0;
+        $postedTotal = 0.0;
+
+        foreach ($this->activeStays($property, $date) as $stay) {
+            $key = "room-night:{$stay->id}:{$date}";
+
+            if (DB::table('folio_charges')->where('idempotency_key', $key)->exists()) {
+                // The night is already on the folio for this date, so the day cannot close on a second posting.
                 throw ValidationException::withMessages([
-                    'departures' => "{$departing} departing guest(s) are still checked in. Check them out before closing the day.",
+                    'room_nights' => "The room night for {$stay->code} is already posted for {$date}. Check the folio before closing the day.",
                 ]);
             }
 
-            $this->folios->openMissing($property);
+            $night = DB::table('reservation_night_rates')
+                ->where('reservation_id', $stay->id)
+                ->where('stay_date', $date)
+                ->first(['rate', 'gst_rate']);
+            $nightly = RoomNight::nightly($stay, $night);
+            $amount = $nightly['amount'];
+            $tax = $nightly['tax'];
+            $total = $nightly['total'];
 
-            $postedNights = 0;
-            $postedTotal = 0.0;
+            // The night's tax was fixed when the stay was booked, so it is posted as booked, not re-read from today's setup.
+            $this->ledger->postCharge($property, $this->ledger->lockFolio($property, (int) $stay->folio_id), 'Room', 'Room night · '.$date, Money::cents($total), [
+                'stay_date' => $date,
+                'auto_posted' => true,
+                'idempotency_key' => $key,
+                'user_id' => $user->getKey(),
+                'fixed_tax' => [
+                    'rate_micros' => Money::rateMicros($night->gst_rate ?? self::rateOf($amount, $tax)),
+                    'net' => Money::cents($amount),
+                    'tax' => Money::cents($tax),
+                ],
+            ]);
 
-            $stays = DB::table('reservations')
-                ->where('property_id', $property->getKey())
-                ->where('status', 'Checked In')
-                ->where('check_in_date', '<=', $date)
-                ->where('check_out_date', '>', $date)
-                ->get(['id', 'nights', 'check_in_date', 'check_out_date', 'amount_before_tax', 'tax_amount']);
+            $postedNights++;
+            $postedTotal += $total;
+        }
 
-            foreach ($stays as $stay) {
-                $folio = DB::table('folios')->where('reservation_id', $stay->id)->first(['id']);
-                $key = "room-night:{$stay->id}:{$date}";
+        $postedTotal = round($postedTotal, 2);
+        $exceptions = $this->countOf($checks, 'warnings');
 
-                if ($folio === null || DB::table('folio_charges')->where('idempotency_key', $key)->exists()) {
-                    continue;
-                }
+        $next = $this->businessDate->advance($property, $user);
+        $journal = $this->journal($property, $date);
 
-                $nights = max((int) $stay->nights, 1);
-                $amount = round((float) $stay->amount_before_tax / $nights, 2);
-                $tax = round((float) $stay->tax_amount / $nights, 2);
-                $total = round($amount + $tax, 2);
+        $runId = DB::table('night_audit_runs')->insertGetId([
+            'property_id' => $property->getKey(),
+            'business_date' => $date,
+            'status' => $exceptions > 0 ? 'Completed with Warnings' : 'Completed',
+            'room_charges_posted' => $postedNights,
+            'amount_posted' => $postedTotal,
+            'no_shows_flagged' => 0,
+            'folios_opened' => $foliosOpened,
+            'run_trigger' => 'Manual',
+            'run_by_id' => $user->getKey(),
+            'exceptions' => $exceptions,
+            'log' => "Closed {$date}: {$postedNights} room night(s), {$exceptions} warning(s).",
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
 
-                DB::table('folio_charges')->insert([
-                    'folio_id' => $folio->id,
-                    'posting_date' => $date,
-                    'stay_date' => $date,
-                    'charge_type' => 'Room',
-                    'description' => 'Room night · '.$date,
-                    'qty' => 1,
-                    'rate' => $amount,
-                    'amount' => $amount,
-                    'gst_amount' => $tax,
-                    'total' => $total,
-                    'auto_posted' => true,
-                    'idempotency_key' => $key,
-                    'reservation_id' => $stay->id,
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
+        DB::table('night_audit_logs')->insert([
+            'property_id' => $property->getKey(),
+            'business_date' => $date,
+            'status' => 'Closed',
+            'run_trigger' => 'Manual',
+            'user_id' => $user->getKey(),
+            'started_at' => $startedAt,
+            'finished_at' => now(),
+            'audit_id' => $runId,
+            'message' => null,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
 
-                $this->folios->recalculate((int) $folio->id);
-                $postedNights++;
-                $postedTotal += $total;
-            }
+        $this->audit->record('night_audit.closed', null, [
+            'business_date' => $date,
+            'next_business_date' => $next->toDateString(),
+            'room_nights' => $postedNights,
+            'room_nights_total' => $postedTotal,
+            'exceptions' => $exceptions,
+            'audit_id' => $runId,
+        ], $property, $user);
 
-            $next = $this->businessDate->advance($property, $user);
+        return [
+            'closed_date' => $date,
+            'next_business_date' => $next->toDateString(),
+            'room_nights' => $postedNights,
+            'room_nights_total' => $postedTotal,
+            'exceptions' => $exceptions,
+            'journal' => $journal['rows'],
+            'totals' => $journal['totals'],
+        ];
+    }
 
-            $journal = $this->journal($property, $date);
+    /**
+     * @return array{business_date: string, next_business_date: string, can_close: bool, summary: array{blocking_categories: int, blocking_records: int, warnings: int}, checks: list<array<string, mixed>>}
+     */
+    private function report(Property $property, string $date): array
+    {
+        $checks = $this->evaluate($property, $date);
 
-            $this->audit->record('night_audit.closed', null, [
-                'business_date' => $date,
-                'next_business_date' => $next->toDateString(),
-                'room_nights' => $postedNights,
-                'room_nights_total' => round($postedTotal, 2),
-            ], $property, $user);
+        $blocking = array_filter($checks, fn (array $check): bool => $check['severity'] === 'blocker');
 
-            return [
-                'closed_date' => $date,
-                'next_business_date' => $next->toDateString(),
-                'room_nights' => $postedNights,
-                'room_nights_total' => round($postedTotal, 2),
-                'journal' => $journal['rows'],
-                'totals' => $journal['totals'],
+        return [
+            'business_date' => $date,
+            'next_business_date' => CarbonImmutable::parse($date)->addDay()->toDateString(),
+            'can_close' => $blocking === [],
+            'summary' => [
+                'blocking_categories' => count(array_filter($checks, fn (array $check): bool => $check['kind'] === 'blocker' && $check['count'] > 0)),
+                'blocking_records' => array_sum(array_map(fn (array $check): int => $check['kind'] === 'blocker' ? $check['count'] : 0, $checks)),
+                'warnings' => $this->countOf($checks, 'warnings'),
+            ],
+            'checks' => $checks,
+        ];
+    }
+
+    /**
+     * Every check for one business date, in the order the screen shows them.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function evaluate(Property $property, string $date): array
+    {
+        return [
+            $this->departures($property, $date),
+            $this->arrivals($property, $date),
+            $this->occupancy($property),
+            $this->housekeepingTasks($property),
+            $this->openChecks($property, $date),
+            $this->roomChargesPosted($property, $date),
+            $this->closedFolios($property, $date),
+            $this->missingFolios($property, $date),
+            [
+                'key' => 'cashier_tills',
+                'department' => 'Cashiering',
+                'label' => 'Cashier till reconciliation',
+                'kind' => 'info',
+                'severity' => 'not_implemented',
+                'count' => 0,
+                'items' => [],
+                'resolve' => null,
+                'message' => null,
+            ],
+        ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $items
+     * @param  array{label: string, route?: string, action?: string}|null  $resolve
+     * @return array<string, mixed>
+     */
+    private function check(string $key, string $department, string $label, string $kind, string $message, array $items, ?array $resolve): array
+    {
+        $count = count($items);
+
+        return [
+            'key' => $key,
+            'department' => $department,
+            'label' => $label,
+            'kind' => $kind,
+            'severity' => $count === 0 ? 'passed' : $kind,
+            'count' => $count,
+            'items' => array_slice($items, 0, self::ITEM_LIMIT),
+            'resolve' => $resolve,
+            'message' => $count === 0 ? null : "{$count} {$message}",
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function departures(Property $property, string $date): array
+    {
+        $rows = $this->staysQuery($property)
+            ->select(['reservations.id', 'reservations.code', 'reservations.guest_name', 'rooms.room_number'])
+            ->where('reservations.status', 'Checked In')
+            ->where('reservations.check_out_date', '<=', $date)
+            ->orderBy('reservations.check_out_date')
+            ->get();
+
+        return $this->check(
+            'departures',
+            'Front Desk',
+            'Guests due out still in house',
+            'blocker',
+            'departing guest(s) are still checked in. Check them out before closing the day.',
+            $this->stayItems($rows),
+            ['label' => 'Check out in In House', 'route' => '/front-desk/in-house'],
+        );
+    }
+
+    /** @return array<string, mixed> */
+    private function arrivals(Property $property, string $date): array
+    {
+        $rows = $this->staysQuery($property)
+            ->select(['reservations.id', 'reservations.code', 'reservations.guest_name', 'rooms.room_number'])
+            ->where('reservations.status', 'Confirmed')
+            ->where('reservations.check_in_date', '<=', $date)
+            ->orderBy('reservations.check_in_date')
+            ->get();
+
+        return $this->check(
+            'arrivals',
+            'Front Desk',
+            'Arrivals due but not checked in',
+            'blocker',
+            'arrival(s) are due and not checked in. Check them in or mark them no-show before closing the day.',
+            $this->stayItems($rows),
+            ['label' => 'Check in or mark no-show', 'route' => '/front-desk/reservations'],
+        );
+    }
+
+    /**
+     * Rooms and stays must agree: an occupied room needs a guest in house, a guest in house needs an occupied
+     * room, and no room may hold two guests at once.
+     *
+     * @return array<string, mixed>
+     */
+    private function occupancy(Property $property): array
+    {
+        $occupiedWithoutStay = DB::table('rooms')
+            ->where('rooms.property_id', $property->getKey())
+            ->where('rooms.occupancy_status', 'Occupied')
+            ->whereNotExists(fn ($query) => $query->from('reservations')
+                ->whereColumn('reservations.room_id', 'rooms.id')
+                ->where('reservations.status', 'Checked In'))
+            ->orderBy('rooms.room_number')
+            ->get(['rooms.room_number'])
+            ->map(fn (object $room): array => ['room' => (string) $room->room_number, 'issue' => 'Occupied with no guest checked in']);
+
+        $stayInWrongRoom = $this->staysQuery($property)
+            ->where('reservations.status', 'Checked In')
+            ->where(fn ($query) => $query->whereNull('reservations.room_id')->orWhere('rooms.occupancy_status', '!=', 'Occupied'))
+            ->get()
+            ->map(fn (object $stay): array => [
+                'ref' => (string) $stay->code,
+                'guest' => (string) $stay->guest_name,
+                'room' => (string) ($stay->room_number ?? ''),
+                'issue' => $stay->room_number === null ? 'Checked in with no room' : 'Checked in, but the room is not marked occupied',
+            ]);
+
+        $doubleBooked = DB::table('reservations')
+            ->join('rooms', 'rooms.id', '=', 'reservations.room_id')
+            ->where('reservations.property_id', $property->getKey())
+            ->where('reservations.status', 'Checked In')
+            ->groupBy('rooms.room_number')
+            ->havingRaw('COUNT(*) > 1')
+            ->get(['rooms.room_number'])
+            ->map(fn (object $room): array => ['room' => (string) $room->room_number, 'issue' => 'More than one guest checked in']);
+
+        $items = $occupiedWithoutStay->concat($stayInWrongRoom)->concat($doubleBooked)->values()->all();
+
+        return $this->check(
+            'occupancy',
+            'Housekeeping',
+            'Room occupancy matches the guests in house',
+            'blocker',
+            'room(s) do not match the guests in house. Fix the room or the stay before closing the day.',
+            $items,
+            ['label' => 'Check Room Status', 'route' => '/front-desk/room-board'],
+        );
+    }
+
+    /**
+     * Pending and in-progress housekeeping tasks. They are reported, not blocking.
+     *
+     * @return array<string, mixed>
+     */
+    private function housekeepingTasks(Property $property): array
+    {
+        $rows = DB::table('housekeeping_tasks')
+            ->leftJoin('rooms', 'rooms.id', '=', 'housekeeping_tasks.room_id')
+            ->where('housekeeping_tasks.property_id', $property->getKey())
+            ->whereIn('housekeeping_tasks.status', ['Pending', 'In Progress'])
+            ->orderBy('housekeeping_tasks.code')
+            ->get(['housekeeping_tasks.code', 'housekeeping_tasks.status', 'housekeeping_tasks.task_type', 'rooms.room_number']);
+
+        $items = $rows->map(fn (object $task): array => [
+            'ref' => (string) $task->code,
+            'room' => (string) ($task->room_number ?? ''),
+            'issue' => "{$task->task_type} · {$task->status}",
+        ])->values()->all();
+
+        return $this->check(
+            'housekeeping_tasks',
+            'Housekeeping',
+            'Housekeeping tasks still open',
+            'warning',
+            'housekeeping task(s) are still open. They do not stop the close.',
+            $items,
+            ['label' => 'Open Housekeeping tasks', 'route' => '/housekeeping/tasks'],
+        );
+    }
+
+    /**
+     * Food and beverage checks still open on or before the business date.
+     *
+     * @return array<string, mixed>
+     */
+    private function openChecks(Property $property, string $date): array
+    {
+        $rows = DB::table('fb_checks')
+            ->where('property_id', $property->getKey())
+            ->where('status', 'Open')
+            ->where('business_date', '<=', $date)
+            ->orderBy('business_date')
+            ->orderBy('id')
+            ->get(['code', 'business_date', 'room_number', 'table_label', 'total']);
+
+        $items = $rows->map(fn (object $check): array => [
+            'ref' => (string) $check->code,
+            'room' => (string) ($check->room_number ?? $check->table_label ?? ''),
+            'issue' => 'Open since '.substr((string) $check->business_date, 0, 10).' · '.number_format((float) $check->total, 2),
+        ])->values()->all();
+
+        return $this->check(
+            'fb_checks',
+            'Food & Beverage',
+            'Open food and beverage checks',
+            'blocker',
+            'open check(s) are not settled. Settle them before closing the day.',
+            $items,
+            ['label' => 'Open Restaurant POS', 'route' => '/food-and-beverage/restaurant-pos'],
+        );
+    }
+
+    /**
+     * A check settled to a room on the business date must have its charge on that folio.
+     *
+     * @return array<string, mixed>
+     */
+    private function roomChargesPosted(Property $property, string $date): array
+    {
+        $items = DB::table('fb_checks')
+            ->where('property_id', $property->getKey())
+            ->where('status', 'Settled')
+            ->where('business_date', $date)
+            ->whereNotNull('folio_id')
+            ->get(['id', 'code', 'folio_id', 'total'])
+            ->filter(fn (object $check): bool => ! DB::table('folio_charges')
+                ->where('folio_id', $check->folio_id)
+                ->where('description', 'Restaurant POS '.$check->code)
+                ->exists())
+            ->map(fn (object $check): array => [
+                'ref' => (string) $check->code,
+                'room' => '',
+                'issue' => 'Settled to a room but the charge is not on the folio',
+            ])
+            ->values()
+            ->all();
+
+        return $this->check(
+            'fb_room_charges',
+            'Food & Beverage',
+            'Restaurant charges to rooms are on the folio',
+            'blocker',
+            'restaurant check(s) charged to a room are missing from the folio. Check them on Restaurant POS.',
+            $items,
+            ['label' => 'Open Restaurant POS', 'route' => '/food-and-beverage/restaurant-pos'],
+        );
+    }
+
+    /**
+     * An active stay whose folio is closed cannot take its room night, and nothing reopens a folio.
+     *
+     * @return array<string, mixed>
+     */
+    private function closedFolios(Property $property, string $date): array
+    {
+        $rows = $this->activeStaysQuery($property, $date)
+            ->join('folios', 'folios.reservation_id', '=', 'reservations.id')
+            ->where('folios.status', 'Closed')
+            ->get(['reservations.id', 'reservations.code', 'reservations.guest_name', 'rooms.room_number']);
+
+        return $this->check(
+            'folios_closed',
+            'Cashiering',
+            'Guests in house with a closed folio',
+            'blocker',
+            'guest(s) in house have a closed folio. The night cannot be posted to it.',
+            $this->stayItems($rows),
+            ['label' => 'Open Bills & Payments', 'route' => '/front-desk/billing'],
+        );
+    }
+
+    /**
+     * An active stay with no folio. The close opens it, so this is recoverable and does not block.
+     *
+     * @return array<string, mixed>
+     */
+    private function missingFolios(Property $property, string $date): array
+    {
+        $rows = $this->activeStaysQuery($property, $date)
+            ->leftJoin('folios', 'folios.reservation_id', '=', 'reservations.id')
+            ->whereNull('folios.id')
+            ->get(['reservations.id', 'reservations.code', 'reservations.guest_name', 'rooms.room_number']);
+
+        return $this->check(
+            'folios_missing',
+            'Cashiering',
+            'Guests in house with no folio',
+            'recoverable',
+            'guest(s) in house have no folio. Closing the day opens one for each.',
+            $this->stayItems($rows),
+            null,
+        );
+    }
+
+    /**
+     * Stays in house whose room night is due on the business date.
+     */
+    private function activeStays(Property $property, string $date): Collection
+    {
+        return $this->activeStaysQuery($property, $date)
+            ->join('folios', 'folios.reservation_id', '=', 'reservations.id')
+            ->where('folios.status', 'Open')
+            ->get(['reservations.id', 'reservations.code', 'reservations.nights', 'reservations.amount_before_tax', 'reservations.tax_amount', 'folios.id as folio_id']);
+    }
+
+    /**
+     * Stops the close if an active stay still has no open folio after recovery.
+     */
+    private function verifyFolios(Property $property, string $date): void
+    {
+        $unposted = $this->activeStaysQuery($property, $date)
+            ->leftJoin('folios', function ($join): void {
+                $join->on('folios.reservation_id', '=', 'reservations.id')->where('folios.status', '=', 'Open');
+            })
+            ->whereNull('folios.id')
+            ->get(['reservations.code']);
+
+        if ($unposted->isNotEmpty()) {
+            throw ValidationException::withMessages([
+                'folios' => "{$unposted->count()} guest(s) in house have no open folio, so their room night cannot be posted. Nothing was closed.",
+            ]);
+        }
+    }
+
+    private function staysQuery(Property $property): Builder
+    {
+        return DB::table('reservations')
+            ->leftJoin('rooms', 'rooms.id', '=', 'reservations.room_id')
+            ->where('reservations.property_id', $property->getKey());
+    }
+
+    private function activeStaysQuery(Property $property, string $date): Builder
+    {
+        return $this->staysQuery($property)
+            ->where('reservations.status', 'Checked In')
+            ->where('reservations.check_in_date', '<=', $date)
+            ->where('reservations.check_out_date', '>', $date);
+    }
+
+    /**
+     * @param  iterable<object>  $rows
+     * @return list<array{id: int, ref: string, guest: string, room: string, issue: string}>
+     */
+    private function stayItems(iterable $rows): array
+    {
+        $items = [];
+
+        foreach ($rows as $row) {
+            $items[] = [
+                'id' => (int) $row->id,
+                'ref' => (string) $row->code,
+                'guest' => (string) ($row->guest_name ?? ''),
+                'room' => (string) ($row->room_number ?? ''),
+                'issue' => '',
             ];
-        });
+        }
+
+        return $items;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $checks
+     */
+    private function throwIfBlocked(array $checks): void
+    {
+        $errors = [];
+
+        foreach ($checks as $check) {
+            if ($check['kind'] === 'blocker' && $check['count'] > 0) {
+                $errors[$check['key']] = $check['message'];
+            }
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $checks
+     */
+    private function countOf(array $checks, string $kind): int
+    {
+        return array_sum(array_map(
+            fn (array $check): int => match ($kind) {
+                'warnings' => $check['kind'] === 'warning' ? $check['count'] : 0,
+                'folios_missing' => $check['key'] === 'folios_missing' ? $check['count'] : 0,
+                default => 0,
+            },
+            $checks,
+        ));
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function messagesOf(ValidationException $exception): array
+    {
+        return array_values(array_merge(...array_values($exception->errors())));
+    }
+
+    /**
+     * Writes a Held or Failed attempt. It runs after the rollback, so it survives. A logging failure is reported
+     * and never replaces the error that stopped the close.
+     *
+     * @param  list<string>|string  $reason
+     */
+    private function recordAttempt(Property $property, User $user, string $date, \DateTimeInterface $startedAt, string $status, array|string $reason): void
+    {
+        try {
+            DB::table('night_audit_logs')->insert([
+                'property_id' => $property->getKey(),
+                'business_date' => $date,
+                'status' => $status,
+                'run_trigger' => 'Manual',
+                'user_id' => $user->getKey(),
+                'started_at' => $startedAt,
+                'finished_at' => now(),
+                'audit_id' => null,
+                'message' => is_array($reason) ? implode(' ', $reason) : $reason,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        } catch (Throwable $loggingError) {
+            report($loggingError);
+        }
     }
 
     /**

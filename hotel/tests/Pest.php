@@ -48,3 +48,18 @@ function something()
 {
     // ..
 }
+
+/**
+ * The fields every front-desk booking must carry. Tests spread these into a booking payload and override what they test.
+ *
+ * @return array<string, mixed>
+ */
+function bfBookingFields(): array
+{
+    return [
+        'email' => 'guest@example.test',
+        'guest_history_reviewed' => true,
+        'special_requests_reviewed' => true,
+        'payment_arrangement' => 'Pay at hotel',
+    ];
+}

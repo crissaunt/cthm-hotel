@@ -14,7 +14,7 @@ beforeEach(function () {
     $this->hotel = Property::create(Access::propertyPayload());
     $this->otherHotel = Property::create(Access::propertyPayload(['property_name' => 'Bohol Bay Resort', 'short_code' => 'BBR']));
 
-    $this->manager = Access::userWith(['staff.view', 'staff.manage', 'properties.view', 'business_date.view', 'audit.view', 'config.view', 'front_desk.view']);
+    $this->manager = Access::userWith(['staff.view', 'staff.manage', 'properties.view', 'business_date.view', 'audit.view', 'config.view', 'front_desk.view', 'folio.post', 'folio.refund', 'deposits.collect', 'deposits.settle']);
     $this->manager->properties()->attach($this->hotel);
 
     $this->staffRole = Role::where('name', 'Front Desk')->firstOrFail();
@@ -167,4 +167,10 @@ it('gives Hotel Admin hotel-portal permissions rather than system user managemen
 
     expect($permissions)->toContain('staff.manage', 'config.manage')
         ->not->toContain('users.manage', 'properties.manage');
+});
+
+it('gives Hotel Admin the food and beverage portal', function () {
+    $permissions = RoleDefinitions::roles()['Hotel Admin']['permissions'];
+
+    expect($permissions)->toContain('fb.view');
 });

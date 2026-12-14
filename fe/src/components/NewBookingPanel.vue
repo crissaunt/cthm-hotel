@@ -2,8 +2,10 @@
 import { computed, ref, watch } from 'vue'
 import { api, errorMessage, fieldErrors } from '@/lib/api'
 import { workingProperty } from '@/lib/properties'
+import { shortDate, type ReservationDetail } from '@/lib/reservation-detail'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
+import BookingConfirmationDialog from '@/components/BookingConfirmationDialog.vue'
 
 interface VipLevel {
   id: number
@@ -21,7 +23,7 @@ interface Prefill {
 }
 
 const props = defineProps<{ open: boolean; currency: string; prefill?: Prefill }>()
-const emit = defineEmits<{ close: []; created: [] }>()
+const emit = defineEmits<{ close: []; created: [id: number] }>()
 
 type Mode = 'reservation' | 'walkin'
 
@@ -39,10 +41,54 @@ interface RoomTypeOption {
   children_capacity: number | null
 }
 
+interface RatePlanOption {
+  id: number
+  name: string
+  code: string | null
+  modifier_type: string
+  modifier_value: number
+  is_default: boolean
+  cancellation_policy: string | null
+}
+
+interface RateQuote {
+  nights: number
+  lines: { date: string; base: number; season: string | null; rate: number }[]
+  before_tax: number
+  tax_percent: number
+  tax: number
+  total: number
+  rate_plan: { id: number; name: string; code: string | null; cancellation_policy: string | null } | null
+  non_refundable: boolean
+  not_included: string[]
+}
+
+interface AvailabilityOption {
+  id: number
+  name: string
+  free_rooms: number
+  fits: boolean
+  available: boolean
+  nights: number
+  total: number
+}
+
+interface AvailabilityCheck {
+  requested: AvailabilityOption | null
+  room_types: AvailabilityOption[]
+  alternatives: {
+    room_types: AvailabilityOption[]
+    dates: { check_in_date: string; check_out_date: string; nights: number; free_rooms: number; total: number }[]
+  } | null
+  can_waitlist: boolean
+}
+
 const idTypes = ['Passport', 'National ID', "Driver's licence", 'Other']
-const paymentMethods = ['Cash', 'Card', 'UPI', 'Bank Transfer']
 const bookedViaOptions = ['Direct', 'Phone', 'Walk-in', 'OTA', 'Website', 'Agent']
 const purposes = ['Leisure', 'Business', 'Event / Wedding', 'Medical', 'Pilgrimage', 'Crew', 'Other']
+const titles = ['Mr', 'Mrs', 'Ms', 'Dr', 'Prof', 'Other']
+const customerTypes = ['Individual', 'Group', 'Corporate', 'Government Agency', 'VIP', 'Conference Delegate']
+
 const marketSegments = [
   'Corporate',
   'Leisure',
@@ -78,10 +124,6 @@ function dayDifference(from: string, to: string): number {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000)
 }
 
-function roundMoney(amount: number): number {
-  return Math.round(amount * 100) / 100
-}
-
 function blankBooking() {
   const today = new Date()
   return {
@@ -90,6 +132,7 @@ function blankBooking() {
     email: '',
     others: '',
     room_type_id: '',
+    rate_plan_id: '',
     stay: 'overnight' as 'overnight' | 'day',
     check_in_date: isoDate(today),
     check_out_date: isoDate(new Date(today.getTime() + 86_400_000)),
@@ -113,17 +156,45 @@ function blankBooking() {
     accessible_room: false,
     purpose_of_visit: '',
     guest_category: 'Standard',
+    title: '',
+    address_line: '',
+    city: '',
+    fax: '',
+    other_contacts: '',
+    customer_type: '',
+    manual_file_location: '',
+    special_needs: '',
+    other_services: '',
     vip_level_id: '',
     id_type: '',
     id_number: '',
     nationality: '',
     payment: 'Cash',
     amount_collected: '',
+    // Reservation payment: a booking defaults to paying at the hotel, so no money is taken by accident.
+    payment_arrangement: 'Pay at hotel',
+    advance_amount: '',
+    payment_mode: 'Cash',
+    payment_reference: '',
+    // Both reviews are the desk's own confirmation, never assumed. Special requests are not guaranteed unless staff say so.
+    guest_history_reviewed: false,
+    special_requests_reviewed: false,
+    special_requests_guaranteed: false,
   }
 }
 
 const mode = ref<Mode>('reservation')
 const booking = ref(blankBooking())
+
+// One key per attempt at the booking. A repeated tap or a retry after a lost reply saves one booking, not two.
+const submissionKey = ref(crypto.randomUUID())
+// Set only when staff confirm that a phone used under another name is a new guest.
+const confirmedNewGuest = ref(false)
+// After a save the panel stays open for the booking confirmation. "Done" hands the new booking back to the parent.
+const createdId = ref<number | null>(null)
+const createdDetail = ref<ReservationDetail | null>(null)
+const confirmationOpen = ref(false)
+const openingConfirmation = ref(false)
 
 // ---- Returning guests: earlier guests with the same phone ----
 interface KnownGuest {
@@ -147,6 +218,7 @@ watch(
   (phone) => {
     clearTimeout(lookupTimer)
     knownGuests.value = []
+    confirmedNewGuest.value = false
     if (workingProperty.id === null || phone.replace(/\D/g, '').length < 6) return
     lookupTimer = setTimeout(async () => {
       try {
@@ -168,6 +240,9 @@ const roomTypesLoading = ref(false)
 const companies = ref<NamedOption[]>([])
 const travelAgents = ref<NamedOption[]>([])
 const vipLevels = ref<VipLevel[]>([])
+// What the guest arranged to pay, and how money was paid. Both come from the server, never a local list.
+const paymentArrangements = ref<string[]>([])
+const paymentModes = ref<string[]>([])
 const saving = ref(false)
 const error = ref('')
 const errors = ref<Record<string, string>>({})
@@ -194,28 +269,88 @@ watch(selectedRoomType, () => {
   booking.value.children = Math.min(Math.max(booking.value.children, 0), maxChildren.value)
 })
 
-const roomCharge = computed(() =>
-  selectedRoomType.value ? roundMoney(selectedRoomType.value.base_price * Math.max(nights.value, 0)) : 0,
-)
-const tax = computed(() =>
-  selectedRoomType.value ? roundMoney((roomCharge.value * (selectedRoomType.value.tax_percent ?? 0)) / 100) : 0,
-)
-const total = computed(() => roundMoney(roomCharge.value + tax.value))
+// Prices and availability come from the server, which uses the same rules it saves with.
+const quote = ref<RateQuote | null>(null)
+const quoteError = ref('')
+const availability = ref<AvailabilityCheck | null>(null)
+const checksFailed = ref(false)
+const ratePlans = ref<RatePlanOption[]>([])
+let checkSequence = 0
+let quoteTimer: ReturnType<typeof setTimeout> | undefined
 
-// The price is a preview only; the server calculates the saved amount from the same room type.
-const nightlyDates = computed(() =>
-  Array.from({ length: Math.max(nights.value, 0) }, (_, index) => {
-    const date = addDays(booking.value.check_in_date, index)
-    return {
-      date,
-      label: new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', {
-        weekday: 'short',
-        day: 'numeric',
-        month: 'short',
-        timeZone: 'UTC',
+const roomCharge = computed(() => quote.value?.before_tax ?? 0)
+const tax = computed(() => quote.value?.tax ?? 0)
+const total = computed(() => quote.value?.total ?? 0)
+// Only a fully booked room type blocks Confirm. When the checks cannot load, the server decides on save.
+const fullyBooked = computed(() => (availability.value?.requested?.free_rooms ?? 1) < 1)
+
+function planLabel(plan: RatePlanOption): string {
+  if (plan.modifier_type === 'Absolute') return `${money(plan.modifier_value)}/night`
+  if (plan.modifier_type === 'Percent') return `${plan.modifier_value > 0 ? '+' : ''}${plan.modifier_value}%`
+  return `${plan.modifier_value > 0 ? '+' : ''}${money(plan.modifier_value)}/night`
+}
+
+async function refreshQuote(): Promise<void> {
+  const sequence = ++checkSequence
+
+  if (!props.open || workingProperty.id === null || selectedRoomType.value === null || nights.value < 1) {
+    quote.value = null
+    availability.value = null
+    quoteError.value = ''
+    checksFailed.value = false
+    return
+  }
+
+  const stay = {
+    check_in_date: booking.value.check_in_date,
+    check_out_date: booking.value.check_out_date,
+    adults: booking.value.adults,
+    children: booking.value.children,
+    room_type_id: Number(booking.value.room_type_id),
+  }
+
+  try {
+    const [quoteResponse, availabilityResponse] = await Promise.all([
+      api.get<{ data: RateQuote }>(`/properties/${workingProperty.id}/rate-quote`, {
+        params: { ...stay, rate_plan_id: booking.value.rate_plan_id ? Number(booking.value.rate_plan_id) : undefined },
       }),
-    }
-  }),
+      api.get<{ data: AvailabilityCheck }>(`/properties/${workingProperty.id}/availability`, { params: stay }),
+    ])
+
+    // A newer request has started since this one, so its answer is out of date.
+    if (sequence !== checkSequence) return
+
+    quote.value = quoteResponse.data.data
+    availability.value = availabilityResponse.data.data
+    quoteError.value = ''
+    checksFailed.value = false
+  } catch (e) {
+    if (sequence !== checkSequence) return
+
+    quote.value = null
+    availability.value = null
+    checksFailed.value = true
+    quoteError.value = errorMessage(e)
+  }
+}
+
+watch(
+  () =>
+    [
+      props.open,
+      workingProperty.id,
+      booking.value.room_type_id,
+      booking.value.rate_plan_id,
+      booking.value.check_in_date,
+      booking.value.check_out_date,
+      booking.value.adults,
+      booking.value.children,
+      roomTypes.value.length,
+    ] as const,
+  () => {
+    clearTimeout(quoteTimer)
+    quoteTimer = setTimeout(refreshQuote, 250)
+  },
 )
 
 function setNights(count: number) {
@@ -240,11 +375,26 @@ async function loadRoomTypes() {
 async function loadBookingOptions() {
   if (workingProperty.id === null) return
   try {
-    const res = await api.get<{ data: { companies: NamedOption[]; travel_agents: NamedOption[] } }>(
-      `/properties/${workingProperty.id}/booking-options`,
-    )
+    const res = await api.get<{
+      data: {
+        rate_plans: RatePlanOption[]
+        companies: NamedOption[]
+        travel_agents: NamedOption[]
+        payment_arrangements: string[]
+        payment_modes: string[]
+      }
+    }>(`/properties/${workingProperty.id}/booking-options`)
     companies.value = res.data.data.companies
     travelAgents.value = res.data.data.travel_agents
+    ratePlans.value = res.data.data.rate_plans
+    paymentArrangements.value = res.data.data.payment_arrangements
+    paymentModes.value = res.data.data.payment_modes
+
+    // The property's default plan is chosen unless the desk has already picked one.
+    if (booking.value.rate_plan_id === '') {
+      const defaultPlan = ratePlans.value.find((plan) => plan.is_default)
+      if (defaultPlan) booking.value.rate_plan_id = String(defaultPlan.id)
+    }
   } catch (e) {
     error.value = errorMessage(e)
   }
@@ -278,6 +428,12 @@ watch(
     booking.value = next
     error.value = ''
     errors.value = {}
+    notice.value = ''
+    createdId.value = null
+    createdDetail.value = null
+    confirmationOpen.value = false
+    confirmedNewGuest.value = false
+    submissionKey.value = crypto.randomUUID()
     loadVipLevels()
   },
 )
@@ -297,14 +453,113 @@ watch(
 // Day use is not built yet, so every booking needs at least one night.
 const datesInvalid = computed(() => Boolean(booking.value.check_in_date && booking.value.check_out_date) && nights.value < 1)
 
+// The server refuses these too. Checking them here keeps the Confirm button honest about why it is off.
+const paymentIncomplete = computed(() => {
+  if (booking.value.payment_arrangement === 'Deposit paid') {
+    return !(Number(booking.value.advance_amount) > 0) || !booking.value.payment_mode
+  }
+  if (booking.value.payment_arrangement === 'Bill to company') return !booking.value.company
+  return false
+})
+
 const canConfirm = computed(
   () =>
     mode.value === 'reservation' &&
+    createdId.value === null &&
     !saving.value &&
     !datesInvalid.value &&
     Boolean(booking.value.guest_name.trim()) &&
+    Boolean(booking.value.phone.trim() || booking.value.email.trim()) &&
+    selectedRoomType.value !== null &&
+    !fullyBooked.value &&
+    booking.value.guest_history_reviewed &&
+    booking.value.special_requests_reviewed &&
+    !paymentIncomplete.value &&
+    // A phone used under other names needs staff to pick one of them, or confirm a new guest.
+    !(otherGuests.value.length > 0 && !confirmedNewGuest.value),
+)
+
+const notice = ref('')
+const waitlisting = ref(false)
+
+// Only a stay that is fully booked can go on the waitlist, and the guest must be reachable.
+const canWaitlist = computed(
+  () =>
+    mode.value === 'reservation' &&
+    !waitlisting.value &&
+    !saving.value &&
+    fullyBooked.value &&
+    availability.value?.can_waitlist === true &&
+    Boolean(booking.value.guest_name.trim()) &&
+    Boolean(booking.value.phone.trim() || booking.value.email.trim()) &&
     selectedRoomType.value !== null,
 )
+
+async function joinWaitlist() {
+  if (!canWaitlist.value || workingProperty.id === null) return
+  waitlisting.value = true
+  error.value = ''
+  errors.value = {}
+  notice.value = ''
+
+  try {
+    await api.post(`/properties/${workingProperty.id}/waitlist`, {
+      guest_name: booking.value.guest_name.trim(),
+      phone: booking.value.phone || null,
+      email: booking.value.email || null,
+      room_type_id: Number(booking.value.room_type_id),
+      check_in_date: booking.value.check_in_date,
+      check_out_date: booking.value.check_out_date,
+      adults: booking.value.adults,
+      children: booking.value.children,
+      rate_plan_id: booking.value.rate_plan_id ? Number(booking.value.rate_plan_id) : null,
+      booked_via: booking.value.booked_via || null,
+      market_segment: booking.value.market_segment || null,
+      purpose: booking.value.purpose_of_visit || null,
+      special_requests: booking.value.special_requests || null,
+    })
+    notice.value = `${booking.value.guest_name.trim()} is on the waitlist for ${shortDate(booking.value.check_in_date)}. Book them from the Waitlist screen when a room opens.`
+  } catch (e) {
+    errors.value = fieldErrors(e)
+    error.value = errorMessage(e)
+  } finally {
+    waitlisting.value = false
+  }
+}
+
+// Loads the saved booking so the confirmation shows what the server stored, not what the form held.
+async function loadCreatedDetail() {
+  if (createdId.value === null || workingProperty.id === null) return
+  const res = await api.get<{ data: ReservationDetail }>(`/properties/${workingProperty.id}/reservations/${createdId.value}`)
+  createdDetail.value = res.data.data
+}
+
+async function openConfirmation() {
+  openingConfirmation.value = true
+  error.value = ''
+  try {
+    await loadCreatedDetail()
+    confirmationOpen.value = true
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    openingConfirmation.value = false
+  }
+}
+
+async function onConfirmationRecorded() {
+  try {
+    await loadCreatedDetail()
+  } catch (e) {
+    error.value = errorMessage(e)
+  }
+}
+
+// Done closes the panel. The parent reloads the bookings list when it hears about the new booking.
+function finishBooking() {
+  if (createdId.value === null) return
+  emit('created', createdId.value)
+}
 
 async function submit() {
   if (!canConfirm.value || workingProperty.id === null) return
@@ -313,7 +568,9 @@ async function submit() {
   errors.value = {}
 
   try {
-    await api.post(`/properties/${workingProperty.id}/reservations`, {
+    const res = await api.post<{ data: { id: number } }>(`/properties/${workingProperty.id}/reservations`, {
+      idempotency_key: submissionKey.value,
+      new_guest: confirmedNewGuest.value,
       guest_name: booking.value.guest_name.trim(),
       phone: booking.value.phone || null,
       email: booking.value.email || null,
@@ -332,8 +589,28 @@ async function submit() {
       valet_parking: booking.value.valet_parking,
       early_checkin: booking.value.early_checkin,
       late_checkout: booking.value.late_checkout,
+      title: booking.value.title || null,
+      address_line: booking.value.address_line || null,
+      city: booking.value.city || null,
+      fax: booking.value.fax || null,
+      other_contacts: booking.value.other_contacts || null,
+      customer_type: booking.value.customer_type || null,
+      manual_file_location: booking.value.manual_file_location || null,
+      arrival_time: booking.value.arrival_time || null,
+      departure_time: booking.value.departure_time || null,
+      special_needs: booking.value.special_needs || null,
+      other_services: booking.value.other_services || null,
+      rate_plan_id: booking.value.rate_plan_id ? Number(booking.value.rate_plan_id) : null,
+      payment_arrangement: booking.value.payment_arrangement,
+      advance_amount: booking.value.payment_arrangement === 'Deposit paid' ? Number(booking.value.advance_amount) : null,
+      payment_mode: booking.value.payment_mode || null,
+      payment_reference: booking.value.payment_arrangement === 'Deposit paid' ? booking.value.payment_reference || null : null,
+      guest_history_reviewed: booking.value.guest_history_reviewed,
+      special_requests_reviewed: booking.value.special_requests_reviewed,
+      special_requests_guaranteed: booking.value.special_requests_guaranteed,
     })
-    emit('created')
+    createdId.value = res.data.data.id
+    notice.value = 'Booking saved. Give the guest the booking confirmation and record it.'
   } catch (e) {
     errors.value = fieldErrors(e)
     error.value = errorMessage(e)
@@ -404,6 +681,10 @@ async function submit() {
       <div class="grid min-h-0 flex-1 lg:grid-cols-[1fr_20rem]">
         <div class="min-h-0 overflow-y-auto px-6 py-6">
           <Alert :message="error" />
+          <Alert v-if="notice" :message="notice" tone="success" />
+          <p v-if="checksFailed && !error" class="mb-3 rounded-xs bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            Availability and prices could not be checked here. The server checks again when you confirm.
+          </p>
 
           <div class="grid gap-4 sm:grid-cols-2">
             <label class="block text-sm font-medium text-ink">
@@ -457,6 +738,59 @@ async function submit() {
             </label>
           </div>
 
+          <div class="mt-4 grid gap-4 sm:grid-cols-2" data-test="customer-profile">
+            <label class="block text-sm font-medium text-ink">
+              Title
+              <select v-model="booking.title" :class="inputClass">
+                <option value="">Select</option>
+                <option v-for="title in titles" :key="title" :value="title">{{ title }}</option>
+              </select>
+            </label>
+
+            <label class="block text-sm font-medium text-ink">
+              Customer type
+              <select v-model="booking.customer_type" :class="inputClass">
+                <option value="">Select</option>
+                <option v-for="customerType in customerTypes" :key="customerType" :value="customerType">{{ customerType }}</option>
+              </select>
+            </label>
+
+            <label class="block text-sm font-medium text-ink sm:col-span-2">
+              Address
+              <input v-model="booking.address_line" maxlength="255" :class="inputClass" />
+            </label>
+
+            <label class="block text-sm font-medium text-ink">
+              City
+              <input v-model="booking.city" maxlength="255" :class="inputClass" />
+            </label>
+
+            <label class="block text-sm font-medium text-ink">
+              Fax
+              <input v-model="booking.fax" maxlength="50" :class="inputClass" />
+            </label>
+
+            <label class="block text-sm font-medium text-ink sm:col-span-2">
+              Other contact details
+              <textarea v-model="booking.other_contacts" rows="2" maxlength="1000" :class="inputClass" />
+            </label>
+
+            <label class="block text-sm font-medium text-ink">
+              Manual file location
+              <input v-model="booking.manual_file_location" maxlength="255" placeholder="e.g. Cabinet B, drawer 3" :class="inputClass" />
+            </label>
+
+            <label class="block text-sm font-medium text-ink">
+              Special needs
+              <input v-model="booking.special_needs" maxlength="2000" :class="inputClass" />
+            </label>
+
+            <label class="block text-sm font-medium text-ink sm:col-span-2">
+              Other services to be used
+              <input v-model="booking.other_services" maxlength="2000" placeholder="e.g. airport transfer, spa, meeting room" :class="inputClass" />
+            </label>
+          </div>
+
           <div v-if="mode === 'walkin'" class="mt-4 grid gap-4 sm:grid-cols-3">
             <label class="block text-sm font-medium text-ink">
               ID type
@@ -494,6 +828,45 @@ async function submit() {
               </select>
             </label>
           </div>
+
+          <div v-if="availability?.requested" class="mt-2 text-sm">
+            <p v-if="fullyBooked" class="font-medium text-red-700">Fully booked for these dates.</p>
+            <p v-else class="text-ink">
+              {{ availability.requested.free_rooms }} {{ availability.requested.free_rooms === 1 ? 'room' : 'rooms' }} free for these dates.
+            </p>
+          </div>
+
+          <div v-if="fullyBooked && availability?.alternatives" class="mt-3 rounded-sm border border-brand-line p-4 text-sm">
+            <h4 class="font-semibold text-ink">Other options</h4>
+            <ul v-if="availability?.alternatives?.room_types.length" class="mt-2 space-y-2">
+              <li v-for="option in availability?.alternatives?.room_types ?? []" :key="option.id" class="flex items-center justify-between gap-3">
+                <span class="text-ink">{{ option.name }} · {{ option.free_rooms }} free · {{ money(option.total) }} for {{ option.nights }} nights</span>
+                <button type="button" class="text-brand hover:underline" @click="booking.room_type_id = String(option.id)">Use this room</button>
+              </li>
+            </ul>
+            <ul v-if="availability?.alternatives?.dates.length" class="mt-2 space-y-2">
+              <li v-for="date in availability?.alternatives?.dates ?? []" :key="date.check_in_date" class="flex items-center justify-between gap-3">
+                <span class="text-ink">{{ shortDate(date.check_in_date) }} → {{ shortDate(date.check_out_date) }} · {{ date.free_rooms }} free</span>
+                <button
+                  type="button"
+                  class="text-brand hover:underline"
+                  @click="booking.check_in_date = date.check_in_date; booking.check_out_date = date.check_out_date"
+                >
+                  Use these dates
+                </button>
+              </li>
+            </ul>
+            <p v-if="!availability?.alternatives?.room_types.length && !availability?.alternatives?.dates.length" class="mt-2 text-muted">
+              No other rooms or nearby dates are free. You can add the guest to the waitlist.
+            </p>
+          </div>
+
+          <label v-if="ratePlans.length" class="mt-4 block text-sm font-medium text-ink">
+            Rate plan
+            <select v-model="booking.rate_plan_id" :class="inputClass">
+              <option v-for="plan in ratePlans" :key="plan.id" :value="String(plan.id)">{{ plan.name }} · {{ planLabel(plan) }}</option>
+            </select>
+          </label>
 
           <div class="mt-4 inline-flex rounded-xs bg-gray-100 p-1 text-sm">
             <button
@@ -610,14 +983,20 @@ async function submit() {
 
           <section class="mt-6 rounded-sm border border-brand-line p-4">
             <h3 class="text-sm font-semibold text-ink">Rates for these dates</h3>
-            <ul v-if="nightlyDates.length && selectedRoomType" class="mt-3 divide-y divide-brand-line text-sm">
-              <li v-for="night in nightlyDates" :key="night.date" class="flex justify-between py-2">
-                <span class="text-muted">{{ night.label }}</span>
-                <span class="text-ink">{{ money(selectedRoomType.base_price) }}</span>
+            <ul v-if="quote && selectedRoomType" class="mt-3 divide-y divide-brand-line text-sm">
+              <li v-for="line in quote.lines" :key="line.date" class="flex justify-between gap-3 py-2">
+                <span class="text-muted">
+                  {{ shortDate(line.date) }}
+                  <span v-if="line.season" class="text-ink"> · {{ line.season }}</span>
+                </span>
+                <span class="text-ink">{{ money(line.rate) }}</span>
               </li>
             </ul>
+            <p v-else-if="quoteError" class="mt-3 text-sm text-red-700">{{ quoteError }}</p>
             <p v-else class="mt-3 text-sm text-muted">Choose a room type and dates to see the rates.</p>
-            <p class="mt-3 text-xs text-muted">Base room type price only. Season and rate plan rules are not applied yet.</p>
+            <p v-if="quote?.rate_plan?.cancellation_policy" class="mt-3 text-sm text-ink">Cancellation: {{ quote.rate_plan.cancellation_policy }}</p>
+            <p v-if="quote?.non_refundable" class="mt-1 text-sm font-medium text-red-700">Non-refundable rate.</p>
+            <p v-if="quote?.not_included?.length" class="mt-3 text-xs text-muted">Not included in this price: {{ quote.not_included.join('; ') }}.</p>
           </section>
 
           <div v-if="mode === 'reservation'" class="mt-4 flex flex-wrap items-center gap-4 text-sm">
@@ -638,11 +1017,52 @@ async function submit() {
             </label>
           </div>
 
+          <div v-if="mode === 'reservation'" class="mt-6 rounded-sm border border-brand-line p-4">
+            <h3 class="text-sm font-semibold text-ink">Payment and review</h3>
+            <label class="mt-3 block text-sm font-medium text-ink">
+              Payment arrangement
+              <select v-model="booking.payment_arrangement" :class="inputClass">
+                <option v-for="arrangement in paymentArrangements" :key="arrangement">{{ arrangement }}</option>
+              </select>
+              <span v-if="errors.payment_arrangement" class="mt-1 block text-xs text-red-700">{{ errors.payment_arrangement }}</span>
+            </label>
+            <div v-if="booking.payment_arrangement === 'Deposit paid'" class="mt-3 grid gap-4 sm:grid-cols-3">
+              <label class="block text-sm font-medium text-ink">
+                Deposit amount
+                <input v-model="booking.advance_amount" inputmode="decimal" placeholder="0.00" :class="inputClass" />
+                <span v-if="errors.advance_amount" class="mt-1 block text-xs text-red-700">{{ errors.advance_amount }}</span>
+              </label>
+              <label class="block text-sm font-medium text-ink">
+                Paid by
+                <select v-model="booking.payment_mode" :class="inputClass">
+                  <option v-for="modeOption in paymentModes" :key="modeOption">{{ modeOption }}</option>
+                </select>
+                <span v-if="errors.payment_mode" class="mt-1 block text-xs text-red-700">{{ errors.payment_mode }}</span>
+              </label>
+              <label class="block text-sm font-medium text-ink">
+                Reference
+                <input v-model="booking.payment_reference" placeholder="Receipt or card reference" :class="inputClass" />
+              </label>
+            </div>
+            <div class="mt-4 space-y-2 text-sm text-ink">
+              <label class="flex items-center gap-2">
+                <input v-model="booking.guest_history_reviewed" type="checkbox" :class="checkboxClass" />
+                Guest history reviewed
+                <span v-if="errors.guest_history_reviewed" class="text-xs text-red-700">{{ errors.guest_history_reviewed }}</span>
+              </label>
+              <label class="flex items-center gap-2">
+                <input v-model="booking.special_requests_reviewed" type="checkbox" :class="checkboxClass" />
+                Special requests reviewed with the guest. They are not guaranteed unless the hotel confirms them.
+                <span v-if="errors.special_requests_reviewed" class="text-xs text-red-700">{{ errors.special_requests_reviewed }}</span>
+              </label>
+            </div>
+          </div>
+
           <div v-if="mode === 'walkin'" class="mt-6 rounded-sm border border-brand-line p-4">
             <h3 class="text-sm font-semibold text-ink">Payment</h3>
             <div class="mt-3 flex flex-wrap gap-2">
               <button
-                v-for="method in paymentMethods"
+                v-for="method in paymentModes"
                 :key="method"
                 type="button"
                 :aria-pressed="booking.payment === method"
@@ -790,8 +1210,14 @@ async function submit() {
                 <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="emit('close')">
                   Cancel
                 </button>
-                <button type="button" disabled title="Waitlist is not built yet" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50">
-                  Waitlist
+                <button
+                  type="button"
+                  :disabled="!canWaitlist"
+                  :title="fullyBooked ? 'Add this guest to the waitlist for these dates' : 'Waitlist is for stays that are fully booked'"
+                  class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+                  @click="joinWaitlist"
+                >
+                  {{ waitlisting ? 'Adding…' : 'Waitlist' }}
                 </button>
               </div>
             </template>

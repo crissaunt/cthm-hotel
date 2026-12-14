@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/lib/api'
-import { PAYMENT_MODES, formatMoney, type ReservationDetail } from '@/lib/reservation-detail'
+import { MODES_NEEDING_REFERENCE, PAYMENT_MODES, formatMoney, requestKey, type ReservationDetail } from '@/lib/reservation-detail'
+import DepositPanel from '@/components/DepositPanel.vue'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 
@@ -24,10 +25,13 @@ const busy = ref(false)
 const paymentAmount = ref('')
 const paymentMode = ref(PAYMENT_MODES[0])
 const paymentReference = ref('')
+const paymentKey = ref(requestKey())
 
 const balance = computed(() => current.value.folio?.balance ?? 0)
 const guestOwes = computed(() => Math.max(balance.value, 0))
 const owedToGuest = computed(() => Math.max(-balance.value, 0))
+const depositHeld = computed(() => current.value.security_deposit.held)
+const needsReference = computed(() => MODES_NEEDING_REFERENCE.includes(paymentMode.value ?? ''))
 const activeIndex = computed(() => (step.value === 'done' ? steps.length : steps.findIndex((item) => item.key === step.value)))
 
 const money = (amount: number) => formatMoney(amount, props.currency)
@@ -41,6 +45,15 @@ async function refresh() {
   current.value = res.data.data
 }
 
+async function refreshQuietly() {
+  error.value = ''
+  try {
+    await refresh()
+  } catch (e) {
+    error.value = errorMessage(e)
+  }
+}
+
 function goToPayment() {
   paymentAmount.value = guestOwes.value.toFixed(2)
   error.value = ''
@@ -52,13 +65,18 @@ async function recordPayment() {
   busy.value = true
   error.value = ''
   try {
-    await api.post(`/properties/${props.propertyId}/folios/${current.value.folio.id}/payments`, {
-      mode: paymentMode.value,
-      amount: Number(paymentAmount.value),
-      reference: paymentReference.value.trim() || null,
-      payment_kind: 'Payment',
-    })
+    await api.post(
+      `/properties/${props.propertyId}/folios/${current.value.folio.id}/payments`,
+      {
+        mode: paymentMode.value,
+        amount: Number(paymentAmount.value),
+        reference: paymentReference.value.trim() || null,
+        payment_kind: 'Payment',
+      },
+      { headers: { 'Idempotency-Key': paymentKey.value } },
+    )
     paymentReference.value = ''
+    paymentKey.value = requestKey()
     await refresh()
     paymentAmount.value = guestOwes.value.toFixed(2)
   } catch (e) {
@@ -168,8 +186,16 @@ onMounted(() => dialogEl.value?.focus())
             </dl>
           </section>
 
-          <p v-if="current.security_deposit.held > 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
-            Security deposit held {{ money(current.security_deposit.held) }}. Withholding or refunding it is not built yet.
+          <DepositPanel
+            :property-id="propertyId"
+            :reservation-id="current.id"
+            :currency="currency"
+            :deposit="current.security_deposit"
+            :folio-balance="current.folio?.balance ?? null"
+            @changed="refreshQuietly"
+          />
+          <p v-if="depositHeld > 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+            Settle the security deposit before check-out: return it, put it toward the bill or withhold it for damage.
           </p>
         </template>
 
@@ -197,7 +223,7 @@ onMounted(() => dialogEl.value?.focus())
               </select>
             </label>
             <label class="block text-sm font-medium text-ink sm:col-span-2">
-              Reference
+              Reference<span v-if="needsReference" class="text-red-700"> (required for {{ paymentMode }})</span>
               <input
                 v-model="paymentReference"
                 type="text"
@@ -207,7 +233,7 @@ onMounted(() => dialogEl.value?.focus())
             </label>
             <div class="flex items-center justify-between gap-3 sm:col-span-2">
               <p class="text-sm text-muted">Still owed {{ money(guestOwes) }}</p>
-              <button type="submit" :disabled="busy || !(Number(paymentAmount) > 0)" :class="primaryButton">
+              <button type="submit" :disabled="busy || !(Number(paymentAmount) > 0) || (needsReference && paymentReference.trim() === '')" :class="primaryButton">
                 {{ busy ? 'Recording…' : 'Record payment' }}
               </button>
             </div>
@@ -221,7 +247,10 @@ onMounted(() => dialogEl.value?.focus())
             marked Vacant and Dirty for housekeeping.
           </p>
           <p v-if="owedToGuest > 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
-            Owed to guest {{ money(owedToGuest) }} stays on the folio. Refund it at the desk.
+            Owed to guest {{ money(owedToGuest) }} stays on the folio. Record a refund on the bill once the money is returned.
+          </p>
+          <p v-if="depositHeld > 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+            A security deposit of {{ money(depositHeld) }} is still held. Go back to the bill and settle it first.
           </p>
         </template>
 
@@ -246,7 +275,7 @@ onMounted(() => dialogEl.value?.focus())
           <button v-else-if="step === 'payment'" type="button" :disabled="guestOwes > 0" :class="primaryButton" @click="step = 'checkout'">
             Continue
           </button>
-          <button v-else-if="step === 'checkout'" type="button" :disabled="busy || guestOwes > 0" :class="primaryButton" @click="checkOut">
+          <button v-else-if="step === 'checkout'" type="button" :disabled="busy || guestOwes > 0 || depositHeld > 0" :class="primaryButton" @click="checkOut">
             {{ busy ? 'Checking out…' : 'Check out guest' }}
           </button>
           <button v-else type="button" :class="primaryButton" @click="emit('close')">Close</button>

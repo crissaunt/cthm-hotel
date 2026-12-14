@@ -33,6 +33,11 @@ function auditStay(array $attributes = []): int
 {
     $guestId = DB::table('guests')->insertGetId(['code' => 'G-'.str()->random(8), 'first_name' => 'Maria', 'full_name' => 'Maria Santos', 'created_at' => now(), 'updated_at' => now()]);
 
+    // Check-in marks the room occupied, so a checked-in fixture does the same.
+    if (($attributes['status'] ?? 'Checked In') === 'Checked In') {
+        DB::table('rooms')->where('id', $attributes['room_id'] ?? test()->roomId)->update(['occupancy_status' => 'Occupied']);
+    }
+
     return DB::table('reservations')->insertGetId(array_merge([
         'code' => 'RES-'.str()->random(8),
         'property_id' => test()->hotel->id,
@@ -60,7 +65,7 @@ it('posts one room night per guest in house and rolls the business date forward'
     auditStay();
     Sanctum::actingAs($this->desk);
 
-    $this->postJson("/api/properties/{$this->hotel->id}/night-audit/close")
+    $this->postJson("/api/properties/{$this->hotel->id}/night-audit/close", ['business_date' => '2026-12-11'])
         ->assertOk()
         ->assertJsonPath('data.closed_date', '2026-12-11')
         ->assertJsonPath('data.next_business_date', '2026-12-12')
@@ -83,7 +88,7 @@ it('refuses to close while a guest due to leave is still checked in', function (
     auditStay(['check_out_date' => '2026-12-11']);
     Sanctum::actingAs($this->desk);
 
-    $this->postJson("/api/properties/{$this->hotel->id}/night-audit/close")
+    $this->postJson("/api/properties/{$this->hotel->id}/night-audit/close", ['business_date' => '2026-12-11'])
         ->assertUnprocessable()
         ->assertJsonValidationErrors('departures');
 
@@ -93,7 +98,7 @@ it('refuses to close while a guest due to leave is still checked in', function (
 it('refuses the night audit without night_audit.close', function () {
     Sanctum::actingAs(Access::userWith(['front_desk.view', 'business_date.advance']));
 
-    $this->postJson("/api/properties/{$this->hotel->id}/night-audit/close")->assertForbidden();
+    $this->postJson("/api/properties/{$this->hotel->id}/night-audit/close", ['business_date' => '2026-12-11'])->assertForbidden();
 });
 
 it('checks a confirmed guest in only when the room is assigned and the arrival is due', function () {

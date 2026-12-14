@@ -8,12 +8,14 @@ cthm-hotel is a hotel property management system (PMS) for running daily hotel o
 
 Screens that work today:
 
-- **Front desk** (`/front-desk/*`): Overview, In House ("Guests in Hotel"), Bookings, Room Plan (tape chart), Room Status (board), Guests (history), Bills & Payments (billing), End of Day (night audit), Booking Calendar, Phone Bookings, Blocked Rooms, Group Bookings, Reports.
+- **Front desk** (`/front-desk/*`): Overview, In House ("Guests in Hotel"), Bookings, Room Plan (tape chart), Room Status (board), Guests (history), Bills & Payments (billing), End of Day (night audit), Booking Calendar, Phone Bookings, Waitlist, Blocked Rooms, Group Bookings, Reports.
 - **Housekeeping** (`/housekeeping/*`): Room Board, Tasks, Lost & Found, Laundry, Maintenance, Daily Summary.
 - **Food and beverage** (`/food-and-beverage/*`, gated by `fb.view`): a shell with seven modules (Restaurant POS, F&B Dashboard, Kitchen Display, Menu, Ingredients, Kitchen Inventory, Outlets). Every module is a placeholder page until it is built.
 - **Hotel and admin** (`/hotel`, `/admin`, `/properties`, `/users`, `/roles`, `/role-profiles`, `/business-date`, `/config`): staff, property settings, business date, audit log.
 
 Gaps, as of the latest work (check before relying on any of these): the laundry folio posting, the cashier till, the room move from the tape chart and room board, the rate change, group cancel and edit, cancel and no-show, the occupant list on the registration card, ID photos, signature capture, deposit waive and refund, and the Check out button on the In House tab. Booking payment is not recorded: the new booking form's Payment picker is not sent to the server.
+
+Booking rates apply the room type price, the matching season and the chosen rate plan, and the night audit posts each night's own rate. Not priced yet, and listed as "not included" on every quote: children, extra beds, room levy, long-stay discounts, vouchers, company and agent rates, rate restrictions (stop-sell, closed to arrival, minimum and maximum nights), and group booking prices. A waitlist entry is a reservation with status Waitlist. It holds no room, and nobody is told automatically when a room opens.
 
 `docs/system-context.md` is out of date. It says the project has no controllers or screens yet. That is no longer true.
 

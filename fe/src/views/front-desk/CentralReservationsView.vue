@@ -114,7 +114,10 @@ async function searchProperty(property: Property, checkOut: string): Promise<Pro
     ])
     const rooms = roomRes.data.data
     const roomTypes = typeRes.data.data
-    const stays = reservationRes.data.data.filter((reservation) => !['Cancelled', 'Checked Out'].includes(reservation.status))
+    // Waitlist, inquiry and quoted stays hold no room, so they do not count as taken.
+    const stays = reservationRes.data.data.filter(
+      (reservation) => !['Cancelled', 'Checked Out', 'No Show', 'Waitlist', 'Inquiry', 'Quoted'].includes(reservation.status),
+    )
 
     // Reservations name a room number when assigned, or the room type name while unassigned.
     const typeIdOf = (reservation: Reservation): number | undefined =>

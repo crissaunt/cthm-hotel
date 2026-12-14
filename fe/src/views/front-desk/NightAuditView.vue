@@ -4,123 +4,46 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, errorMessage } from '@/lib/api'
 import { workingProperty } from '@/lib/properties'
 import { can } from '@/lib/session'
-import type { Property } from '@/types'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 
-interface Reservation {
-  id: number
-  ref: string
-  guest: string
-  room: string
-  status: string
-  arrival: string
-  departure: string
+// The night-audit checks endpoint is the only source for this screen. The server decides what blocks the close.
+type Severity = 'blocker' | 'warning' | 'recoverable' | 'passed' | 'not_implemented'
+
+interface CheckItem {
+  id?: number
+  ref?: string
+  guest?: string
+  room?: string
+  issue?: string
+}
+
+interface AuditCheck {
+  key: string
+  department: string
+  label: string
+  severity: Severity
+  count: number
+  items: CheckItem[]
+  resolve: { label: string; route?: string } | null
+  message: string | null
+}
+
+interface AuditChecks {
+  business_date: string
+  next_business_date: string
+  can_close: boolean
+  summary: { blocking_categories: number; blocking_records: number; warnings: number }
+  checks: AuditCheck[]
 }
 
 interface PropertyAudit {
   id: number
   name: string
-  businessDate: string | null
-  arrivals: Reservation[]
-  departures: Reservation[]
-  // Cashier and POS data are not available yet, so these stay null and are not counted as checks.
-  openCashiers: number | null
-  openPosBills: number | null
+  currency: string
+  checks: AuditChecks | null
   error: string | null
 }
-
-const route = useRoute()
-const router = useRouter()
-
-const audits = ref<PropertyAudit[]>([])
-const loaded = ref(false)
-const loading = ref(false)
-const error = ref('')
-
-const selectedAudit = computed(() => {
-  if (typeof route.query.property !== 'string') return null
-  const id = Number(route.query.property)
-  return audits.value.find((audit) => audit.id === id) ?? null
-})
-
-function formatDate(iso: string | null): string {
-  if (!iso) return 'unavailable'
-  return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
-}
-
-function blockerCount(audit: PropertyAudit): number {
-  return [audit.departures.length, audit.openCashiers, audit.openPosBills].filter((count) => (count ?? 0) > 0).length
-}
-
-function openAudit(audit: PropertyAudit) {
-  router.push({ query: { property: String(audit.id) } })
-}
-
-function closeAudit() {
-  router.push({ query: {} })
-}
-
-async function loadProperty(property: Property): Promise<PropertyAudit> {
-  const base = `/properties/${property.id}`
-  const empty: PropertyAudit = {
-    id: property.id,
-    name: property.property_name,
-    businessDate: null,
-    arrivals: [],
-    departures: [],
-    openCashiers: null,
-    openPosBills: null,
-    error: null,
-  }
-
-  try {
-    const [dateRes, reservationRes] = await Promise.all([
-      api.get<{ data: { business_date: string } }>(`${base}/business-date`),
-      api.get<{ data: Reservation[] }>(`${base}/reservations`),
-    ])
-    const date = dateRes.data.data.business_date
-    const reservations = reservationRes.data.data
-
-    return {
-      ...empty,
-      businessDate: date,
-      arrivals: reservations.filter((reservation) => reservation.status === 'Confirmed' && reservation.arrival <= date),
-      departures: reservations.filter((reservation) => reservation.status === 'Checked In' && reservation.departure <= date),
-    }
-  } catch (e) {
-    return { ...empty, error: errorMessage(e) }
-  }
-}
-
-async function load() {
-  if (!workingProperty.list.length) {
-    loaded.value = true
-    return
-  }
-  loading.value = true
-  error.value = ''
-
-  try {
-    audits.value = await Promise.all(workingProperty.list.map(loadProperty))
-  } catch (e) {
-    error.value = errorMessage(e)
-  } finally {
-    loading.value = false
-    loaded.value = true
-  }
-}
-
-// Checks we can read from the data available. Cashier tills and POS bills are excluded until they exist.
-function checksFor(audit: PropertyAudit) {
-  return [
-    { label: 'Departures still in house', count: audit.departures.length },
-    ...(audit.openCashiers === null ? [] : [{ label: 'Open cashier tills', count: audit.openCashiers }]),
-    ...(audit.openPosBills === null ? [] : [{ label: 'Open POS bills', count: audit.openPosBills }]),
-  ]
-}
-
-const unreadableChecks = ['Open cashier tills', 'Open POS bills']
 
 interface JournalRow {
   time: string
@@ -141,55 +64,182 @@ interface CloseResult {
   totals: { debit: number; credit: number }
 }
 
+const route = useRoute()
+const router = useRouter()
+
+const audits = ref<PropertyAudit[]>([])
+const loaded = ref(false)
+const loadingList = ref(false)
+const error = ref('')
+
+const detail = ref<AuditChecks | null>(null)
+const detailError = ref('')
+const loadingDetail = ref(false)
 const closing = ref(false)
+const busyAction = ref<string | null>(null)
 const closeResult = ref<CloseResult | null>(null)
 
-function money(amount: number): string {
-  const currency = workingProperty.list.find((property) => property.id === selectedAudit.value?.id)?.currency ?? 'PHP'
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(amount)
-}
+const selectedId = computed<number | null>(() => {
+  if (typeof route.query.property !== 'string') return null
+  const id = Number(route.query.property)
+  return Number.isFinite(id) ? id : null
+})
 
-// Posts the room nights and rolls the business date forward. The journal shows what was posted.
-async function closeDay() {
-  if (!selectedAudit.value) return
-  closing.value = true
-  error.value = ''
-  try {
-    const res = await api.post<{ data: CloseResult }>(`/properties/${selectedAudit.value.id}/night-audit/close`)
-    closeResult.value = res.data.data
-    await load()
-  } catch (e) {
-    error.value = errorMessage(e)
-  } finally {
-    closing.value = false
-  }
-}
-
-async function checkIn(stay: Reservation) {
-  if (!selectedAudit.value) return
-  error.value = ''
-  try {
-    await api.post(`/properties/${selectedAudit.value.id}/reservations/${stay.id}/check-in`)
-    await load()
-  } catch (e) {
-    error.value = errorMessage(e)
-  }
-}
-
-watch(() => route.query.property, () => (closeResult.value = null))
+const selectedProperty = computed(() => workingProperty.list.find((property) => property.id === selectedId.value) ?? null)
 
 // Closing the day needs its own permission; staff without it can still review the checks.
 const canClose = computed(() => can('night_audit.close'))
 
-watch(() => workingProperty.list.length, load)
-onMounted(load)
+const canCloseNow = computed(() =>
+  canClose.value
+  && detail.value !== null
+  && detail.value.can_close
+  && !loadingDetail.value
+  && !detailError.value
+  && !closing.value
+  && busyAction.value === null
+  && closeResult.value === null,
+)
+
+const groups = computed(() => {
+  if (!detail.value) return []
+  const byDepartment = new Map<string, AuditCheck[]>()
+  for (const check of detail.value.checks) {
+    byDepartment.set(check.department, [...(byDepartment.get(check.department) ?? []), check])
+  }
+  return [...byDepartment].map(([department, checks]) => ({ department, checks }))
+})
+
+const badgeClass: Record<Severity, string> = {
+  blocker: 'bg-rose-50 text-rose-700 ring-rose-200',
+  warning: 'bg-amber-50 text-amber-800 ring-amber-200',
+  recoverable: 'bg-brand-soft text-brand ring-brand-line',
+  passed: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+  not_implemented: 'bg-gray-100 text-muted ring-brand-line',
+}
+
+const badgeLabel: Record<Severity, string> = {
+  blocker: 'Blocks the close',
+  warning: 'Warning',
+  recoverable: 'Opened when you close',
+  passed: 'Clear',
+  not_implemented: 'Not built yet',
+}
+
+function formatDate(iso: string | null | undefined): string {
+  if (!iso) return 'unavailable'
+  return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+}
+
+function money(amount: number): string {
+  const currency = selectedProperty.value?.currency ?? 'PHP'
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(amount)
+}
+
+function countOf(checks: AuditChecks, key: string): number {
+  return checks.checks.find((check) => check.key === key)?.count ?? 0
+}
+
+function openAudit(audit: PropertyAudit) {
+  router.push({ query: { property: String(audit.id) } })
+}
+
+function closeAudit() {
+  router.push({ query: {} })
+}
+
+async function fetchChecks(propertyId: number): Promise<AuditChecks> {
+  const res = await api.get<{ data: AuditChecks }>(`/properties/${propertyId}/night-audit/checks`)
+  return res.data.data
+}
+
+async function loadList() {
+  if (!workingProperty.list.length) {
+    loaded.value = true
+    return
+  }
+  loadingList.value = true
+  error.value = ''
+  audits.value = await Promise.all(
+    workingProperty.list.map(async (property): Promise<PropertyAudit> => {
+      try {
+        return { id: property.id, name: property.property_name, currency: property.currency ?? 'PHP', checks: await fetchChecks(property.id), error: null }
+      } catch (e) {
+        return { id: property.id, name: property.property_name, currency: property.currency ?? 'PHP', checks: null, error: errorMessage(e) }
+      }
+    }),
+  )
+  loadingList.value = false
+  loaded.value = true
+}
+
+async function loadDetail() {
+  if (selectedId.value === null) return
+  loadingDetail.value = true
+  detailError.value = ''
+  try {
+    detail.value = await fetchChecks(selectedId.value)
+  } catch (e) {
+    detail.value = null
+    detailError.value = errorMessage(e)
+  } finally {
+    loadingDetail.value = false
+  }
+}
+
+function refresh() {
+  if (selectedId.value !== null) loadDetail()
+  else loadList()
+}
+
+// Posts the room nights for the business date the screen shows. A 409 or 422 reloads the checks so the reasons are current.
+async function closeDay() {
+  if (!detail.value || !canCloseNow.value) return
+  closing.value = true
+  error.value = ''
+  try {
+    const res = await api.post<{ data: CloseResult }>(`/properties/${selectedId.value}/night-audit/close`, {
+      business_date: detail.value.business_date,
+    })
+    closeResult.value = res.data.data
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    closing.value = false
+    await loadDetail()
+  }
+}
+
+async function arrivalAction(action: 'check-in' | 'no-show', item: CheckItem) {
+  if (selectedId.value === null || item.id === undefined || busyAction.value !== null) return
+  busyAction.value = `${action}:${item.id}`
+  error.value = ''
+  try {
+    await api.post(`/properties/${selectedId.value}/reservations/${item.id}/${action}`)
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    busyAction.value = null
+    await loadDetail()
+  }
+}
+
+watch(selectedId, () => {
+  closeResult.value = null
+  refresh()
+})
+watch(() => workingProperty.list.length, loadList)
+onMounted(() => {
+  refresh()
+  loaded.value = true
+})
 </script>
 
 <template>
   <Alert :message="error" />
 
   <!-- Close the day for one property -->
-  <template v-if="selectedAudit">
+  <template v-if="selectedId !== null">
     <button type="button" class="mb-4 inline-flex items-center gap-2 text-sm text-muted hover:text-ink" @click="closeAudit">
       <Icon name="chevron-left" /> Night Audit
     </button>
@@ -197,25 +247,25 @@ onMounted(load)
     <div class="flex flex-wrap items-start justify-between gap-4">
       <div>
         <h1 class="text-lg font-semibold text-ink">
-          {{ closeResult ? `${formatDate(closeResult.closed_date)} closed` : `Close ${formatDate(selectedAudit.businessDate)}` }}
+          {{ closeResult ? `${formatDate(closeResult.closed_date)} closed` : `Close ${formatDate(detail?.business_date)}` }}
         </h1>
-        <p class="mt-1 text-sm text-muted">{{ selectedAudit.name }}</p>
+        <p class="mt-1 text-sm text-muted">{{ selectedProperty?.property_name }}</p>
       </div>
       <div class="flex items-center gap-3">
         <span
-          v-if="blockerCount(selectedAudit) > 0"
+          v-if="detail && detail.summary.blocking_categories > 0"
           class="inline-flex items-center gap-2 rounded-full bg-rose-50 px-2 py-1 text-xs font-medium text-rose-700 ring-1 ring-rose-200"
         >
-          <Icon name="triangle-exclamation" /> {{ blockerCount(selectedAudit) }} to look at
+          <Icon name="triangle-exclamation" /> {{ detail.summary.blocking_categories }} to resolve
         </span>
         <button
           type="button"
-          :disabled="!canClose || closing || closeResult !== null || blockerCount(selectedAudit) > 0"
-          :title="!canClose ? 'You need permission to run the night audit' : blockerCount(selectedAudit) > 0 ? 'Resolve the items below first' : undefined"
+          :disabled="!canCloseNow"
+          :title="!canClose ? 'You need permission to run the night audit' : detail && !detail.can_close ? 'Resolve the checks below first' : undefined"
           class="inline-flex items-center gap-2 rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
           @click="closeDay"
         >
-          <Icon name="moon" /> {{ closing ? 'Closing…' : `Close ${formatDate(selectedAudit.businessDate)}` }}
+          <Icon name="moon" /> {{ closing ? 'Closing…' : `Close ${formatDate(detail?.business_date)}` }}
         </button>
       </div>
     </div>
@@ -272,99 +322,90 @@ onMounted(load)
       </div>
     </section>
 
-    <template v-if="!closeResult">
-    <section class="mt-6 rounded-sm bg-white p-6 ring-1 ring-brand-line">
-      <div class="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-        <span class="font-semibold text-ink">
-          {{ checksFor(selectedAudit).filter((check) => check.count === 0).length }} of {{ checksFor(selectedAudit).length }} checks clear
-        </span>
-        <span class="text-muted">{{ unreadableChecks.join(' and ') }} can't be read yet, so they aren't counted.</span>
-      </div>
-      <div class="mt-3 h-2 overflow-hidden rounded-full bg-gray-100">
-        <div
-          class="h-2 rounded-full bg-emerald-700"
-          :style="{
-            width: `${(checksFor(selectedAudit).filter((check) => check.count === 0).length / checksFor(selectedAudit).length) * 100}%`,
-          }"
-        />
-      </div>
+    <p v-if="loadingDetail && !detail" class="mt-6 text-sm text-muted">Loading checks…</p>
+
+    <section v-if="detailError" class="mt-6 rounded-sm bg-rose-50 p-4 text-sm text-rose-800 ring-1 ring-rose-200">
+      <p>The checks could not be loaded, so the night cannot be closed. {{ detailError }}</p>
+      <button type="button" class="mt-3 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="loadDetail">
+        Try again
+      </button>
     </section>
 
-    <h2 class="mt-6 text-sm font-semibold text-ink">Needs you</h2>
+    <template v-if="detail && !closeResult">
+      <section class="mt-6 rounded-sm bg-white p-6 ring-1 ring-brand-line">
+        <div class="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+          <span class="font-semibold text-ink">
+            {{ detail.can_close ? 'Nothing blocks the close' : `${detail.summary.blocking_categories} check(s) block the close` }}
+          </span>
+          <span class="text-muted">
+            {{ detail.summary.blocking_records }} blocking record(s) · {{ detail.summary.warnings }} warning(s)
+          </span>
+        </div>
+      </section>
 
-    <section v-if="selectedAudit.departures.length" class="mt-3 rounded-sm bg-white p-6 ring-1 ring-brand-line">
-      <div class="flex items-center justify-between">
-        <h3 class="text-sm font-semibold text-ink">Departures still in house</h3>
-        <span class="rounded-full bg-rose-50 px-2 py-1 text-xs font-medium text-rose-700 ring-1 ring-rose-200">
-          {{ selectedAudit.departures.length }}
-        </span>
-      </div>
-      <p class="mt-1 text-xs text-muted">These guests are checked in and due to leave on or before this date. Check them out before closing the day.</p>
-      <ul class="mt-4 divide-y divide-brand-line">
-        <li v-for="stay in selectedAudit.departures" :key="stay.id" class="flex items-center justify-between gap-4 py-3 text-sm">
-          <div>
-            <p class="font-medium text-ink">{{ stay.guest }}</p>
-            <p class="text-xs text-muted">
-              {{ stay.ref }} · {{ stay.room }}
-              <span v-if="selectedAudit.businessDate && stay.departure < selectedAudit.businessDate" class="font-medium text-rose-700">· Overdue since {{ stay.departure }}</span>
-            </p>
-          </div>
-          <RouterLink to="/front-desk/in-house" class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:ring-brand">
-            Check out
-          </RouterLink>
-        </li>
-      </ul>
-    </section>
+      <section v-for="group in groups" :key="group.department" class="mt-8">
+        <h2 class="text-sm font-semibold text-ink">{{ group.department }}</h2>
 
-    <section v-else class="mt-3 rounded-sm bg-white p-6 ring-1 ring-brand-line">
-      <p class="flex items-center gap-2 text-sm font-medium text-emerald-700">
-        <Icon name="circle-check" /> No departures still in house.
-      </p>
-    </section>
-
-    <section class="mt-3 rounded-sm bg-white p-6 ring-1 ring-brand-line">
-      <div class="flex items-center justify-between">
-        <h3 class="text-sm font-semibold text-ink">Open cashier tills</h3>
-        <span class="rounded-full bg-gray-100 px-2 py-1 text-xs text-muted ring-1 ring-brand-line">Not built yet</span>
-      </div>
-      <p class="mt-1 text-xs text-muted">Till data is not available yet, so this check can't run. Close each till under Finance → Cashier.</p>
-    </section>
-
-    <section class="mt-3 rounded-sm bg-white p-6 ring-1 ring-brand-line">
-      <div class="flex items-center justify-between">
-        <h3 class="text-sm font-semibold text-ink">Open POS bills</h3>
-        <span class="rounded-full bg-gray-100 px-2 py-1 text-xs text-muted ring-1 ring-brand-line">Not built yet</span>
-      </div>
-      <p class="mt-1 text-xs text-muted">POS bill data is not available yet, so this check can't run.</p>
-    </section>
-
-    <details class="group mt-3 rounded-sm bg-white p-6 ring-1 ring-brand-line">
-      <summary class="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-ink">
-        For information · {{ selectedAudit.arrivals.length }}
-        <Icon name="chevron-down" class="text-muted transition group-open:rotate-180" />
-      </summary>
-      <ul v-if="selectedAudit.arrivals.length" class="mt-4 divide-y divide-brand-line">
-        <li v-for="stay in selectedAudit.arrivals" :key="stay.id" class="py-3 text-sm">
-          <div class="flex items-center justify-between gap-4">
-            <div>
-              <p class="font-medium text-ink">{{ stay.guest }}</p>
-              <p class="text-xs text-muted">{{ stay.ref }} · {{ stay.room }} · arriving today, not yet checked in</p>
+        <div class="mt-3 space-y-3">
+          <article v-for="check in group.checks" :key="check.key" class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
+            <div class="flex items-center justify-between gap-4">
+              <h3 class="text-sm font-semibold text-ink">{{ check.label }}</h3>
+              <span :class="['shrink-0 rounded-full px-2 py-1 text-xs font-medium ring-1', badgeClass[check.severity]]">
+                {{ badgeLabel[check.severity] }}
+              </span>
             </div>
-            <button type="button" class="shrink-0 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="checkIn(stay)">
-              Check in
-            </button>
-          </div>
-        </li>
-      </ul>
-      <p v-else class="mt-4 text-sm text-muted">No arrivals pending for this date.</p>
-    </details>
 
-    <section class="mt-6 rounded-sm bg-white p-6 ring-1 ring-brand-line">
-      <h2 class="text-sm font-semibold text-ink">Notes for the manager</h2>
-      <p class="mt-1 text-xs text-muted">Weather, incidents, hand-over. They print on the audit pack.</p>
-      <textarea disabled rows="4" class="mt-4 w-full rounded-xs bg-gray-50 px-3 py-2 text-sm text-ink ring-1 ring-brand-line" />
-      <p class="mt-2 text-xs text-muted">Saving notes is not built yet.</p>
-    </section>
+            <p v-if="check.message" class="mt-1 text-xs text-muted">{{ check.message }}</p>
+            <p v-else-if="check.severity === 'not_implemented'" class="mt-1 text-xs text-muted">This check is not available yet, so it is not counted.</p>
+            <p v-else-if="check.severity === 'passed'" class="mt-1 text-xs text-muted">Nothing to resolve.</p>
+
+            <ul v-if="check.items.length" class="mt-4 divide-y divide-brand-line">
+              <li v-for="(item, index) in check.items" :key="index" class="flex items-center justify-between gap-4 py-3 text-sm">
+                <div>
+                  <p class="font-medium text-ink">{{ item.guest || item.ref }}</p>
+                  <p class="text-xs text-muted">{{ [item.ref, item.room, item.issue].filter(Boolean).join(' · ') }}</p>
+                </div>
+                <div v-if="check.key === 'arrivals' && item.id !== undefined" class="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    :disabled="busyAction !== null || !canClose"
+                    :title="!canClose ? 'You need permission to change arrivals' : undefined"
+                    class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+                    @click="arrivalAction('check-in', item)"
+                  >
+                    Check in
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="busyAction !== null || !canClose"
+                    :title="!canClose ? 'You need permission to change arrivals' : undefined"
+                    class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+                    @click="arrivalAction('no-show', item)"
+                  >
+                    Mark no-show
+                  </button>
+                </div>
+              </li>
+            </ul>
+            <p v-if="check.count > check.items.length" class="mt-3 text-xs text-muted">Showing {{ check.items.length }} of {{ check.count }}.</p>
+
+            <RouterLink
+              v-if="check.resolve?.route && (check.severity === 'blocker' || check.severity === 'warning')"
+              :to="check.resolve.route"
+              class="mt-4 inline-flex rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:ring-brand"
+            >
+              {{ check.resolve.label }}
+            </RouterLink>
+          </article>
+        </div>
+      </section>
+
+      <section class="mt-8 rounded-sm bg-white p-6 ring-1 ring-brand-line">
+        <h2 class="text-sm font-semibold text-ink">Notes for the manager</h2>
+        <p class="mt-1 text-xs text-muted">Weather, incidents, hand-over. They print on the audit pack.</p>
+        <textarea disabled rows="4" class="mt-4 w-full rounded-xs bg-gray-50 px-3 py-2 text-sm text-ink ring-1 ring-brand-line" />
+        <p class="mt-2 text-xs text-muted">Saving notes is not built yet.</p>
+      </section>
     </template>
   </template>
 
@@ -388,56 +429,56 @@ onMounted(load)
             <div>
               <h2 class="text-sm font-semibold text-ink">{{ audit.name }}</h2>
               <p class="mt-1 text-xs text-muted">
-                <template v-if="audit.businessDate">Business date {{ formatDate(audit.businessDate) }}</template>
+                <template v-if="audit.checks">Business date {{ formatDate(audit.checks.business_date) }}</template>
                 <template v-else-if="audit.error">{{ audit.error }}</template>
                 <template v-else>Business date unavailable</template>
               </p>
             </div>
             <span
-              v-if="blockerCount(audit) > 0"
+              v-if="audit.checks && audit.checks.summary.blocking_categories > 0"
               class="inline-flex shrink-0 items-center gap-2 rounded-full bg-rose-50 px-2 py-1 text-xs font-medium text-rose-700 ring-1 ring-rose-200"
             >
-              <Icon name="triangle-exclamation" /> {{ blockerCount(audit) }} blocker(s)
+              <Icon name="triangle-exclamation" /> {{ audit.checks.summary.blocking_categories }} to resolve
             </span>
             <span
-              v-else
+              v-else-if="audit.checks"
               class="inline-flex shrink-0 items-center gap-2 rounded-full bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200"
             >
               <Icon name="circle-check" /> Ready
             </span>
           </div>
 
-          <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div v-if="audit.checks" class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div class="rounded-xs p-3 ring-1 ring-brand-line">
               <p class="text-[0.65rem] font-semibold uppercase tracking-wide text-muted">Arrivals pending</p>
-              <p class="mt-1 text-lg font-semibold text-ink">{{ audit.arrivals.length }}</p>
+              <p class="mt-1 text-lg font-semibold text-ink">{{ countOf(audit.checks, 'arrivals') }}</p>
             </div>
             <div class="rounded-xs p-3 ring-1 ring-brand-line">
               <p class="text-[0.65rem] font-semibold uppercase tracking-wide text-muted">Departures pending</p>
-              <p class="mt-1 text-lg font-semibold" :class="audit.departures.length ? 'text-rose-600' : 'text-ink'">
-                {{ audit.departures.length }}
+              <p class="mt-1 text-lg font-semibold" :class="countOf(audit.checks, 'departures') ? 'text-rose-600' : 'text-ink'">
+                {{ countOf(audit.checks, 'departures') }}
               </p>
             </div>
             <div class="rounded-xs p-3 ring-1 ring-brand-line">
-              <p class="text-[0.65rem] font-semibold uppercase tracking-wide text-muted">Open cashiers</p>
-              <p class="mt-1 text-lg font-semibold text-ink">{{ audit.openCashiers ?? '—' }}</p>
+              <p class="text-[0.65rem] font-semibold uppercase tracking-wide text-muted">Open F&amp;B checks</p>
+              <p class="mt-1 text-lg font-semibold text-ink">{{ countOf(audit.checks, 'fb_checks') }}</p>
             </div>
             <div class="rounded-xs p-3 ring-1 ring-brand-line">
-              <p class="text-[0.65rem] font-semibold uppercase tracking-wide text-muted">Open POS bills</p>
-              <p class="mt-1 text-lg font-semibold text-ink">{{ audit.openPosBills ?? '—' }}</p>
+              <p class="text-[0.65rem] font-semibold uppercase tracking-wide text-muted">Warnings</p>
+              <p class="mt-1 text-lg font-semibold text-ink">{{ audit.checks.summary.warnings }}</p>
             </div>
           </div>
 
           <div class="mt-4 flex items-center justify-between gap-3">
-            <p class="text-xs text-muted">No audit run yet</p>
+            <p class="text-xs text-muted">{{ audit.checks ? 'Checks read from the records' : 'Checks unavailable' }}</p>
             <span class="inline-flex items-center gap-2 rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white">
-              <Icon name="moon" /> {{ blockerCount(audit) > 0 ? 'Review and close' : 'Close the day' }}
+              <Icon name="moon" /> {{ audit.checks && audit.checks.summary.blocking_categories > 0 ? 'Review and close' : 'Close the day' }}
             </span>
           </div>
         </article>
 
         <p v-if="!audits.length" class="py-10 text-center text-sm text-muted md:col-span-2">
-          {{ !loaded || loading ? 'Loading properties…' : 'No properties yet. Add one under Hotel configuration first.' }}
+          {{ !loaded || loadingList ? 'Loading properties…' : 'No properties yet. Add one under Hotel configuration first.' }}
         </p>
       </div>
     </section>

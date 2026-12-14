@@ -152,7 +152,7 @@ it('creates a booking with the price calculated from the room type', function ()
     DB::table('rooms')->insert(['property_id' => $this->hotel->id, 'room_number' => '101', 'room_type_id' => $this->type->id, 'created_at' => now(), 'updated_at' => now()]);
     Sanctum::actingAs($this->desk);
 
-    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [...bfBookingFields(),
         'guest_name' => 'Maria Santos',
         'email' => 'Maria@Example.com',
         'room_type_id' => $this->type->id,
@@ -189,7 +189,7 @@ it('refuses a booking when every room of the type is taken on those dates', func
     reservation(['check_in_date' => '2026-12-10', 'check_out_date' => '2026-12-12']);
     Sanctum::actingAs($this->desk);
 
-    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [...bfBookingFields(),
         'guest_name' => 'Late Booker',
         'room_type_id' => $this->type->id,
         'check_in_date' => '2026-12-11',
@@ -208,7 +208,7 @@ it('ignores cancelled stays and out-of-order rooms when counting availability', 
     reservation(['status' => 'Cancelled', 'check_in_date' => '2026-12-11', 'check_out_date' => '2026-12-12']);
     Sanctum::actingAs($this->desk);
 
-    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [...bfBookingFields(),
         'guest_name' => 'Ben Reyes',
         'room_type_id' => $this->type->id,
         'check_in_date' => '2026-12-11',
@@ -220,7 +220,7 @@ it('ignores cancelled stays and out-of-order rooms when counting availability', 
 it('refuses a check-out date that is not after check-in', function () {
     Sanctum::actingAs($this->desk);
 
-    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [...bfBookingFields(),
         'guest_name' => 'Ben Reyes',
         'room_type_id' => $this->type->id,
         'check_in_date' => '2026-12-12',
@@ -232,7 +232,7 @@ it('refuses a check-out date that is not after check-in', function () {
 it('refuses a room type that belongs to another hotel', function () {
     Sanctum::actingAs($this->desk);
 
-    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [...bfBookingFields(),
         'guest_name' => 'Ben Reyes',
         'room_type_id' => $this->otherType->id,
         'check_in_date' => '2026-12-11',
@@ -257,7 +257,7 @@ it('saves the booking details and the VIP level of the guest', function () {
     $vip = VipLevel::forceCreate(['property_id' => $this->hotel->id, 'code' => 'GOLD', 'name' => 'Gold', 'disabled' => false]);
     Sanctum::actingAs($this->desk);
 
-    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [...bfBookingFields(),
         'guest_name' => 'Maria Santos',
         'room_type_id' => $this->type->id,
         'check_in_date' => '2026-12-11',
@@ -298,7 +298,7 @@ it('refuses a VIP level that belongs to another hotel or is disabled', function 
     Sanctum::actingAs($this->desk);
 
     foreach ([$otherVip->id, $disabledVip->id] as $vipLevelId) {
-        $this->postJson("/api/properties/{$this->hotel->id}/reservations", [
+        $this->postJson("/api/properties/{$this->hotel->id}/reservations", [...bfBookingFields(),
             'guest_name' => 'Maria Santos',
             'room_type_id' => $this->type->id,
             'check_in_date' => '2026-12-11',
@@ -312,7 +312,7 @@ it('refuses a VIP level that belongs to another hotel or is disabled', function 
 it('refuses an unknown market segment, purpose or booked-via channel', function () {
     Sanctum::actingAs($this->desk);
 
-    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [...bfBookingFields(),
         'guest_name' => 'Maria Santos',
         'room_type_id' => $this->type->id,
         'check_in_date' => '2026-12-11',
@@ -329,7 +329,7 @@ it('refuses more adults or children than the room type holds', function () {
     DB::table('rooms')->insert(['property_id' => $this->hotel->id, 'room_number' => '101', 'room_type_id' => $this->type->id, 'created_at' => now(), 'updated_at' => now()]);
     Sanctum::actingAs($this->desk);
 
-    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [...bfBookingFields(),
         'guest_name' => 'Maria Santos',
         'room_type_id' => $this->type->id,
         'check_in_date' => '2026-12-11',
@@ -337,7 +337,7 @@ it('refuses more adults or children than the room type holds', function () {
         'adults' => 3,
     ])->assertUnprocessable()->assertJsonValidationErrors('adults');
 
-    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [...bfBookingFields(),
         'guest_name' => 'Maria Santos',
         'room_type_id' => $this->type->id,
         'check_in_date' => '2026-12-11',
@@ -386,7 +386,7 @@ it('saves the company and travel agent of a booking and refuses disabled ones', 
     $disabledAgentId = DB::table('travel_agents')->insertGetId(['agent_name' => 'Closed Desk', 'disabled' => true, 'created_at' => now(), 'updated_at' => now()]);
     Sanctum::actingAs($this->desk);
 
-    $booking = [
+    $booking = [...bfBookingFields(),
         'guest_name' => 'Maria Santos',
         'room_type_id' => $this->type->id,
         'check_in_date' => '2026-12-11',
@@ -469,4 +469,178 @@ it('does not save times for a reservation of another hotel', function () {
     $this->patchJson("/api/properties/{$this->hotel->id}/reservations/{$otherReservationId}/times", [
         'planned_check_in_time' => '15:30',
     ])->assertNotFound();
+});
+
+/**
+ * The booking form fields for a deposit paid now. Spreads bfBookingFields() and overrides the payment fields.
+ *
+ * @param  array<string, mixed>  $overrides
+ * @return array<string, mixed>
+ */
+function depositBookingPayload(array $overrides = []): array
+{
+    return [...bfBookingFields(),
+        'guest_name' => 'Deposit Guest',
+        'room_type_id' => test()->type->id,
+        'check_in_date' => '2026-12-11',
+        'check_out_date' => '2026-12-13',
+        'adults' => 2,
+        'payment_arrangement' => 'Deposit paid',
+        'advance_amount' => 1000,
+        'payment_mode' => 'Cash',
+        'payment_reference' => 'OR-1001',
+        ...$overrides,
+    ];
+}
+
+it('posts a deposit paid at booking as one advance payment on the folio', function () {
+    DB::table('rooms')->insert(['property_id' => $this->hotel->id, 'room_number' => '201', 'room_type_id' => $this->type->id, 'created_at' => now(), 'updated_at' => now()]);
+    Sanctum::actingAs($this->desk);
+
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", depositBookingPayload())
+        ->assertCreated();
+
+    $reservation = DB::table('reservations')->where('guest_name', 'Deposit Guest')->first();
+    $payments = DB::table('folio_payments')
+        ->join('folios', 'folios.id', '=', 'folio_payments.folio_id')
+        ->where('folios.reservation_id', $reservation->id)
+        ->get(['folio_payments.payment_kind', 'folio_payments.mode', 'folio_payments.amount', 'folio_payments.reference']);
+
+    expect($payments)->toHaveCount(1)
+        ->and($payments[0]->payment_kind)->toBe('Advance')
+        ->and($payments[0]->mode)->toBe('Cash')
+        ->and((float) $payments[0]->amount)->toBe(1000.0)
+        ->and($payments[0]->reference)->toBe('OR-1001')
+        ->and((float) $reservation->advance_paid)->toBe(1000.0)
+        ->and($reservation->payment_arrangement)->toBe('Deposit paid');
+});
+
+it('refuses a deposit without a payment mode and saves no booking', function () {
+    DB::table('rooms')->insert(['property_id' => $this->hotel->id, 'room_number' => '202', 'room_type_id' => $this->type->id, 'created_at' => now(), 'updated_at' => now()]);
+    Sanctum::actingAs($this->desk);
+
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", depositBookingPayload(['payment_mode' => null]))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['payment_mode']);
+
+    expect(DB::table('reservations')->where('guest_name', 'Deposit Guest')->count())->toBe(0)
+        ->and(DB::table('folio_payments')->count())->toBe(0);
+});
+
+it('refuses an amount taken when the payment arrangement is not a deposit paid', function () {
+    DB::table('rooms')->insert(['property_id' => $this->hotel->id, 'room_number' => '203', 'room_type_id' => $this->type->id, 'created_at' => now(), 'updated_at' => now()]);
+    Sanctum::actingAs($this->desk);
+
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", depositBookingPayload(['payment_arrangement' => 'Pay at hotel']))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['advance_amount']);
+
+    expect(DB::table('reservations')->where('guest_name', 'Deposit Guest')->count())->toBe(0);
+});
+
+it('refuses a deposit larger than the booking total', function () {
+    DB::table('rooms')->insert(['property_id' => $this->hotel->id, 'room_number' => '204', 'room_type_id' => $this->type->id, 'created_at' => now(), 'updated_at' => now()]);
+    Sanctum::actingAs($this->desk);
+
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", depositBookingPayload(['advance_amount' => 999999]))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['advance_amount']);
+
+    expect(DB::table('reservations')->where('guest_name', 'Deposit Guest')->count())->toBe(0);
+});
+
+it('posts the deposit once when the same booking is submitted twice', function () {
+    DB::table('rooms')->insert(['property_id' => $this->hotel->id, 'room_number' => '205', 'room_type_id' => $this->type->id, 'created_at' => now(), 'updated_at' => now()]);
+    Sanctum::actingAs($this->desk);
+    $payload = depositBookingPayload(['idempotency_key' => 'desk-tab-42']);
+
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", $payload)->assertCreated();
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", $payload)->assertOk();
+
+    expect(DB::table('reservations')->where('guest_name', 'Deposit Guest')->count())->toBe(1)
+        ->and(DB::table('folio_payments')->where('payment_kind', 'Advance')->count())->toBe(1);
+});
+
+it('refuses a booking until the guest history and special requests have been reviewed', function () {
+    DB::table('rooms')->insert(['property_id' => $this->hotel->id, 'room_number' => '206', 'room_type_id' => $this->type->id, 'created_at' => now(), 'updated_at' => now()]);
+    Sanctum::actingAs($this->desk);
+
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", depositBookingPayload([
+        'guest_history_reviewed' => false,
+        'special_requests_reviewed' => false,
+    ]))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['guest_history_reviewed', 'special_requests_reviewed']);
+
+    expect(DB::table('reservations')->where('guest_name', 'Deposit Guest')->count())->toBe(0);
+});
+
+it('does not guarantee special requests unless the desk says so', function () {
+    DB::table('rooms')->insert(['property_id' => $this->hotel->id, 'room_number' => '207', 'room_type_id' => $this->type->id, 'created_at' => now(), 'updated_at' => now()]);
+    Sanctum::actingAs($this->desk);
+
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", depositBookingPayload([
+        'special_requests' => 'High floor',
+    ]))->assertCreated();
+
+    expect((bool) DB::table('reservations')->where('guest_name', 'Deposit Guest')->value('special_requests_guaranteed'))->toBeFalse();
+});
+
+it('saves the customer profile and the stay details on the booking', function () {
+    DB::table('rooms')->insert(['property_id' => $this->hotel->id, 'room_number' => '201', 'room_type_id' => $this->type->id, 'created_at' => now(), 'updated_at' => now()]);
+    Sanctum::actingAs($this->desk);
+
+    $response = $this->postJson("/api/properties/{$this->hotel->id}/reservations", [...bfBookingFields(),
+        'guest_name' => 'Ramon Cruz',
+        'room_type_id' => $this->type->id,
+        'check_in_date' => '2026-12-11',
+        'check_out_date' => '2026-12-13',
+        'adults' => 2,
+        'title' => 'Mr',
+        'address_line' => '12 Rizal Avenue',
+        'city' => 'Cebu City',
+        'fax' => '032 555 0101',
+        'other_contacts' => "WhatsApp 0917 555 0199\nassistant@example.com",
+        'customer_type' => 'Government Agency',
+        'company_id' => null,
+        'manual_file_location' => 'Cabinet B, drawer 3',
+        'arrival_time' => '15:30',
+        'departure_time' => '10:00',
+        'special_needs' => 'Wheelchair access, ground floor',
+        'other_services' => 'Airport transfer, spa booking',
+        'payment_mode' => 'Card',
+    ])->assertCreated();
+
+    $reservation = DB::table('reservations')->where('id', $response->json('data.id'))->first();
+    $guest = DB::table('guests')->where('id', $reservation->guest_id)->first();
+
+    expect($guest)
+        ->title->toBe('Mr')
+        ->address_line->toBe('12 Rizal Avenue')
+        ->city->toBe('Cebu City')
+        ->fax->toBe('032 555 0101')
+        ->other_contacts->toBe("WhatsApp 0917 555 0199\nassistant@example.com")
+        ->customer_type->toBe('Government Agency')
+        ->manual_file_location->toBe('Cabinet B, drawer 3');
+
+    expect($reservation)
+        ->arrival_time->toStartWith('15:30')
+        ->departure_time->toStartWith('10:00')
+        ->special_needs->toBe('Wheelchair access, ground floor')
+        ->other_services->toBe('Airport transfer, spa booking')
+        ->payment_mode->toBe('Card');
+});
+
+it('refuses an unknown title or customer type on a booking', function () {
+    Sanctum::actingAs($this->desk);
+
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", [...bfBookingFields(),
+        'guest_name' => 'Ramon Cruz',
+        'room_type_id' => $this->type->id,
+        'check_in_date' => '2026-12-11',
+        'check_out_date' => '2026-12-13',
+        'adults' => 2,
+        'title' => 'Sir',
+        'customer_type' => 'Pirate',
+    ])->assertUnprocessable()->assertJsonValidationErrors(['title', 'customer_type']);
 });

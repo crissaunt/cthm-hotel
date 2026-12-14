@@ -22,6 +22,8 @@ interface Stay {
   source: string
   total: number
   advance: number
+  /** The folio balance; null when the stay has no folio yet. */
+  balance: number | null
 }
 
 interface InHouseLists {
@@ -301,7 +303,7 @@ onMounted(load)
           <td class="px-6 py-4">
             <span class="rounded-xs bg-white px-2 py-1 text-xs text-ink/80 ring-1 ring-brand-line">{{ stay.source }}</span>
           </td>
-          <td class="px-6 py-4 text-right font-medium text-amber-700">{{ money(stay.total - stay.advance) }}</td>
+          <td class="px-6 py-4 text-right font-medium text-amber-700">{{ money(stay.balance ?? stay.total - stay.advance) }}</td>
           <td class="px-6 py-4 text-right">
             <template v-if="tab === 'arrivals'">
               <button

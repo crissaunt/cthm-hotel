@@ -28,13 +28,18 @@ class BusinessDateController extends Controller
     /**
      * Moves to the next business date by running the night audit, so room nights are posted and
      * guests due out are checked out first. There is no way to change the date without the audit.
+     * The request names the date the screen showed; a different open date is refused.
      */
     public function advance(Request $request, Property $property): JsonResponse
     {
+        $validated = $request->validate([
+            'business_date' => ['required', 'date_format:Y-m-d'],
+        ]);
+
         /** @var User $actor */
         $actor = $request->user();
 
-        $result = $this->nightAudit->close($property, $actor);
+        $result = $this->nightAudit->close($property, $actor, $validated['business_date']);
 
         return response()->json(['data' => [
             'property_id' => $property->id,

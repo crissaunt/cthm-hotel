@@ -5,18 +5,23 @@ namespace App\Http\Controllers\FrontDesk;
 use App\Http\Controllers\Controller;
 use App\Models\Property;
 use App\Support\Audit\AuditLogger;
+use App\Support\BookingFile;
+use App\Support\Bookings\Bookings;
 use App\Support\BusinessDate;
-use App\Support\GuestIdentity;
+use App\Support\Folio\Deposits;
+use App\Support\Folio\Folios;
+use App\Support\Folio\PaymentModes;
 use App\Support\Housekeeping;
+use App\Support\Money;
+use App\Support\Pricing\RateEngine;
+use App\Support\RoomAvailability;
 use App\Support\RoomOccupancy;
 use App\Support\RoomReadiness;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -37,9 +42,17 @@ class ReservationController extends Controller
 
     private const PURPOSES = ['Leisure', 'Business', 'Event / Wedding', 'Medical', 'Pilgrimage', 'Crew', 'Other'];
 
+    private const TITLES = ['Mr', 'Mrs', 'Ms', 'Dr', 'Prof', 'Other'];
+
+    private const CUSTOMER_TYPES = ['Individual', 'Group', 'Corporate', 'Government Agency', 'VIP', 'Conference Delegate'];
+
     public function __construct(
         private readonly BusinessDate $businessDate,
         private readonly AuditLogger $audit,
+        private readonly RoomAvailability $availability,
+        private readonly RateEngine $rates,
+        private readonly Folios $folios,
+        private readonly Deposits $deposits,
     ) {}
 
     /**
@@ -50,15 +63,26 @@ class ReservationController extends Controller
         $roomTypes = DB::table('room_types')
             ->where('property_id', $property->getKey())
             ->orderBy('room_type_name')
-            ->get(['id', 'room_type_name', 'base_price', 'tax_percent', 'adults_capacity', 'children_capacity']);
+            ->get([
+                'id', 'room_type_name', 'description', 'base_price', 'base_occupancy', 'tax_percent', 'adults_capacity', 'children_capacity',
+                'bed_type', 'room_view', 'air_conditioning', 'bathroom', 'smoking_allowed', 'amenities',
+            ]);
 
         return response()->json(['data' => $roomTypes->map(fn (object $roomType): array => [
             'id' => (int) $roomType->id,
             'name' => (string) $roomType->room_type_name,
+            'description' => $roomType->description,
             'base_price' => (float) $roomType->base_price,
+            'base_occupancy' => $roomType->base_occupancy !== null ? (int) $roomType->base_occupancy : null,
             'tax_percent' => (float) ($roomType->tax_percent ?? 0),
             'adults_capacity' => $roomType->adults_capacity !== null ? (int) $roomType->adults_capacity : null,
             'children_capacity' => $roomType->children_capacity !== null ? (int) $roomType->children_capacity : null,
+            'bed_type' => $roomType->bed_type,
+            'room_view' => $roomType->room_view,
+            'air_conditioning' => $roomType->air_conditioning,
+            'bathroom' => $roomType->bathroom,
+            'smoking_allowed' => (bool) $roomType->smoking_allowed,
+            'amenities' => $roomType->amenities,
         ])->values()->all()]);
     }
 
@@ -77,7 +101,25 @@ class ReservationController extends Controller
             ->orderBy('agent_name')
             ->get(['id', 'agent_name']);
 
+        // Only plans the engine will price a booking with: enabled and nightly. Hourly and block plans are not offered.
+        $ratePlans = DB::table('rate_plans')
+            ->where('property_id', $property->getKey())
+            ->where('disabled', false)
+            ->where(fn (Builder $nightly) => $nightly->whereNull('billing_basis')->orWhere('billing_basis', 'Nightly'))
+            ->orderByDesc('is_default')
+            ->orderBy('rate_plan_name')
+            ->get(['id', 'rate_plan_name', 'code', 'modifier_type', 'modifier_value', 'is_default', 'cancellation_policy']);
+
         return response()->json(['data' => [
+            'rate_plans' => $ratePlans->map(fn (object $plan): array => [
+                'id' => (int) $plan->id,
+                'name' => (string) $plan->rate_plan_name,
+                'code' => $plan->code,
+                'modifier_type' => $plan->modifier_type,
+                'modifier_value' => (float) $plan->modifier_value,
+                'is_default' => (bool) $plan->is_default,
+                'cancellation_policy' => $plan->cancellation_policy,
+            ])->values()->all(),
             'companies' => $companies->map(fn (object $company): array => [
                 'id' => (int) $company->id,
                 'name' => (string) $company->company_name,
@@ -86,18 +128,35 @@ class ReservationController extends Controller
                 'id' => (int) $agent->id,
                 'name' => (string) $agent->agent_name,
             ])->values()->all(),
+            // What the guest arranged to pay, separate from how a deposit was paid.
+            'payment_arrangements' => BookingFile::PAYMENT_ARRANGEMENTS,
+            'payment_modes' => PaymentModes::ALL,
         ]]);
     }
 
     /**
      * Books one room type for a stay. Price is calculated here from the room type, never from the request.
+     *
+     * A booking is saved with its guest history review, special request review and payment arrangement. A deposit
+     * taken now is posted to the folio in the same transaction, so the booking and its money succeed or fail together.
      */
     public function store(Request $request, Property $property): JsonResponse
     {
+        $request->merge([
+            'guest_name' => is_string($request->input('guest_name')) ? trim((string) preg_replace('/\s+/', ' ', $request->input('guest_name'))) : null,
+            'phone' => $this->phoneDigits($request->input('phone')),
+            'email' => is_string($request->input('email')) && trim($request->input('email')) !== '' ? mb_strtolower(trim($request->input('email'))) : null,
+            'special_requests' => BookingFile::normaliseRequests($request->input('special_requests')),
+        ]);
+
         $validated = $request->validate([
             'guest_name' => ['required', 'string', 'max:255'],
-            'phone' => ['nullable', 'string', 'max:50'],
-            'email' => ['nullable', 'email', 'max:255'],
+            // Either a phone or an email must reach the guest. A phone is kept as digits, with an optional leading +.
+            'phone' => ['required_without:email', 'nullable', 'regex:/^\+?\d{7,15}$/'],
+            'email' => ['required_without:phone', 'nullable', 'email:rfc', 'max:255'],
+            'guest_id' => ['nullable', 'integer'],
+            'new_guest' => ['sometimes', 'boolean'],
+            'guest_history_reviewed' => ['required', 'accepted'],
             'room_type_id' => ['required', 'integer'],
             'check_in_date' => ['required', 'date_format:Y-m-d'],
             'check_out_date' => ['required', 'date_format:Y-m-d', 'after:check_in_date'],
@@ -108,18 +167,49 @@ class ReservationController extends Controller
                 ->where('disabled', false)],
             'company_id' => ['nullable', 'integer', Rule::exists('corporate_accounts', 'id')->where('disabled', false)],
             'travel_agent_id' => ['nullable', 'integer', Rule::exists('travel_agents', 'id')->where('disabled', false)],
+            'rate_plan_id' => ['nullable', 'integer'],
             'booked_via' => ['nullable', 'string', Rule::in(self::BOOKED_VIA)],
             'market_segment' => ['nullable', 'string', Rule::in(self::MARKET_SEGMENTS)],
             'purpose' => ['nullable', 'string', Rule::in(self::PURPOSES)],
             'special_requests' => ['nullable', 'string', 'max:2000'],
+            'special_requests_reviewed' => ['required', 'accepted'],
+            'special_requests_guaranteed' => ['sometimes', 'boolean'],
+            'payment_arrangement' => ['required', Rule::in(BookingFile::PAYMENT_ARRANGEMENTS)],
+            'payment_mode' => ['nullable', 'string', Rule::in(PaymentModes::ALL)],
+            'advance_amount' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
+            'payment_reference' => ['nullable', 'string', 'max:255'],
+            'idempotency_key' => ['nullable', 'string', 'max:100'],
             'valet_parking' => ['sometimes', 'boolean'],
             'early_checkin' => ['sometimes', 'boolean'],
             'late_checkout' => ['sometimes', 'boolean'],
+            'title' => ['nullable', 'string', Rule::in(self::TITLES)],
+            'address_line' => ['nullable', 'string', 'max:255'],
+            'city' => ['nullable', 'string', 'max:255'],
+            'fax' => ['nullable', 'string', 'max:50'],
+            'other_contacts' => ['nullable', 'string', 'max:1000'],
+            'customer_type' => ['nullable', 'string', Rule::in(self::CUSTOMER_TYPES)],
+            'manual_file_location' => ['nullable', 'string', 'max:255'],
+            'arrival_time' => ['nullable', 'date_format:H:i'],
+            'departure_time' => ['nullable', 'date_format:H:i'],
+            'special_needs' => ['nullable', 'string', 'max:2000'],
+            'other_services' => ['nullable', 'string', 'max:2000'],
         ]);
 
-        $reservation = DB::transaction(function () use ($validated, $property): object {
+        [$reservation, $created, $advance] = DB::transaction(function () use ($request, $validated, $property): array {
             // Serialises bookings for this property so two requests cannot both take the last room.
-            Property::query()->whereKey($property->getKey())->lockForUpdate()->first();
+            $this->businessDate->lockForClose($property);
+
+            // A repeated submission returns the booking the first attempt made, and posts nothing new.
+            // This runs before the availability check, since the first attempt now holds the room.
+            $key = $validated['idempotency_key'] ?? null;
+
+            if ($key !== null) {
+                $existing = $this->reservations($property)->where('reservations.idempotency_key', $key)->first();
+
+                if ($existing !== null) {
+                    return [$existing, false, 0.0];
+                }
+            }
 
             $roomType = DB::table('room_types')
                 ->where('property_id', $property->getKey())
@@ -142,93 +232,154 @@ class ReservationController extends Controller
                 throw ValidationException::withMessages(['room_type_id' => 'No rooms of this type are free on those dates.']);
             }
 
-            $nights = Carbon::parse($validated['check_in_date'])->diffInDays(Carbon::parse($validated['check_out_date']));
-            $beforeTax = round((float) $roomType->base_price * $nights, 2);
-            $tax = round($beforeTax * ((float) ($roomType->tax_percent ?? 0)) / 100, 2);
+            // The same engine prices the read-only quote, so the saved amount matches what the desk was shown.
+            $quote = $this->rates->quote(
+                $property,
+                (int) $roomType->id,
+                $validated['check_in_date'],
+                $validated['check_out_date'],
+                (int) $validated['adults'],
+                (int) ($validated['children'] ?? 0),
+                isset($validated['rate_plan_id']) ? (int) $validated['rate_plan_id'] : null,
+            );
 
-            // Codes come from the row id, so they are unique without reading a counter.
-            $vipLevelId = $validated['vip_level_id'] ?? null;
+            $total = round($quote['before_tax'] + $quote['tax'], 2);
+            $advance = $this->advanceAmount($validated, $total);
 
-            // A returning guest (same phone and same name) keeps one guest record. A different name on
-            // the same phone is a different person, so it gets a record of its own.
-            $guestId = GuestIdentity::match($property, $validated['phone'] ?? null, $validated['guest_name']);
-
-            if ($guestId !== null) {
-                $guest = DB::table('guests')->where('id', $guestId)->first(['email', 'vip_level_id']);
-                DB::table('guests')->where('id', $guestId)->update(array_filter([
-                    'email' => $guest->email === null && isset($validated['email']) ? mb_strtolower($validated['email']) : null,
-                    'vip' => $vipLevelId !== null ? true : null,
-                    'vip_level_id' => $vipLevelId,
-                    'updated_at' => now(),
-                ], fn (mixed $value): bool => $value !== null));
-            } else {
-                $guestId = DB::table('guests')->insertGetId([
-                    'code' => 'pending-'.Str::uuid(),
-                    'first_name' => $validated['guest_name'],
-                    'full_name' => $validated['guest_name'],
-                    'phone' => $validated['phone'] ?? null,
-                    'email' => isset($validated['email']) ? mb_strtolower($validated['email']) : null,
-                    'vip' => $vipLevelId !== null,
-                    'vip_level_id' => $vipLevelId,
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
-                DB::table('guests')->where('id', $guestId)->update(['code' => 'G-'.str_pad((string) $guestId, 5, '0', STR_PAD_LEFT)]);
+            if ($validated['payment_arrangement'] === 'Bill to company' && ! isset($validated['company_id'])) {
+                throw ValidationException::withMessages(['company_id' => 'Choose the company the stay is billed to.']);
             }
 
-            $reservationId = DB::table('reservations')->insertGetId([
-                'code' => 'pending-'.Str::uuid(),
-                'property_id' => $property->getKey(),
-                'guest_id' => $guestId,
-                'guest_name' => $validated['guest_name'],
-                'status' => 'Confirmed',
-                'source' => 'Manual',
-                'channel' => $validated['booked_via'] ?? null,
-                'company_id' => $validated['company_id'] ?? null,
-                'travel_agent_id' => $validated['travel_agent_id'] ?? null,
-                'booking_type' => 'Individual',
-                'room_type_id' => $roomType->id,
-                'check_in_date' => $validated['check_in_date'],
-                'check_out_date' => $validated['check_out_date'],
-                'nights' => $nights,
-                'adults' => $validated['adults'],
-                'children' => $validated['children'] ?? 0,
-                'market_segment' => $validated['market_segment'] ?? null,
-                'purpose' => $validated['purpose'] ?? null,
-                'special_requests' => $validated['special_requests'] ?? null,
-                'valet_parking' => $validated['valet_parking'] ?? false,
-                'early_checkin' => $validated['early_checkin'] ?? false,
-                'late_checkout' => $validated['late_checkout'] ?? false,
-                'amount_before_tax' => $beforeTax,
-                'tax_amount' => $tax,
-                'amount_after_tax' => round($beforeTax + $tax, 2),
-                'advance_paid' => 0,
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-            DB::table('reservations')->where('id', $reservationId)->update([
-                'code' => 'RES-'.now()->format('Y').'-'.str_pad((string) $reservationId, 5, '0', STR_PAD_LEFT),
+            $guestId = Bookings::guestFor($property, $validated, true);
+
+            $userId = $request->user()?->getKey();
+            $reservationId = Bookings::create($property, $validated, 'Confirmed', $quote, $guestId, [
+                'idempotency_key' => $key,
+                'payment_arrangement' => $validated['payment_arrangement'],
+                'is_pay_at_hotel' => $validated['payment_arrangement'] === 'Pay at hotel',
+                'guest_history_reviewed_at' => now(),
+                'guest_history_reviewed_by_id' => $userId,
+                'special_requests_reviewed_at' => now(),
+                'special_requests_reviewed_by_id' => $userId,
+                'special_requests_guaranteed' => (bool) ($validated['special_requests_guaranteed'] ?? false),
             ]);
 
-            return DB::table('reservations')
+            if ($advance > 0) {
+                $this->postDeposit($property, $reservationId, $advance, $validated);
+            }
+
+            $row = DB::table('reservations')
                 ->join('room_types', 'room_types.id', '=', 'reservations.room_type_id')
                 ->leftJoin('rooms', 'rooms.id', '=', 'reservations.room_id')
                 ->where('reservations.id', $reservationId)
                 ->select($this->columns())
                 ->firstOrFail();
+
+            return [$row, true, $advance];
         });
 
-        $this->audit->record('reservation.created', null, [
-            'code' => $reservation->code,
-            'room_type' => $reservation->room_type_name,
-            'check_in' => $reservation->check_in_date,
-            'check_out' => $reservation->check_out_date,
-            'total' => (float) $reservation->amount_after_tax,
-        ], $property);
+        if ($created) {
+            $this->audit->record('reservation.created', null, [
+                'code' => $reservation->code,
+                'room_type' => $reservation->room_type_name,
+                'check_in' => $reservation->check_in_date,
+                'check_out' => $reservation->check_out_date,
+                'total' => (float) $reservation->amount_after_tax,
+                'payment_arrangement' => $validated['payment_arrangement'],
+                'advance' => $advance,
+            ], $property);
 
-        return response()->json(['data' => $this->row($reservation)], Response::HTTP_CREATED);
+            if ($advance > 0) {
+                $this->audit->record('folio.payment_recorded', null, [
+                    'folio' => DB::table('folios')->where('reservation_id', $reservation->id)->value('code'),
+                    'mode' => $validated['payment_mode'],
+                    'amount' => $advance,
+                ], $property);
+            }
+        }
+
+        return response()->json(['data' => $this->row($reservation)], $created ? Response::HTTP_CREATED : Response::HTTP_OK);
     }
 
+    /**
+     * Checks the payment arrangement and the amount taken now. Returns the deposit to post, which is zero when none is taken.
+     *
+     * @param  array<string, mixed>  $validated
+     */
+    private function advanceAmount(array $validated, float $total): float
+    {
+        $amount = round((float) ($validated['advance_amount'] ?? 0), 2);
+
+        if ($validated['payment_arrangement'] !== 'Deposit paid') {
+            if ($amount > 0) {
+                throw ValidationException::withMessages(['advance_amount' => 'Only a deposit paid can record an amount. Choose Deposit paid, or clear the amount.']);
+            }
+
+            return 0.0;
+        }
+
+        if ($amount <= 0) {
+            throw ValidationException::withMessages(['advance_amount' => 'Enter the deposit amount.']);
+        }
+
+        if (blank($validated['payment_mode'] ?? null)) {
+            throw ValidationException::withMessages(['payment_mode' => 'Choose how the deposit was paid.']);
+        }
+
+        if ($amount > $total) {
+            throw ValidationException::withMessages(['advance_amount' => 'The deposit cannot be more than the booking total.']);
+        }
+
+        return $amount;
+    }
+
+    /**
+     * Posts the deposit as an Advance payment on the stay's folio, once. The key stops a second posting.
+     *
+     * @param  array<string, mixed>  $validated
+     */
+    private function postDeposit(Property $property, int $reservationId, float $amount, array $validated): void
+    {
+        $this->folios->openMissing($property, [$reservationId]);
+
+        $folioId = (int) DB::table('folios')->where('reservation_id', $reservationId)->value('id');
+
+        DB::table('folio_payments')->insert([
+            'folio_id' => $folioId,
+            'posting_date' => $this->businessDate->current($property)->toDateString(),
+            'payment_kind' => 'Advance',
+            'mode' => $validated['payment_mode'],
+            'amount' => $amount,
+            'reference' => $validated['payment_reference'] ?? null,
+            'idempotency_key' => 'advance:'.$reservationId,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->folios->recalculate($folioId);
+    }
+
+    /**
+     * A phone number as digits, with one leading plus when one was typed. Blank means no phone.
+     */
+    private function phoneDigits(mixed $phone): ?string
+    {
+        if (! is_string($phone)) {
+            return null;
+        }
+
+        $digits = (string) preg_replace('/\D+/', '', $phone);
+
+        if ($digits === '') {
+            return null;
+        }
+
+        return str_starts_with(trim($phone), '+') ? '+'.$digits : $digits;
+    }
+
+    /**
+     * Reservations of the hotel, with each file's completeness. Pass file=incomplete to list only the unfinished ones.
+     */
     public function index(Request $request, Property $property): JsonResponse
     {
         $validated = $request->validate([
@@ -236,6 +387,7 @@ class ReservationController extends Controller
             'status' => ['nullable', 'string', 'max:140'],
             'check_in_from' => ['nullable', 'date_format:Y-m-d'],
             'check_in_to' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:check_in_from'],
+            'file' => ['nullable', 'string', 'in:incomplete'],
         ]);
 
         $query = $this->reservations($property);
@@ -263,7 +415,16 @@ class ReservationController extends Controller
             $query->where('reservations.check_in_date', '<=', $validated['check_in_to']);
         }
 
-        return response()->json(['data' => $this->rows($query->orderBy('reservations.check_in_date')->orderBy('reservations.id'))]);
+        $rows = $this->rows($query->orderBy('reservations.check_in_date')->orderBy('reservations.id'));
+
+        $files = BookingFile::forReservations($property, array_column($rows, 'id'));
+        $rows = array_map(fn (array $row): array => $row + ['file' => $files[$row['id']] ?? null], $rows);
+
+        if (($validated['file'] ?? null) === 'incomplete') {
+            $rows = array_values(array_filter($rows, fn (array $row): bool => $row['file'] !== null && ! $row['file']['complete']));
+        }
+
+        return response()->json(['data' => $rows]);
     }
 
     /**
@@ -329,21 +490,7 @@ class ReservationController extends Controller
      */
     private function hasAvailability(Property $property, int $roomTypeId, string $checkIn, string $checkOut): bool
     {
-        $rooms = DB::table('rooms')
-            ->where('property_id', $property->getKey())
-            ->where('room_type_id', $roomTypeId)
-            ->where(fn (Builder $usable) => $usable->whereNull('housekeeping_status')->orWhere('housekeeping_status', '!=', 'Out of Order'))
-            ->count();
-
-        $taken = DB::table('reservations')
-            ->where('property_id', $property->getKey())
-            ->where('room_type_id', $roomTypeId)
-            ->whereNotIn('status', ['Cancelled', 'Checked Out', 'No Show'])
-            ->where('check_in_date', '<', $checkOut)
-            ->where('check_out_date', '>', $checkIn)
-            ->count();
-
-        return $rooms - $taken > 0;
+        return $this->availability->freeRooms($property, $roomTypeId, $checkIn, $checkOut) > 0;
     }
 
     /**
@@ -384,7 +531,7 @@ class ReservationController extends Controller
 
         $assigned = DB::transaction(function () use ($validated, $property, $request): int {
             // Serialises room changes for this property, as bookings do.
-            Property::query()->whereKey($property->getKey())->lockForUpdate()->first();
+            $this->businessDate->lockForClose($property);
 
             $businessDate = $this->businessDate->current($property)->toDateString();
 
@@ -475,6 +622,16 @@ class ReservationController extends Controller
      */
     public function checkIn(Request $request, Property $property, int $reservation): JsonResponse
     {
+        return DB::transaction(function () use ($request, $property, $reservation): JsonResponse {
+            // Exclusive lock: check-in changes the room, so it cannot overlap another room change or the audit.
+            $this->businessDate->lockForClose($property);
+
+            return $this->checkInLocked($request, $property, $reservation);
+        });
+    }
+
+    private function checkInLocked(Request $request, Property $property, int $reservation): JsonResponse
+    {
         $record = DB::table('reservations')
             ->where('property_id', $property->getKey())
             ->where('id', $reservation)
@@ -526,7 +683,42 @@ class ReservationController extends Controller
     }
 
     /**
-     * One reservation with its guest, room, billing and security deposit.
+     * Marks a confirmed booking whose arrival date has passed as a no-show. Fees and charges are not handled here.
+     */
+    public function markNoShow(Request $request, Property $property, int $reservation): JsonResponse
+    {
+        $code = DB::transaction(function () use ($property, $reservation): string {
+            $this->businessDate->lockForClose($property);
+
+            $record = DB::table('reservations')
+                ->where('property_id', $property->getKey())
+                ->where('id', $reservation)
+                ->first(['id', 'code', 'status', 'check_in_date']);
+
+            abort_if($record === null, Response::HTTP_NOT_FOUND);
+
+            if ($record->status !== 'Confirmed') {
+                throw ValidationException::withMessages(['status' => 'Only confirmed bookings can be marked no-show.']);
+            }
+
+            $businessDate = $this->businessDate->current($property)->toDateString();
+
+            if ($record->check_in_date > $businessDate) {
+                throw ValidationException::withMessages(['check_in_date' => "This stay arrives on {$record->check_in_date}, after the business date, so it cannot be a no-show yet."]);
+            }
+
+            DB::table('reservations')->where('id', $record->id)->update(['status' => 'No Show', 'updated_at' => now()]);
+
+            return (string) $record->code;
+        });
+
+        $this->audit->record('reservation.no_show', null, ['code' => $code], $property, $request->user());
+
+        return response()->json(['data' => ['id' => $reservation, 'status' => 'No Show']]);
+    }
+
+    /**
+     * One reservation with its guest, room, billing, security deposit, booking file and confirmation document.
      */
     public function show(Property $property, int $reservation): JsonResponse
     {
@@ -546,6 +738,9 @@ class ReservationController extends Controller
                 'room_types.room_type_name', 'rooms.room_number', 'guests.phone', 'guests.email', 'vip_levels.name as vip_level',
                 'guests.id_number', 'guests.nationality', 'guests.id_type',
                 'reservations.room_charges_allowed', 'rooms.housekeeping_status',
+                'reservations.discount_amount', 'reservations.advance_paid', 'reservations.payment_arrangement',
+                'reservations.special_requests_guaranteed', 'reservations.special_requests_reviewed_at',
+                'reservations.guest_history_reviewed_at',
             ]);
 
         abort_if($record === null, Response::HTTP_NOT_FOUND);
@@ -557,18 +752,21 @@ class ReservationController extends Controller
 
         $stays = $record->guest_id === null ? 1 : DB::table('reservations')
             ->where('guest_id', $record->guest_id)
-            ->where('status', '!=', 'Cancelled')
+            ->whereNotIn('status', RoomAvailability::NOT_HOLDING)
             ->count();
 
         $folio = DB::table('folios')->where('reservation_id', $record->id)->first(['id', 'code', 'grand_total', 'payments_total', 'balance']);
 
-        $deposits = $folio === null ? collect() : DB::table('folio_payments')
-            ->where('folio_id', $folio->id)
-            ->where('payment_kind', 'Security Deposit')
-            ->orderBy('posting_date')
-            ->get(['posting_date', 'mode', 'amount', 'reference']);
-
         $nights = max((int) $record->nights, 1);
+
+        $confirmations = DB::table('reservation_confirmations')
+            ->leftJoin('users', 'users.id', '=', 'reservation_confirmations.confirmed_by_id')
+            ->where('reservation_confirmations.reservation_id', $record->id)
+            ->orderByDesc('reservation_confirmations.confirmed_at')
+            ->orderByDesc('reservation_confirmations.id')
+            ->get(['reservation_confirmations.method', 'reservation_confirmations.confirmed_at', 'reservation_confirmations.note', 'users.name as by']);
+
+        $file = BookingFile::forReservations($property, [(int) $record->id])[(int) $record->id] ?? null;
 
         return response()->json(['data' => [
             'id' => (int) $record->id,
@@ -600,6 +798,22 @@ class ReservationController extends Controller
                 'planned_check_out' => $record->planned_check_out_time ? substr((string) $record->planned_check_out_time, 0, 5) : null,
             ],
             'special_requests' => $record->special_requests,
+            'special_requests_guaranteed' => (bool) $record->special_requests_guaranteed,
+            'special_requests_reviewed' => $record->special_requests_reviewed_at !== null,
+            'guest_history_reviewed' => $record->guest_history_reviewed_at !== null,
+            'payment' => [
+                'arrangement' => $record->payment_arrangement,
+                'advance' => round((float) $record->advance_paid, 2),
+                'balance' => round((float) $record->amount_after_tax - (float) $record->advance_paid, 2),
+            ],
+            'booking_file' => $file,
+            'confirmations' => $confirmations->map(fn (object $confirmation): array => [
+                'method' => (string) $confirmation->method,
+                'confirmed_at' => (string) $confirmation->confirmed_at,
+                'by' => $confirmation->by,
+                'note' => $confirmation->note,
+            ])->values()->all(),
+            'document' => $this->confirmationDocument($property, $record),
             'id_on_file' => filled($record->id_number),
             'identity' => [
                 'nationality' => $record->nationality,
@@ -635,37 +849,113 @@ class ReservationController extends Controller
                 'paid' => round((float) ($folio->payments_total ?? 0), 2),
                 'balance' => round((float) ($folio->balance ?? 0), 2),
             ],
-            'security_deposit' => [
-                'held' => round((float) $deposits->sum('amount'), 2),
-                'payments' => $deposits->map(fn (object $deposit): array => [
-                    'date' => (string) $deposit->posting_date,
-                    'mode' => (string) $deposit->mode,
-                    'amount' => round((float) $deposit->amount, 2),
-                ])->values()->all(),
-            ],
+            'security_deposit' => $this->deposits->summary($property, $record),
         ]]);
     }
 
     /**
-     * Saves the special requests written for a stay.
+     * The booking confirmation document: what the guest is told about the stay. It is not a receipt or an invoice.
+     *
+     * @return array<string, mixed>
+     */
+    private function confirmationDocument(Property $property, object $record): array
+    {
+        $rates = DB::table('reservation_night_rates')
+            ->where('reservation_id', $record->id)
+            ->orderBy('idx')
+            ->get(['stay_date', 'rate']);
+
+        return [
+            'property' => [
+                'name' => $property->property_name,
+                'address' => collect([$property->address_line, $property->city, $property->state, $property->country, $property->pincode])
+                    ->filter()
+                    ->implode(', '),
+            ],
+            'confirmation_number' => (string) $record->code,
+            'guest' => [
+                'name' => (string) $record->guest_name,
+                'phone' => $record->phone,
+                'email' => $record->email,
+            ],
+            'arrival' => (string) $record->check_in_date,
+            'departure' => (string) $record->check_out_date,
+            'check_in_time' => substr((string) $property->checkin_time, 0, 5),
+            'check_out_time' => substr((string) $property->checkout_time, 0, 5),
+            'room' => [
+                'type' => (string) $record->room_type_name,
+                'quantity' => 1,
+                'adults' => (int) $record->adults,
+                'children' => (int) ($record->children ?? 0),
+            ],
+            'nightly_rates' => $rates->map(fn (object $night): array => [
+                'date' => (string) $night->stay_date,
+                'rate' => round((float) $night->rate, 2),
+            ])->values()->all(),
+            'taxes' => round((float) $record->tax_amount, 2),
+            'discount' => round((float) ($record->discount_amount ?? 0), 2),
+            'total' => round((float) $record->amount_after_tax, 2),
+            'advance_paid' => round((float) $record->advance_paid, 2),
+            'balance' => round((float) $record->amount_after_tax - (float) $record->advance_paid, 2),
+            'special_requests' => $record->special_requests,
+            'special_requests_note' => $record->special_requests_guaranteed
+                ? 'Confirmed by the hotel.'
+                : 'Subject to availability unless confirmed by the hotel.',
+            'conditions' => BookingFile::DEFAULT_CONDITIONS,
+            'issued_by' => auth()->user()?->name,
+            'issued_on' => $this->businessDate->current($property)->toDateString(),
+        ];
+    }
+
+    /**
+     * Saves the special requests of a stay, with the staff review that says they were checked.
+     *
+     * Changing the text clears an earlier review unless the same request marks it reviewed again.
      */
     public function updateSpecialRequests(Request $request, Property $property, int $reservation): JsonResponse
     {
+        $request->merge(['special_requests' => BookingFile::normaliseRequests($request->input('special_requests'))]);
+
         $validated = $request->validate([
             'special_requests' => ['nullable', 'string', 'max:2000'],
+            'reviewed' => ['sometimes', 'boolean'],
+            'guaranteed' => ['sometimes', 'boolean'],
         ]);
 
-        $updated = DB::table('reservations')
+        $record = DB::table('reservations')
             ->where('property_id', $property->getKey())
             ->where('id', $reservation)
-            ->update([
-                'special_requests' => filled($validated['special_requests'] ?? null) ? trim($validated['special_requests']) : null,
-                'updated_at' => now(),
-            ]);
+            ->first(['id', 'special_requests', 'special_requests_reviewed_at']);
 
-        abort_if($updated === 0, Response::HTTP_NOT_FOUND);
+        abort_if($record === null, Response::HTTP_NOT_FOUND);
 
-        return response()->json(['data' => ['special_requests' => $validated['special_requests'] ?? null]]);
+        $text = $validated['special_requests'] ?? null;
+        $changed = $text !== $record->special_requests;
+        $reviewed = (bool) ($validated['reviewed'] ?? false);
+
+        $update = ['special_requests' => $text, 'updated_at' => now()];
+
+        if ($reviewed) {
+            $update['special_requests_reviewed_at'] = now();
+            $update['special_requests_reviewed_by_id'] = $request->user()?->getKey();
+        } elseif ($changed) {
+            $update['special_requests_reviewed_at'] = null;
+            $update['special_requests_reviewed_by_id'] = null;
+        }
+
+        if (array_key_exists('guaranteed', $validated)) {
+            $update['special_requests_guaranteed'] = (bool) $validated['guaranteed'];
+        }
+
+        DB::table('reservations')->where('id', $record->id)->update($update);
+
+        if ($changed || $reviewed) {
+            $this->audit->record('reservation.special_requests_updated', null, ['changed' => $changed, 'reviewed' => $reviewed], $property);
+        }
+
+        $isReviewed = $reviewed || (! $changed && $record->special_requests_reviewed_at !== null);
+
+        return response()->json(['data' => ['special_requests' => $text, 'reviewed' => $isReviewed]]);
     }
 
     /**
@@ -717,9 +1007,19 @@ class ReservationController extends Controller
     }
 
     /**
-     * Checks an in-house guest out. The folio must be settled; a held security deposit is shown, not blocked.
+     * Checks an in-house guest out. The folio must be settled and any held security deposit returned or applied.
      */
     public function checkOut(Request $request, Property $property, int $reservation): JsonResponse
+    {
+        return DB::transaction(function () use ($request, $property, $reservation): JsonResponse {
+            // Exclusive lock: check-out changes the room and the folio, so it cannot overlap the audit.
+            $this->businessDate->lockForClose($property);
+
+            return $this->checkOutLocked($request, $property, $reservation);
+        });
+    }
+
+    private function checkOutLocked(Request $request, Property $property, int $reservation): JsonResponse
     {
         $record = $this->findReservation($property, $reservation);
 
@@ -731,6 +1031,12 @@ class ReservationController extends Controller
 
         if ($balance > 0) {
             throw ValidationException::withMessages(['balance' => 'Settle the folio balance before check-out.']);
+        }
+
+        $deposit = DB::table('security_deposits')->where('reservation_id', $reservation)->value('id');
+
+        if ($deposit !== null && $this->deposits->heldCents((int) $deposit) > 0) {
+            throw ValidationException::withMessages(['security_deposit' => 'Refund the security deposit, or put it toward the bill, before check-out.']);
         }
 
         DB::table('reservations')->where('id', $reservation)->update([
@@ -779,7 +1085,18 @@ class ReservationController extends Controller
      */
     private function rows(Builder $query): array
     {
-        return $query->get()->map(fn (object $row): array => $this->row($row))->values()->all();
+        $rows = $query->get();
+
+        // What each guest owes is the folio balance, the same figure the bill and check-out show.
+        $balances = [];
+
+        foreach (DB::table('folios')->whereIn('reservation_id', $rows->pluck('id'))->get(['reservation_id', 'balance']) as $folio) {
+            $balances[(int) $folio->reservation_id] = ($balances[(int) $folio->reservation_id] ?? 0) + Money::cents($folio->balance);
+        }
+
+        return $rows->map(fn (object $row): array => $this->row($row) + [
+            'balance' => isset($balances[(int) $row->id]) ? Money::float($balances[(int) $row->id]) : null,
+        ])->values()->all();
     }
 
     /**

@@ -18,6 +18,7 @@ const frontDeskScreens: Record<string, RouteComponent> = {
   reservations: () => import('@/views/front-desk/ReservationsView.vue'),
   'tape-chart': () => import('@/views/front-desk/TapeChartView.vue'),
   'room-board': () => import('@/views/front-desk/RoomBoardView.vue'),
+  waitlist: () => import('@/views/front-desk/WaitlistView.vue'),
   'guest-history': () => import('@/views/front-desk/GuestHistoryView.vue'),
   billing: () => import('@/views/front-desk/BillingView.vue'),
   'night-audit': () => import('@/views/front-desk/NightAuditView.vue'),
@@ -25,6 +26,7 @@ const frontDeskScreens: Record<string, RouteComponent> = {
   'central-reservations': () => import('@/views/front-desk/CentralReservationsView.vue'),
   'room-blocks': () => import('@/views/front-desk/RoomBlocksView.vue'),
   'group-booking': () => import('@/views/front-desk/GroupBookingView.vue'),
+  reports: () => import('@/views/front-desk/RoomCountReportView.vue'),
 }
 
 // Food and beverage modules that have a real screen. The rest show the placeholder.

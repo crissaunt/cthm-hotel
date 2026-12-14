@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api, errorMessage } from '@/lib/api'
-import { formatMoney, shortDate, type Instruction, type ReservationDetail } from '@/lib/reservation-detail'
+import { BOOKING_FILE_LABELS, formatMoney, shortDate, type Instruction, type ReservationDetail } from '@/lib/reservation-detail'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 import CheckInSidebar from '@/components/CheckInSidebar.vue'
 import RoomTransferDialog from '@/components/RoomTransferDialog.vue'
 import CheckOutDialog from '@/components/CheckOutDialog.vue'
 import RegistrationCardDialog from '@/components/RegistrationCardDialog.vue'
+import DepositPanel from '@/components/DepositPanel.vue'
+import BookingConfirmationDialog from '@/components/BookingConfirmationDialog.vue'
 
 type Detail = ReservationDetail
 
@@ -19,16 +21,19 @@ const detail = ref<Detail | null>(null)
 const loading = ref(false)
 const error = ref('')
 const requests = ref('')
+const requestsReviewed = ref(false)
+const requestsGuaranteed = ref(false)
 const saving = ref(false)
 const checkInOpen = ref(false)
 const transferOpen = ref(false)
 const checkOutOpen = ref(false)
 const registrationOpen = ref(false)
+const confirmationOpen = ref(false)
 
 // Focus stays in the panel, also after a dialog on top of it closes, so Esc keeps working.
 const panelEl = ref<HTMLElement | null>(null)
 onMounted(() => panelEl.value?.focus())
-watch([registrationOpen, transferOpen, checkInOpen, checkOutOpen], (open) => {
+watch([registrationOpen, transferOpen, checkInOpen, checkOutOpen, confirmationOpen], (open) => {
   if (!open.some(Boolean)) nextTick(() => panelEl.value?.focus())
 })
 const savingInstruction = ref(false)
@@ -59,12 +64,22 @@ async function load() {
   try {
     const fetched = await fetchDetail()
     requests.value = fetched?.special_requests ?? ''
+    requestsReviewed.value = fetched?.special_requests_reviewed ?? false
+    requestsGuaranteed.value = fetched?.special_requests_guaranteed ?? false
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
     loading.value = false
   }
 }
+
+// The requests are saved with the staff review and the guarantee flag. A changed text clears an earlier review on the server.
+const requestsChanged = computed(
+  () =>
+    (requests.value.trim() || null) !== (detail.value?.special_requests ?? null) ||
+    requestsReviewed.value !== (detail.value?.special_requests_reviewed ?? false) ||
+    requestsGuaranteed.value !== (detail.value?.special_requests_guaranteed ?? false),
+)
 
 async function saveRequests() {
   if (detail.value === null || props.propertyId === null) return
@@ -73,8 +88,11 @@ async function saveRequests() {
   try {
     await api.patch(`/properties/${props.propertyId}/reservations/${detail.value.id}/special-requests`, {
       special_requests: requests.value.trim() || null,
+      reviewed: requestsReviewed.value,
+      guaranteed: requestsGuaranteed.value,
     })
-    detail.value.special_requests = requests.value.trim() || null
+    await fetchDetail()
+    requestsReviewed.value = detail.value?.special_requests_reviewed ?? false
     emit('changed')
   } catch (e) {
     error.value = errorMessage(e)
@@ -87,6 +105,11 @@ async function saveRequests() {
 // After a room move the stay shows the new room; the list behind the panel reloads too.
 async function onTransferred() {
   transferOpen.value = false
+  await onCheckedOut()
+}
+
+// The confirmation dialog stays open after a record, so the history above it shows the new row.
+async function onConfirmationRecorded() {
   await onCheckedOut()
 }
 
@@ -148,7 +171,7 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
       role="dialog"
       aria-modal="true"
       aria-labelledby="reservation-detail-title"
-      @keydown.esc="!registrationOpen && !transferOpen && !checkInOpen && !checkOutOpen && emit('close')"
+      @keydown.esc="!registrationOpen && !transferOpen && !checkInOpen && !checkOutOpen && !confirmationOpen && emit('close')"
     >
       <header class="flex items-center justify-between gap-4 border-b border-brand-line px-6 py-4">
         <h2 id="reservation-detail-title" class="text-lg font-semibold text-ink">{{ detail?.ref ?? 'Reservation' }}</h2>
@@ -211,24 +234,16 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
           </section>
 
           <!-- Security deposit -->
-          <section class="rounded-sm bg-white p-4 ring-1 ring-amber-300">
-            <div class="flex items-center justify-between">
-              <h3 class="text-sm font-semibold text-ink">Security deposit</h3>
-              <span class="text-sm text-muted">Held {{ money(detail.security_deposit.held) }}</span>
-            </div>
-            <ul v-if="detail.security_deposit.payments.length" class="mt-3 divide-y divide-brand-line text-sm">
-              <li v-for="(deposit, index) in detail.security_deposit.payments" :key="index" class="flex items-center justify-between py-2">
-                <span class="text-muted">{{ shortDate(deposit.date) }} · {{ deposit.mode }} · collected</span>
-                <span class="text-ink">{{ money(deposit.amount) }}</span>
-              </li>
-            </ul>
-            <p v-else class="mt-3 text-sm text-muted">No deposit collected yet.</p>
-            <div class="mt-4 flex flex-wrap gap-2">
-              <button v-for="action in ['Collect more', 'Withhold for damage', 'Refund deposit']" :key="action" type="button" disabled title="Not built yet" :class="disabledButton">
-                {{ action }}
-              </button>
-            </div>
-          </section>
+          <DepositPanel
+            v-if="propertyId !== null"
+            :property-id="propertyId"
+            :reservation-id="detail.id"
+            :currency="currency"
+            :deposit="detail.security_deposit"
+            :folio-balance="detail.folio?.balance ?? null"
+            :can-collect="['Confirmed', 'Checked In'].includes(detail.status)"
+            @changed="onCheckedOut"
+          />
 
           <div class="grid gap-4 sm:grid-cols-2">
             <!-- Stay -->
@@ -283,10 +298,21 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
               placeholder="Late check-in, high floor, allergies…"
               class="mt-3 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
             />
+            <div class="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-sm text-ink">
+              <label class="flex items-center gap-2">
+                <input v-model="requestsReviewed" type="checkbox" :disabled="saving" />
+                I have checked these requests with the guest or the booking
+              </label>
+              <label class="flex items-center gap-2">
+                <input v-model="requestsGuaranteed" type="checkbox" :disabled="saving" />
+                Guaranteed by the hotel (not subject to availability)
+              </label>
+            </div>
+            <p v-if="!requestsReviewed && detail.special_requests" class="mt-2 text-xs text-amber-700">Not reviewed yet.</p>
             <div class="mt-2 flex justify-end">
               <button
                 type="button"
-                :disabled="saving || requests.trim() === (detail.special_requests ?? '').trim()"
+                :disabled="saving || !requestsChanged"
                 class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
                 @click="saveRequests"
               >
@@ -349,6 +375,41 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
             </form>
           </section>
 
+          <!-- Booking file: what is on record for this booking. An incomplete file never blocks a stay. -->
+          <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-semibold text-ink">Booking file</h3>
+              <span
+                class="rounded-full px-3 py-1 text-xs"
+                :class="detail.booking_file?.complete ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'"
+              >
+                {{ detail.booking_file?.complete ? 'Complete' : 'Incomplete' }}
+              </span>
+            </div>
+            <ul v-if="detail.booking_file && !detail.booking_file.complete" class="mt-3 list-disc space-y-1 pl-5 text-sm text-ink">
+              <li v-for="item in detail.booking_file.missing" :key="item">{{ BOOKING_FILE_LABELS[item] ?? item }}</li>
+            </ul>
+            <dl class="mt-3 grid grid-cols-2 gap-3 text-sm">
+              <div>
+                <dt class="text-xs text-muted">Payment arrangement</dt>
+                <dd class="text-ink">{{ detail.payment.arrangement ?? 'Not recorded' }}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">Advance paid</dt>
+                <dd class="text-ink">{{ money(detail.payment.advance) }}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">Guest history</dt>
+                <dd class="text-ink">{{ detail.guest_history_reviewed ? 'Reviewed' : 'Not reviewed' }}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-muted">Confirmed to guest</dt>
+                <dd class="text-ink">{{ detail.confirmations.length ? `${detail.confirmations.length} time${detail.confirmations.length === 1 ? '' : 's'}` : 'Not yet' }}</dd>
+              </div>
+            </dl>
+            <button type="button" class="mt-4 text-sm text-brand hover:underline" @click="confirmationOpen = true">Booking confirmation →</button>
+          </section>
+
           <!-- Registration card -->
           <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
             <div class="flex items-center justify-between">
@@ -371,6 +432,7 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
         <span v-else />
 
         <div class="flex items-center gap-2">
+          <button type="button" :class="disabledButton" :disabled="!detail" @click="confirmationOpen = true">Booking confirmation</button>
           <button type="button" :class="disabledButton" :disabled="!detail" @click="registrationOpen = true">Registration card</button>
           <button
             v-if="detail?.status === 'Confirmed'"
@@ -419,5 +481,13 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
       @checked-out="onCheckedOut"
     />
     <RegistrationCardDialog v-if="registrationOpen && detail" :detail="detail" :currency="currency" @close="registrationOpen = false" />
+    <BookingConfirmationDialog
+      v-if="confirmationOpen && detail && propertyId !== null"
+      :property-id="propertyId"
+      :detail="detail"
+      :currency="currency"
+      @close="confirmationOpen = false"
+      @recorded="onConfirmationRecorded"
+    />
   </template>
 </template>

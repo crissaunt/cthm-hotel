@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Property;
 use App\Support\Audit\AuditLogger;
 use App\Support\BusinessDate;
+use App\Support\RoomAvailability;
 use App\Support\RoomOccupancy;
 use App\Support\RoomReadiness;
 use Illuminate\Database\Query\Builder;
@@ -34,6 +35,7 @@ class GroupBookingController extends Controller
     public function __construct(
         private readonly BusinessDate $businessDate,
         private readonly AuditLogger $audit,
+        private readonly RoomAvailability $availability,
     ) {}
 
     /**
@@ -112,7 +114,7 @@ class GroupBookingController extends Controller
 
         $group = DB::transaction(function () use ($validated, $property): object {
             // Serialises bookings for this property so two requests cannot both take the last rooms.
-            Property::query()->whereKey($property->getKey())->lockForUpdate()->first();
+            $this->businessDate->lockForClose($property);
 
             $checkIn = $validated['arrival'];
             $checkOut = $validated['departure'];
@@ -320,7 +322,7 @@ class GroupBookingController extends Controller
         $record = $this->findGroup($property, $group);
 
         $checkedIn = DB::transaction(function () use ($property, $record, $request): int {
-            Property::query()->whereKey($property->getKey())->lockForUpdate()->first();
+            $this->businessDate->lockForClose($property);
 
             $businessDate = $this->businessDate->current($property)->toDateString();
 
@@ -397,21 +399,7 @@ class GroupBookingController extends Controller
      */
     private function freeRoomCount(Property $property, int $roomTypeId, string $checkIn, string $checkOut): int
     {
-        $rooms = DB::table('rooms')
-            ->where('property_id', $property->getKey())
-            ->where('room_type_id', $roomTypeId)
-            ->where(fn (Builder $usable) => $usable->whereNull('housekeeping_status')->orWhere('housekeeping_status', '!=', 'Out of Order'))
-            ->count();
-
-        $taken = DB::table('reservations')
-            ->where('property_id', $property->getKey())
-            ->where('room_type_id', $roomTypeId)
-            ->whereNotIn('status', ['Cancelled', 'Checked Out', 'No Show'])
-            ->where('check_in_date', '<', $checkOut)
-            ->where('check_out_date', '>', $checkIn)
-            ->count();
-
-        return max(0, $rooms - $taken);
+        return $this->availability->freeRooms($property, $roomTypeId, $checkIn, $checkOut);
     }
 
     /**

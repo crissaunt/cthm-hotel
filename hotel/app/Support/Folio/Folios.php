@@ -3,6 +3,7 @@
 namespace App\Support\Folio;
 
 use App\Models\Property;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -13,12 +14,16 @@ final class Folios
 {
     /**
      * Opens a folio for each live booking of the hotel that does not have one yet.
+     * With $reservationIds, only those bookings are considered (the night audit passes its active stays).
+     *
+     * @param  list<int>|null  $reservationIds
      */
-    public function openMissing(Property $property): void
+    public function openMissing(Property $property, ?array $reservationIds = null): void
     {
         $reservations = DB::table('reservations')
             ->where('property_id', $property->getKey())
             ->where('status', '!=', 'Cancelled')
+            ->when($reservationIds !== null, fn (Builder $query) => $query->whereIn('id', $reservationIds ?? []))
             ->whereNotIn('id', DB::table('folios')->whereNotNull('reservation_id')->select('reservation_id'))
             ->get(['id', 'guest_id', 'guest_name']);
 
@@ -49,25 +54,10 @@ final class Folios
     }
 
     /**
-     * Brings the folio's totals in line with its charges and payments.
+     * Brings the folio's totals in line with its ledger rows. The ledger owns the calculation.
      */
     public function recalculate(int $folioId): void
     {
-        $charges = DB::table('folio_charges')
-            ->where('folio_id', $folioId)
-            ->selectRaw('COALESCE(SUM(amount), 0) as amount, COALESCE(SUM(gst_amount), 0) as tax, COALESCE(SUM(total), 0) as total')
-            ->first();
-
-        $paid = (float) DB::table('folio_payments')->where('folio_id', $folioId)->sum('amount');
-        $grandTotal = round((float) $charges->total, 2);
-
-        DB::table('folios')->where('id', $folioId)->update([
-            'charges_total' => round((float) $charges->amount, 2),
-            'tax_total' => round((float) $charges->tax, 2),
-            'grand_total' => $grandTotal,
-            'payments_total' => round($paid, 2),
-            'balance' => round($grandTotal - $paid, 2),
-            'updated_at' => now(),
-        ]);
+        app(Ledger::class)->recalculate($folioId);
     }
 }

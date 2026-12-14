@@ -5,8 +5,10 @@ import { api, errorMessage } from '@/lib/api'
 import {
   GENDERS,
   ID_TYPES,
+  MODES_NEEDING_REFERENCE,
   PAYMENT_MODES,
   formatMoney,
+  requestKey,
   shortDate,
   type ReservationDetail,
 } from '@/lib/reservation-detail'
@@ -64,6 +66,7 @@ const chargesAllowed = ref(true)
 const depositAmount = ref(0)
 const depositMode = ref<string>(PAYMENT_MODES[0] ?? 'Cash')
 const depositReference = ref('')
+const depositNeedsReference = computed(() => MODES_NEEDING_REFERENCE.includes(depositMode.value))
 
 const base = () => `/properties/${props.propertyId}/reservations/${current.value.id}`
 const money = (amount: number) => formatMoney(amount, props.currency)
@@ -228,14 +231,35 @@ const requiredDeposit = computed(() => current.value.required_deposit)
 const heldDeposit = computed(() => current.value.security_deposit.held)
 const depositMet = computed(() => heldDeposit.value >= requiredDeposit.value)
 
+// A retry of the same deposit reuses its key, so a double click or a lost reply cannot take the money twice.
+// Changing the amount, mode or reference starts a new deposit with a new key.
+let depositAttempt: { key: string; signature: string } | null = null
+
 function collectDeposit() {
+  const signature = [depositMode.value, depositAmount.value, depositReference.value.trim()].join('|')
+  if (depositAttempt === null || depositAttempt.signature !== signature) {
+    depositAttempt = { key: requestKey(), signature }
+  }
+  const key = depositAttempt.key
+
   return save(
     () =>
-      api.post(`${base()}/security-deposit`, {
-        mode: depositMode.value,
-        amount: depositAmount.value,
-        reference: depositReference.value.trim() || null,
-      }),
+      api
+        .post(
+          `${base()}/security-deposit`,
+          {
+            mode: depositMode.value,
+            amount: depositAmount.value,
+            reference: depositReference.value.trim() || null,
+          },
+          { headers: { 'Idempotency-Key': key } },
+        )
+        .then((res) => {
+          // Taken: the next deposit, even with the same figures, is a new one.
+          depositAttempt = null
+          depositReference.value = ''
+          return res
+        }),
     'Security deposit recorded.',
   )
 }
@@ -597,12 +621,12 @@ function onTransferred() {
               </select>
             </label>
             <label class="block text-sm">
-              <span class="text-muted">Reference</span>
+              <span class="text-muted">Reference<span v-if="depositNeedsReference" class="text-red-700"> (required for {{ depositMode }})</span></span>
               <input v-model="depositReference" type="text" :class="inputClass" />
             </label>
           </div>
           <div class="flex flex-wrap gap-2">
-            <button type="button" :class="primaryButton" :disabled="busy || depositAmount <= 0" @click="collectDeposit">
+            <button type="button" :class="primaryButton" :disabled="busy || depositAmount <= 0 || (depositNeedsReference && depositReference.trim() === '')" @click="collectDeposit">
               Collect deposit
             </button>
             <button type="button" disabled :class="secondaryButton">Waive (not built yet)</button>
@@ -611,8 +635,8 @@ function onTransferred() {
         <p v-else class="rounded-xs bg-brand-soft p-3 text-sm text-brand">The security deposit is held.</p>
 
         <p class="text-sm text-muted">
-          The cashier till is not built yet, so the deposit is recorded on the guest folio without a till.
-          Advance paid so far: {{ money(current.folio?.paid ?? 0) }}.
+          The cashier till is not built yet, so the deposit is recorded in the deposit ledger without a till. It is kept
+          apart from the bill and does not count as payment. Advance paid so far: {{ money(current.folio?.paid ?? 0) }}.
         </p>
         <p v-if="!depositMet" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
           Take the security deposit to continue, or use Skip to move on.

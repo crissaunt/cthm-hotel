@@ -17,6 +17,7 @@ export const frontDeskModules: FrontDeskModule[] = [
   { path: 'night-audit', label: 'End of Day', icon: 'moon' },
   { path: 'calendar', label: 'Booking Calendar', icon: 'calendar-days' },
   { path: 'central-reservations', label: 'Phone Bookings', icon: 'phone' },
+  { path: 'waitlist', label: 'Waitlist', icon: 'hourglass-half' },
   { path: 'room-blocks', label: 'Blocked Rooms', icon: 'lock' },
   { path: 'group-booking', label: 'Group Bookings', icon: 'people-group' },
   { path: 'reports', label: 'Reports', icon: 'chart-line' },

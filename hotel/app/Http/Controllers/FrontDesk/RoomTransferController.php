@@ -66,7 +66,7 @@ class RoomTransferController extends Controller
 
         $moved = DB::transaction(function () use ($validated, $property, $reservation): object {
             // Serialises room changes for this property, as bookings do.
-            Property::query()->whereKey($property->getKey())->lockForUpdate()->first();
+            $this->businessDate->lockForClose($property);
 
             $record = $this->findStay($property, $reservation);
 

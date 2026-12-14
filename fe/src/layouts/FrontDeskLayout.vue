@@ -138,7 +138,7 @@ async function signOut() {
 
         <nav
           aria-label="Front desk"
-          class="flex gap-1 overflow-x-auto px-3 pb-3 [scrollbar-width:none] md:flex-1 md:flex-col md:gap-1 md:overflow-x-hidden md:overflow-y-auto md:pt-3 md:group-hover:[scrollbar-width:thin]"
+          class="flex gap-1 overflow-x-auto px-3 py-1 [scrollbar-width:none] md:flex-1 md:flex-col md:gap-1 md:overflow-x-hidden md:overflow-y-auto  md:group-hover:[scrollbar-width:thin]"
         >
           <RouterLink
             v-for="item in navItems"

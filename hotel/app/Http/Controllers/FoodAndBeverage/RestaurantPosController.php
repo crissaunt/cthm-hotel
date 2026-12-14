@@ -6,7 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Models\Property;
 use App\Support\Audit\AuditLogger;
 use App\Support\BusinessDate;
-use App\Support\Folio\Folios;
+use App\Support\Folio\Ledger;
+use App\Support\Money;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -26,13 +27,10 @@ class RestaurantPosController extends Controller
 
     private const PAYMENT_METHODS = ['Cash', 'Card', 'E-Wallet', self::ROOM_CHARGE];
 
-    /** GST in percent on food and beverage: the rate the folio applies to its own F&B charges. */
-    private const FOOD_AND_BEVERAGE_GST = 5.0;
-
     public function __construct(
         private readonly AuditLogger $audit,
         private readonly BusinessDate $businessDate,
-        private readonly Folios $folios,
+        private readonly Ledger $ledger,
     ) {}
 
     /**
@@ -102,6 +100,15 @@ class RestaurantPosController extends Controller
      * Opens a check at an outlet, dated the business date and in the name of the person opening it.
      */
     public function store(Request $request, Property $property): JsonResponse
+    {
+        return DB::transaction(function () use ($request, $property): JsonResponse {
+            $this->businessDate->lockForPosting($property);
+
+            return $this->storeLocked($request, $property);
+        });
+    }
+
+    private function storeLocked(Request $request, Property $property): JsonResponse
     {
         // A delivery needs someone to call and an address to take the order to.
         $isDelivery = $request->input('service') === 'Delivery';
@@ -254,6 +261,16 @@ class RestaurantPosController extends Controller
      */
     public function settle(Request $request, Property $property, int $check): JsonResponse
     {
+        return DB::transaction(function () use ($request, $property, $check): JsonResponse {
+            // Shared lock first, so the check is read and posted under the same date the audit sees.
+            $this->businessDate->lockForPosting($property);
+
+            return $this->settleLocked($request, $property, $check);
+        });
+    }
+
+    private function settleLocked(Request $request, Property $property, int $check): JsonResponse
+    {
         $record = $this->openCheck($property, $check);
 
         $validated = $request->validate(['payment_method' => ['required', Rule::in(self::PAYMENT_METHODS)]]);
@@ -265,7 +282,9 @@ class RestaurantPosController extends Controller
         // The folio is found before anything changes, so a room with no checked-in guest refuses the whole settle.
         $folio = $isRoomCharge ? $this->openFolioForRoom($property, $record->room_number) : null;
 
-        DB::transaction(function () use ($record, $property, $validated, $folio): void {
+        $userId = $request->user()?->getKey();
+
+        DB::transaction(function () use ($record, $property, $validated, $folio, $userId): void {
             $this->sendPendingLines($record->id);
             $this->recalculate($record->id);
 
@@ -280,7 +299,7 @@ class RestaurantPosController extends Controller
             ]);
 
             if ($folio !== null) {
-                $this->postRoomCharge($property, $record->code, $total, $folio);
+                $this->postRoomCharge($property, $record, $total, $folio, $userId);
             }
         });
 
@@ -318,34 +337,15 @@ class RestaurantPosController extends Controller
     }
 
     /**
-     * Posts the check total to the guest folio as one food and beverage charge with GST, then brings the folio up to date.
+     * Posts the check total to the guest folio as one food and beverage charge. The VAT comes from the hotel's
+     * Food & Beverage transaction code, the same as a charge posted at the front desk.
      */
-    private function postRoomCharge(Property $property, string $checkCode, float $total, object $folio): void
+    private function postRoomCharge(Property $property, object $check, float $total, object $folio, ?int $userId): void
     {
-        $amount = round($total, 2);
-        $gstAmount = round($amount * self::FOOD_AND_BEVERAGE_GST / 100, 2);
-        $postingDate = $this->businessDate->current($property)->toDateString();
-
-        DB::table('folio_charges')->insert([
-            'folio_id' => $folio->id,
-            'posting_date' => $postingDate,
-            'stay_date' => $postingDate,
-            'charge_type' => 'Food & Beverage',
-            'description' => "Restaurant POS {$checkCode}",
-            'qty' => 1,
-            'rate' => $amount,
-            'amount' => $amount,
-            'gst_rate' => self::FOOD_AND_BEVERAGE_GST,
-            'gst_amount' => $gstAmount,
-            'total' => round($amount + $gstAmount, 2),
-            'auto_posted' => false,
-            'is_alcohol' => false,
-            'reservation_id' => $folio->reservation_id,
-            'created_at' => now(),
-            'updated_at' => now(),
+        $this->ledger->postCharge($property, $this->ledger->lockOpenFolio($property, (int) $folio->id), 'Food & Beverage', "Restaurant POS {$check->code}", Money::cents($total), [
+            'idempotency_key' => "fb-check:{$check->id}",
+            'user_id' => $userId,
         ]);
-
-        $this->folios->recalculate((int) $folio->id);
     }
 
     private function openCheck(Property $property, int $check): object

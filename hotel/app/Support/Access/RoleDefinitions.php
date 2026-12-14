@@ -28,19 +28,21 @@ final class RoleDefinitions
                     'business_date.view', 'business_date.advance', 'business_date.backdate', 'night_audit.close',
                     'audit.view', 'config.view', 'config.manage', 'front_desk.view', 'hotel_portal.view',
                     'housekeeping.view', 'housekeeping.update', 'housekeeping.supervise',
+                    'fb.view',
+                    'folio.post', 'folio.refund', 'folio.adjust', 'deposits.collect', 'deposits.settle', 'deposits.withhold',
                 ],
             ],
             'Front Desk' => [
                 'description' => 'Front desk staff.',
-                'permissions' => ['properties.view', 'business_date.view', 'config.view', 'front_desk.view'],
+                'permissions' => ['properties.view', 'business_date.view', 'config.view', 'front_desk.view', 'folio.post', 'folio.refund', 'deposits.collect', 'deposits.settle'],
             ],
             'Night Auditor' => [
                 'description' => 'Runs the night audit.',
-                'permissions' => ['business_date.view', 'night_audit.close', 'audit.view', 'config.view'],
+                'permissions' => ['business_date.view', 'night_audit.close', 'audit.view', 'config.view', 'folio.adjust', 'deposits.withhold'],
             ],
             'Finance' => [
                 'description' => 'Finance staff. May post to earlier dates.',
-                'permissions' => ['business_date.view', 'business_date.backdate', 'config.view'],
+                'permissions' => ['business_date.view', 'business_date.backdate', 'config.view', 'folio.refund', 'folio.adjust'],
             ],
             'Revenue Manager' => [
                 'description' => 'Rates and revenue.',

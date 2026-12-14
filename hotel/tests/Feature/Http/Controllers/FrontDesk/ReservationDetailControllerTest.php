@@ -73,7 +73,7 @@ function detailStay(int $propertyId, int $typeId, bool $withDeposit = true): int
     return $reservationId;
 }
 
-it('shows a reservation with its guest, room, folio and security deposit', function () {
+it('shows a reservation with its guest, room and folio, and a deposit recorded as a payment before the deposit ledger as not yet reconciled', function () {
     $reservationId = detailStay($this->hotel->id, $this->type->id);
     Sanctum::actingAs($this->desk);
 
@@ -85,7 +85,8 @@ it('shows a reservation with its guest, room, folio and security deposit', funct
         ->assertJsonPath('data.room.type', 'Standard')
         ->assertJsonPath('data.stay.rate_per_night', 2700)
         ->assertJsonPath('data.folio.balance', -2165)
-        ->assertJsonPath('data.security_deposit.held', 5000)
+        ->assertJsonPath('data.security_deposit.held', 0)
+        ->assertJsonPath('data.security_deposit.legacy_unreconciled', 5000)
         ->assertJsonPath('data.special_requests', 'High floor');
 });
 

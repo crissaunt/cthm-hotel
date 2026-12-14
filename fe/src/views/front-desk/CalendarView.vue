@@ -9,6 +9,9 @@ import Alert from '@/components/Alert.vue'
 
 const DAYS = 14
 
+// Mirrors RoomAvailability::NOT_HOLDING on the server: these rows do not take a room.
+const NOT_HOLDING_ROOMS = ['Cancelled', 'Checked Out', 'No Show', 'Waitlist', 'Inquiry', 'Quoted']
+
 interface Room {
   id: number
   room_number: string
@@ -81,7 +84,7 @@ function money(amount: number): string {
 // Reservations list rows name the room they are in, or the room type while unassigned. Work out the type from either.
 const reservationTypes = computed(() =>
   reservations.value
-    .filter((reservation) => !['Cancelled', 'Checked Out'].includes(reservation.status))
+    .filter((reservation) => !NOT_HOLDING_ROOMS.includes(reservation.status))
     .map((reservation) => {
       const room = rooms.value.find((candidate) => candidate.room_number === reservation.room)
       const typeId = room?.room_type_id ?? roomTypes.value.find((roomType) => roomType.room_type_name === reservation.room)?.id ?? null

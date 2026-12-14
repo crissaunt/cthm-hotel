@@ -7,6 +7,7 @@ use App\Models\Property;
 use App\Support\GuestIdentity;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -15,6 +16,9 @@ use Illuminate\Support\Facades\DB;
  */
 class GuestController extends Controller
 {
+    /** Statuses of stays that have not happened yet. */
+    private const UPCOMING = ['Confirmed', 'Pending Payment', 'Held', 'Requested'];
+
     public function index(Property $property): JsonResponse
     {
         $rows = DB::table('reservations')
@@ -79,6 +83,62 @@ class GuestController extends Controller
         $validated = $request->validate(['phone' => ['required', 'string', 'max:50']]);
 
         return response()->json(['data' => GuestIdentity::byPhone($property, $validated['phone'])]);
+    }
+
+    /**
+     * What staff may see of a returning guest before they pick them for a booking: stay counts, the last completed
+     * stay and recent special requests. Contact details and amounts are left out on purpose.
+     *
+     * Only stays at this property count. A guest with no stay here is not found.
+     */
+    public function bookingHistory(Property $property, int $guest): JsonResponse
+    {
+        $stays = DB::table('reservations')
+            ->join('guests', 'guests.id', '=', 'reservations.guest_id')
+            ->where('reservations.property_id', $property->getKey())
+            ->where('reservations.guest_id', $guest)
+            ->orderByDesc('reservations.check_in_date')
+            ->orderByDesc('reservations.id')
+            ->get([
+                'guests.code as guest_code',
+                'guests.vip',
+                'reservations.guest_name',
+                'reservations.status',
+                'reservations.check_in_date',
+                'reservations.special_requests',
+            ]);
+
+        abort_if($stays->isEmpty(), Response::HTTP_NOT_FOUND);
+
+        $latest = $stays->first();
+
+        $requests = $stays
+            ->pluck('special_requests')
+            ->filter(fn (?string $text): bool => trim((string) $text) !== '')
+            ->unique(fn (string $text): string => mb_strtolower(trim($text)))
+            ->take(3)
+            ->values()
+            ->all();
+
+        $vipLevel = DB::table('guests')
+            ->leftJoin('vip_levels', 'vip_levels.id', '=', 'guests.vip_level_id')
+            ->where('guests.id', $guest)
+            ->value('vip_levels.name');
+
+        return response()->json(['data' => [
+            'code' => (string) $latest->guest_code,
+            'name' => (string) $latest->guest_name,
+            'vip' => (bool) $latest->vip,
+            'vip_level' => $vipLevel,
+            'counts' => [
+                'completed_stays' => $stays->where('status', 'Checked Out')->count(),
+                'upcoming' => $stays->whereIn('status', self::UPCOMING)->count(),
+                'cancelled' => $stays->where('status', 'Cancelled')->count(),
+                'no_show' => $stays->where('status', 'No Show')->count(),
+            ],
+            'last_completed_stay' => optional($stays->firstWhere('status', 'Checked Out'))->check_in_date,
+            'recent_special_requests' => $requests,
+        ]]);
     }
 
     /**

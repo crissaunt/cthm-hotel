@@ -19,6 +19,7 @@ const nav: NavItem[] = [
   { to: '/hotel', label: 'Dashboard', icon: 'house', permission: null },
   { to: '/front-desk', label: 'Front desk', icon: 'door-open', permission: 'front_desk.view' },
   { to: '/housekeeping', label: 'Housekeeping', icon: 'broom', permission: 'housekeeping.view' },
+  { to: '/food-and-beverage', label: 'Food & beverage', icon: 'utensils', permission: 'fb.view' },
   { to: '/hotel/config', label: 'Configuration', icon: 'gear', permission: 'config.view' },
   { to: '/hotel/staff', label: 'Staff', icon: 'users', permission: 'staff.view' },
   { to: '/hotel/audit-log', label: 'Audit log', icon: 'clipboard-list', permission: 'audit.view' },

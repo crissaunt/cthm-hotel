@@ -37,6 +37,12 @@ final class PermissionCatalogue
             'housekeeping.update' => 'Mark rooms Clean or Dirty, take and finish cleaning tasks, log lost and found items and raise maintenance requests',
             'housekeeping.supervise' => 'Mark rooms Inspected or Out of Order, pass or fail inspections, create tasks and assign them to housekeepers',
             'fb.view' => 'Open the food and beverage portal: restaurant POS, kitchen display, menu, ingredients and outlets',
+            'folio.post' => 'Post charges and record payments and advances on guest folios',
+            'folio.refund' => 'Record money returned to a guest from an overpaid folio',
+            'folio.adjust' => 'Void or reverse folio payments, charges and deposit entries, and adjust charges',
+            'deposits.collect' => 'Take a security deposit from a guest',
+            'deposits.settle' => 'Refund a security deposit or put it toward the bill',
+            'deposits.withhold' => 'Withhold security deposit money for damage',
         ];
     }
 

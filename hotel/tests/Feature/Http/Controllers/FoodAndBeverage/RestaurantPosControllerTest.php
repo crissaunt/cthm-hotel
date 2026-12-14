@@ -7,6 +7,7 @@ use App\Support\Folio\Folios;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Tests\Support\Access;
+use Tests\Support\Finance;
 
 beforeEach(function () {
     $this->hotel = Property::create(Access::propertyPayload());
@@ -361,7 +362,8 @@ function posInHouseFolio(int $propertyId, string $roomNumber): int
     return (int) DB::table('folios')->where('reservation_id', $reservationId)->value('id');
 }
 
-it('charges a room-service check to the in-house guest\'s folio with food and beverage GST', function () {
+it('charges a room-service check to the in-house guest\'s folio with VAT from the food and beverage code', function () {
+    Finance::taxCodes($this->hotel->id);
     $folioId = posInHouseFolio($this->hotel->id, '101');
 
     $checkId = $this->postJson("{$this->base}/checks", ['outlet_id' => $this->outletId, 'service' => 'Room Service', 'room_number' => '101'])
@@ -378,10 +380,26 @@ it('charges a room-service check to the in-house guest\'s folio with food and be
         'folio_id' => $folioId,
         'charge_type' => 'Food & Beverage',
         'amount' => 700,
-        'gst_amount' => 35,
-        'total' => 735,
+        'gst_amount' => 84,
+        'total' => 784,
+        'idempotency_key' => "fb-check:{$checkId}",
     ]);
-    expect((float) DB::table('folios')->where('id', $folioId)->value('grand_total'))->toEqual(735.0);
+    expect((float) DB::table('folios')->where('id', $folioId)->value('grand_total'))->toEqual(784.0);
+});
+
+it('refuses to charge a check to a room when food and beverage has no transaction code, and leaves the check open', function () {
+    $folioId = posInHouseFolio($this->hotel->id, '101');
+
+    $checkId = $this->postJson("{$this->base}/checks", ['outlet_id' => $this->outletId, 'service' => 'Room Service', 'room_number' => '101'])
+        ->assertCreated()->json('data.id');
+    $this->postJson("{$this->base}/checks/{$checkId}/items", ['menu_item_id' => $this->beerId, 'quantity' => 2])->assertOk();
+
+    $this->postJson("{$this->base}/checks/{$checkId}/settle", ['payment_method' => 'Charge to room'])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('charge_type');
+
+    $this->assertDatabaseHas('fb_checks', ['id' => $checkId, 'status' => 'Open']);
+    expect(DB::table('folio_charges')->where('folio_id', $folioId)->count())->toBe(0);
 });
 
 it('refuses a room charge when no guest is checked in to the room', function () {

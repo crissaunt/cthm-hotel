@@ -10,7 +10,7 @@ beforeEach(function () {
     $this->hotel = Property::create(Access::propertyPayload());
     DB::table('properties')->where('id', $this->hotel->id)->update(['business_date' => '2026-12-11', 'security_deposit_amount' => 5000]);
 
-    $this->desk = Access::userWith(['front_desk.view']);
+    $this->desk = Access::userWith(['front_desk.view', 'deposits.collect']);
     $this->desk->properties()->attach($this->hotel);
 
     $this->type = RoomType::forceCreate(['property_id' => $this->hotel->id, 'room_type_code' => 'STD', 'room_type_name' => 'Standard', 'base_price' => 2500, 'tax_percent' => 0]);
@@ -109,17 +109,19 @@ it('turns room charges off and on', function () {
         ->assertJsonPath('data.required_deposit', 5000);
 });
 
-it('takes the security deposit onto the folio', function () {
+it('takes the security deposit into the deposit ledger, apart from the folio', function () {
     $stayId = checkInStay($this->hotel->id, $this->type->id, 'Checked In');
     Sanctum::actingAs($this->desk);
 
-    $this->postJson("/api/properties/{$this->hotel->id}/reservations/{$stayId}/security-deposit", ['mode' => 'Card', 'amount' => 5000])
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations/{$stayId}/security-deposit", ['mode' => 'Card', 'amount' => 5000, 'reference' => 'AUTH-4411'])
         ->assertCreated();
 
-    expect(DB::table('folio_payments')->where('payment_kind', 'Security Deposit')->value('amount'))->toEqual(5000);
+    expect(DB::table('folio_payments')->count())->toBe(0)
+        ->and(DB::table('security_deposit_transactions')->where('kind', 'Collect')->value('amount'))->toEqual(5000);
 
     $this->getJson("/api/properties/{$this->hotel->id}/reservations/{$stayId}")
-        ->assertJsonPath('data.security_deposit.held', 5000);
+        ->assertJsonPath('data.security_deposit.held', 5000)
+        ->assertJsonPath('data.security_deposit.status', 'Held');
 });
 
 it('refuses a deposit on a stay that is closed', function () {
@@ -129,4 +131,21 @@ it('refuses a deposit on a stay that is closed', function () {
     $this->postJson("/api/properties/{$this->hotel->id}/reservations/{$stayId}/security-deposit", ['mode' => 'Cash', 'amount' => 5000])
         ->assertUnprocessable()
         ->assertJsonValidationErrors('status');
+});
+
+it('records a security deposit once when the same request is sent twice', function () {
+    $stayId = checkInStay($this->hotel->id, $this->type->id, 'Checked In');
+    Sanctum::actingAs($this->desk);
+    $url = "/api/properties/{$this->hotel->id}/reservations/{$stayId}/security-deposit";
+    $payload = ['mode' => 'Card', 'amount' => 5000, 'reference' => 'AUTH-7', 'idempotency_key' => 'deposit-form-7'];
+
+    $first = $this->postJson($url, $payload)->assertCreated()->json('data.transaction_id');
+    $this->postJson($url, $payload)->assertOk()->assertJsonPath('data.transaction_id', $first);
+
+    // The same key with a different amount is a mistake, not a retry.
+    $this->postJson($url, ['amount' => 6000] + $payload)->assertUnprocessable()->assertJsonValidationErrors('idempotency_key');
+
+    expect(DB::table('security_deposit_transactions')->where('kind', 'Collect')->count())->toBe(1)
+        ->and(DB::table('folio_payments')->count())->toBe(0)
+        ->and(DB::table('audit_logs')->where('event', 'security_deposit.collected')->count())->toBe(1);
 });

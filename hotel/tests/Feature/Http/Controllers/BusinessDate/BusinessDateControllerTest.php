@@ -25,7 +25,7 @@ it('shows the open business date', function () {
 it('advances the business date by one day and audits it', function () {
     Sanctum::actingAs(User::factory()->admin()->create());
 
-    $this->postJson("/api/properties/{$this->property->id}/business-date/advance")
+    $this->postJson("/api/properties/{$this->property->id}/business-date/advance", ['business_date' => '2026-12-10'])
         ->assertOk()
         ->assertJsonPath('data.business_date', '2026-12-11');
 
@@ -39,7 +39,7 @@ it('refuses advancing without business_date.advance', function () {
     Sanctum::actingAs($user);
 
     $this->getJson("/api/properties/{$this->property->id}/business-date")->assertOk();
-    $this->postJson("/api/properties/{$this->property->id}/business-date/advance")->assertForbidden();
+    $this->postJson("/api/properties/{$this->property->id}/business-date/advance", ['business_date' => '2026-12-10'])->assertForbidden();
 });
 
 it('refuses an unassigned property', function () {
@@ -78,7 +78,7 @@ it('runs the night audit when advancing, so a guest due out blocks it', function
         'created_at' => now(), 'updated_at' => now(),
     ]);
 
-    $this->postJson("/api/properties/{$this->property->id}/business-date/advance")
+    $this->postJson("/api/properties/{$this->property->id}/business-date/advance", ['business_date' => '2026-12-10'])
         ->assertUnprocessable()
         ->assertJsonValidationErrors('departures');
 
@@ -89,7 +89,7 @@ it('runs the night audit when advancing, so a guest due out blocks it', function
 it('records a night audit when the date is advanced', function () {
     Sanctum::actingAs(User::factory()->admin()->create());
 
-    $this->postJson("/api/properties/{$this->property->id}/business-date/advance")
+    $this->postJson("/api/properties/{$this->property->id}/business-date/advance", ['business_date' => '2026-12-10'])
         ->assertOk()
         ->assertJsonPath('data.audit.closed_date', '2026-12-10');
 

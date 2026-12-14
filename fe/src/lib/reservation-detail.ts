@@ -25,8 +25,15 @@ export interface ReservationDetail {
     planned_check_out: string | null
   }
   special_requests: string | null
+  special_requests_guaranteed: boolean
+  special_requests_reviewed: boolean
+  guest_history_reviewed: boolean
+  payment: { arrangement: string | null; advance: number; balance: number }
+  booking_file: BookingFileState | null
+  confirmations: BookingConfirmation[]
+  document: BookingConfirmationDocument
   folio: { id: number; number: string; total: number; paid: number; balance: number } | null
-  security_deposit: { held: number; payments: { date: string; mode: string; amount: number }[] }
+  security_deposit: DepositSummary
   id_on_file: boolean
   identity: { nationality: string | null; id_type: string | null; id_number: string | null }
   occupants: Occupant[]
@@ -34,6 +41,57 @@ export interface ReservationDetail {
   required_deposit: number
   instructions: Instruction[]
 }
+
+/** Whether a booking file has everything on record. An incomplete file never blocks a stay. */
+export interface BookingFileState {
+  complete: boolean
+  missing: string[]
+}
+
+/** One time the booking details were given to the guest. Rows are never edited. */
+export interface BookingConfirmation {
+  method: string
+  confirmed_at: string
+  by: string | null
+  note: string | null
+}
+
+/** The booking confirmation document, as the server builds it from the stored booking. */
+export interface BookingConfirmationDocument {
+  property: { name: string; address: string }
+  confirmation_number: string
+  guest: { name: string; phone: string | null; email: string | null }
+  arrival: string
+  departure: string
+  check_in_time: string
+  check_out_time: string
+  room: { type: string; quantity: number; adults: number; children: number }
+  nightly_rates: { date: string; rate: number }[]
+  taxes: number
+  discount: number
+  total: number
+  advance_paid: number
+  balance: number
+  special_requests: string | null
+  special_requests_note: string
+  conditions: string
+  issued_by: string | null
+  issued_on: string
+}
+
+/** Why a booking file is incomplete, in words the desk uses. Keys match BookingFile::missing(). */
+export const BOOKING_FILE_LABELS: Record<string, string> = {
+  contact: 'Guest phone or email',
+  reservation_details: 'Reservation details',
+  guest_history: 'Guest history reviewed',
+  special_requests: 'Special requests reviewed',
+  payment: 'Payment arrangement and deposit',
+  guest_confirmation: 'Booking given to the guest',
+  reconfirmation: 'Guest needs the changed booking',
+}
+
+/** Keep in step with BookingFile::CONFIRMATION_METHODS. */
+export const CONFIRMATION_METHODS = ['Phone', 'Email sent by staff', 'In person', 'Printed and handed over']
 
 /** Another guest staying in the room, as the check-in form records them. */
 export interface Occupant {
@@ -51,22 +109,29 @@ export const ID_TYPES = ['Passport', "Driver's License", 'National ID', 'UMID', 
 /** Keep in step with CheckInDetailsController::GENDERS. */
 export const GENDERS = ['Male', 'Female', 'Other']
 
-/** Payment modes the folio endpoint accepts. Keep in step with FolioController::PAYMENT_MODES. */
-export const PAYMENT_MODES = [
-  'Cash',
-  'Foreign Cash',
-  'Card',
-  'UPI',
-  'QRIS',
-  'Alipay',
-  'WeChat Pay',
-  'Bank Transfer',
-  'OTA Prepaid',
-  'Company Credit',
-  'Payment Link',
-  'Cheque',
-  'Other',
-]
+/** Payment modes the server accepts. Keep in step with App\\Support\\Folio\\PaymentModes. */
+export const PAYMENT_MODES = ['Cash', 'Card', 'GCash', 'Maya', 'Bank Transfer', 'Company Credit', 'OTA Prepaid', 'Cheque', 'Other']
+
+/** Modes that need a reference number to trace the money. Keep in step with PaymentModes::NEEDS_REFERENCE. */
+export const MODES_NEEDING_REFERENCE = ['Card', 'GCash', 'Maya', 'Bank Transfer', 'Cheque', 'OTA Prepaid']
+
+/** A fresh key for one money request, so a retried click is recorded once. */
+export function requestKey(): string {
+  return typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+/** A stay's security deposit, held apart from the bill. */
+export interface DepositSummary {
+  held: number
+  required: number
+  status: string
+  collected: number
+  refunded: number
+  applied: number
+  withheld: number
+  legacy_unreconciled: number
+  transactions: { id: number; date: string; kind: string; amount: number; mode: string | null; reference: string | null; reason: string | null; reversed: boolean }[]
+}
 
 export function formatMoney(amount: number, currency: string): string {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(amount)

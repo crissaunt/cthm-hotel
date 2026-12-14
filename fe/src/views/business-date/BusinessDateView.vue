@@ -45,11 +45,14 @@ async function advance() {
   busy.value = true
   error.value = ''
   try {
-    const { data } = await api.post(`/properties/${selectedId.value}/business-date/advance`)
+    // Send the date on screen so a day that has already moved on is refused instead of closed by mistake.
+    const { data } = await api.post(`/properties/${selectedId.value}/business-date/advance`, { business_date: businessDate.value })
     businessDate.value = data.data.business_date
     notice.value = `Night audit done: ${data.data.audit.room_nights} room night(s) posted. Business date advanced.`
   } catch (e) {
-    error.value = errorMessage(e)
+    const message = errorMessage(e)
+    await loadDate()
+    error.value = message
   } finally {
     busy.value = false
   }
