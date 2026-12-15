@@ -26,7 +26,7 @@ const frontDeskScreens: Record<string, RouteComponent> = {
   'central-reservations': () => import('@/views/front-desk/CentralReservationsView.vue'),
   'room-blocks': () => import('@/views/front-desk/RoomBlocksView.vue'),
   'group-booking': () => import('@/views/front-desk/GroupBookingView.vue'),
-  reports: () => import('@/views/front-desk/RoomCountReportView.vue'),
+  reports: () => import('@/views/front-desk/DayReportsView.vue'),
 }
 
 // Food and beverage modules that have a real screen. The rest show the placeholder.
