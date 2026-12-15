@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/lib/api'
 import { MODES_NEEDING_REFERENCE, PAYMENT_MODES, formatMoney, requestKey, type ReservationDetail } from '@/lib/reservation-detail'
 import DepositPanel from '@/components/DepositPanel.vue'
+import FolioReceiptDialog from '@/components/FolioReceiptDialog.vue'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 
@@ -22,6 +23,7 @@ const current = ref<ReservationDetail>(props.detail)
 const step = ref<Step>('bill')
 const error = ref('')
 const busy = ref(false)
+const showReceipt = ref(false)
 const paymentAmount = ref('')
 const paymentMode = ref(PAYMENT_MODES[0])
 const paymentReference = ref('')
@@ -261,6 +263,14 @@ onMounted(() => dialogEl.value?.focus())
           </span>
           <h3 class="mt-4 text-lg font-semibold text-ink">{{ current.guest.name }} is checked out</h3>
           <p class="mt-1 text-sm text-muted">The room is Vacant and Dirty. Close this to return to the reservation.</p>
+          <button
+            v-if="current.folio"
+            type="button"
+            class="mt-4 rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft"
+            @click="showReceipt = true"
+          >
+            View receipt
+          </button>
         </div>
       </div>
 
@@ -282,5 +292,13 @@ onMounted(() => dialogEl.value?.focus())
         </div>
       </footer>
     </div>
+
+    <FolioReceiptDialog
+      v-if="showReceipt && current.folio"
+      :property-id="propertyId"
+      :folio-id="current.folio.id"
+      :currency="currency"
+      @close="showReceipt = false"
+    />
   </div>
 </template>
