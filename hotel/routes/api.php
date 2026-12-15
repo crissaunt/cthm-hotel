@@ -21,6 +21,7 @@ use App\Http\Controllers\FrontDesk\NightAuditController;
 use App\Http\Controllers\FrontDesk\RateQuoteController;
 use App\Http\Controllers\FrontDesk\ReservationConfirmationController;
 use App\Http\Controllers\FrontDesk\ReservationController;
+use App\Http\Controllers\FrontDesk\RoomBlockController;
 use App\Http\Controllers\FrontDesk\RoomController;
 use App\Http\Controllers\FrontDesk\RoomCountReportController;
 use App\Http\Controllers\FrontDesk\RoomTransferController;
@@ -186,6 +187,9 @@ Route::middleware(['auth:sanctum', 'property.access'])->prefix('properties/{prop
         Route::post('/waitlist', [WaitlistController::class, 'store'])->name('front-desk.waitlist.store');
         Route::post('/waitlist/{reservation}/book', [WaitlistController::class, 'book'])->whereNumber('reservation')->name('front-desk.waitlist.book');
         Route::post('/waitlist/{reservation}/cancel', [WaitlistController::class, 'cancel'])->whereNumber('reservation')->name('front-desk.waitlist.cancel');
+        Route::get('/room-blocks', [RoomBlockController::class, 'index'])->name('front-desk.room-blocks.index');
+        Route::post('/room-blocks', [RoomBlockController::class, 'store'])->name('front-desk.room-blocks.store');
+        Route::post('/room-blocks/{block}/release', [RoomBlockController::class, 'release'])->whereNumber('block')->name('front-desk.room-blocks.release');
         Route::get('/guests', [GuestController::class, 'index'])->name('front-desk.guests.index');
         Route::get('/guests/lookup', [GuestController::class, 'lookup'])->name('front-desk.guests.lookup');
         Route::get('/guests/{guest}/booking-history', [GuestController::class, 'bookingHistory'])->whereNumber('guest')->name('front-desk.guests.booking-history');

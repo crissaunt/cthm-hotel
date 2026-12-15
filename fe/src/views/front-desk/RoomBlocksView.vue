@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { api, errorMessage } from '@/lib/api'
 import { workingProperty } from '@/lib/properties'
 import Icon from '@/components/Icon.vue'
@@ -10,9 +10,10 @@ interface Room {
   room_number: string
 }
 
-// A block as the backend will return it. No room blocks endpoint exists yet, so the list starts empty.
+// A block as the room-blocks endpoint returns it. Its first and last nights are both blocked.
 interface RoomBlock {
   id: number
+  room_id: number
   room: string
   reason: string
   from: string
@@ -25,6 +26,9 @@ const reasons = ['House Use', 'VIP Hold', 'Owner', 'Maintenance', 'Other']
 const statuses = ['Active', 'Released']
 
 const blocks = ref<RoomBlock[]>([])
+const loadError = ref('')
+const actionError = ref('')
+const releasingId = ref<number | null>(null)
 const search = ref('')
 const reasonFilter = ref('all')
 const statusFilter = ref('all')
@@ -32,7 +36,9 @@ const statusFilter = ref('all')
 const showForm = ref(false)
 const rooms = ref<Room[]>([])
 const roomsError = ref('')
-const form = ref({ room_id: '', reason: '', from: '', to: '', status: '', note: '' })
+const formError = ref('')
+const saving = ref(false)
+const form = ref({ room_id: '', reason: '', from: '', to: '', note: '' })
 
 const filteredBlocks = computed(() => {
   const term = search.value.trim().toLowerCase()
@@ -45,8 +51,21 @@ const filteredBlocks = computed(() => {
 })
 
 const dateError = computed(() =>
-  form.value.from && form.value.to && form.value.to <= form.value.from ? 'The end date must be after the start date.' : '',
+  form.value.from && form.value.to && form.value.to < form.value.from
+    ? 'The last night must be on or after the first night.'
+    : '',
 )
+
+async function loadBlocks() {
+  if (workingProperty.id === null) return
+  loadError.value = ''
+  try {
+    const res = await api.get<{ data: RoomBlock[] }>(`/properties/${workingProperty.id}/room-blocks`)
+    blocks.value = res.data.data
+  } catch (e) {
+    loadError.value = errorMessage(e)
+  }
+}
 
 async function loadRooms() {
   if (workingProperty.id === null) return
@@ -60,15 +79,54 @@ async function loadRooms() {
 }
 
 function openForm() {
-  form.value = { room_id: '', reason: '', from: '', to: '', status: '', note: '' }
+  form.value = { room_id: '', reason: '', from: '', to: '', note: '' }
+  formError.value = ''
   showForm.value = true
   loadRooms()
 }
+
+async function saveBlock() {
+  if (workingProperty.id === null || dateError.value) return
+  formError.value = ''
+  saving.value = true
+  try {
+    await api.post(`/properties/${workingProperty.id}/room-blocks`, {
+      room_id: Number(form.value.room_id),
+      reason: form.value.reason,
+      from_date: form.value.from,
+      to_date: form.value.to,
+      note: form.value.note.trim() || null,
+    })
+    showForm.value = false
+    await loadBlocks()
+  } catch (e) {
+    formError.value = errorMessage(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function releaseBlock(block: RoomBlock) {
+  if (workingProperty.id === null) return
+  actionError.value = ''
+  releasingId.value = block.id
+  try {
+    await api.post(`/properties/${workingProperty.id}/room-blocks/${block.id}/release`)
+    await loadBlocks()
+  } catch (e) {
+    actionError.value = errorMessage(e)
+  } finally {
+    releasingId.value = null
+  }
+}
+
+onMounted(loadBlocks)
 
 watch(
   () => workingProperty.id,
   () => {
     showForm.value = false
+    loadBlocks()
   },
 )
 </script>
@@ -136,16 +194,21 @@ watch(
       </div>
     </div>
 
-    <div class="mt-6 overflow-x-auto">
-      <table class="w-full min-w-[48rem] text-left text-sm">
+    <div class="mt-6">
+      <Alert :message="loadError || actionError" />
+    </div>
+
+    <div class="mt-4 overflow-x-auto">
+      <table class="w-full min-w-3xl text-left text-sm">
         <thead class="text-xs uppercase tracking-wider text-muted">
           <tr class="border-b border-brand-line">
             <th scope="col" class="px-3 py-3 font-medium">Room</th>
             <th scope="col" class="px-3 py-3 font-medium">Reason</th>
-            <th scope="col" class="px-3 py-3 font-medium">From</th>
-            <th scope="col" class="px-3 py-3 font-medium">To</th>
+            <th scope="col" class="px-3 py-3 font-medium">First night</th>
+            <th scope="col" class="px-3 py-3 font-medium">Last night</th>
             <th scope="col" class="px-3 py-3 font-medium">Status</th>
             <th scope="col" class="px-3 py-3 font-medium">Note</th>
+            <th scope="col" class="px-3 py-3 font-medium"><span class="sr-only">Actions</span></th>
           </tr>
         </thead>
         <tbody>
@@ -156,9 +219,21 @@ watch(
             <td class="px-3 py-3 text-ink/80">{{ block.to }}</td>
             <td class="px-3 py-3 text-ink/80">{{ block.status }}</td>
             <td class="px-3 py-3 text-muted">{{ block.note ?? '—' }}</td>
+            <td class="px-3 py-3 text-right">
+              <button
+                v-if="block.status === 'Active'"
+                type="button"
+                :disabled="releasingId === block.id"
+                :aria-label="`Release room ${block.room}`"
+                class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+                @click="releaseBlock(block)"
+              >
+                {{ releasingId === block.id ? 'Releasing...' : 'Release' }}
+              </button>
+            </td>
           </tr>
           <tr v-if="!filteredBlocks.length">
-            <td colspan="6" class="px-3 py-12 text-center text-sm text-muted">
+            <td colspan="7" class="px-3 py-12 text-center text-sm text-muted">
               {{ blocks.length ? 'No room blocks match these filters.' : 'Nothing here yet.' }}
             </td>
           </tr>
@@ -173,9 +248,10 @@ watch(
     class="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col bg-white shadow-2xl ring-1 ring-brand-line"
     role="dialog"
     aria-labelledby="room-block-title"
+    tabindex="-1"
     @keydown.esc="showForm = false"
   >
-    <form class="flex min-h-0 flex-1 flex-col" @submit.prevent>
+    <form class="flex min-h-0 flex-1 flex-col" @submit.prevent="saveBlock">
       <header class="flex items-start justify-between gap-4 border-b border-brand-line px-6 py-4">
         <div>
           <h2 id="room-block-title" class="text-lg font-semibold text-ink">New Room Block</h2>
@@ -192,7 +268,7 @@ watch(
       </header>
 
       <div class="flex-1 space-y-6 overflow-y-auto p-6">
-        <Alert :message="roomsError" />
+        <Alert :message="roomsError || formError" />
 
         <div class="grid gap-6 sm:grid-cols-2">
           <label class="block text-sm font-medium text-ink">
@@ -213,24 +289,17 @@ watch(
 
         <div class="grid gap-6 sm:grid-cols-2">
           <label class="block text-sm font-medium text-ink">
-            From date <span class="text-rose-600">*</span>
+            First night blocked <span class="text-rose-600">*</span>
             <input v-model="form.from" type="date" required class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
           </label>
           <label class="block text-sm font-medium text-ink">
-            To date (exclusive) <span class="text-rose-600">*</span>
+            Last night blocked <span class="text-rose-600">*</span>
             <input v-model="form.to" type="date" required class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
           </label>
         </div>
         <p v-if="dateError" class="text-sm text-rose-700">{{ dateError }}</p>
 
         <div class="grid gap-6 sm:grid-cols-2">
-          <label class="block text-sm font-medium text-ink">
-            Status
-            <select v-model="form.status" class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30">
-              <option value="">-</option>
-              <option v-for="status in statuses" :key="status" :value="status">{{ status }}</option>
-            </select>
-          </label>
           <label class="block text-sm font-medium text-ink">
             Note
             <input v-model="form.note" maxlength="500" class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
@@ -244,11 +313,10 @@ watch(
         </button>
         <button
           type="submit"
-          disabled
-          title="Saving room blocks is not built yet"
+          :disabled="saving || !!dateError"
           class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
         >
-          Save
+          {{ saving ? 'Saving...' : 'Save' }}
         </button>
       </footer>
     </form>

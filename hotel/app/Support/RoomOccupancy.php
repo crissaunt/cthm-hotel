@@ -20,6 +20,18 @@ final class RoomOccupancy
      */
     public static function isFree(int $roomId, string $checkIn, string $checkOut, int $exceptReservationId, string $businessDate): bool
     {
+        // A block covers its first and last night, both included, so it overlaps a stay that starts on its last night.
+        $blocked = DB::table('room_blocks')
+            ->where('room_id', $roomId)
+            ->where('block_status', 'Active')
+            ->where('from_date', '<', $checkOut)
+            ->where('to_date', '>=', $checkIn)
+            ->exists();
+
+        if ($blocked) {
+            return false;
+        }
+
         return ! DB::table('reservations')
             ->where('room_id', $roomId)
             ->where('id', '!=', $exceptReservationId)

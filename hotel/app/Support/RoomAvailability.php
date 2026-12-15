@@ -38,13 +38,25 @@ final class RoomAvailability
             ->where('check_out_date', '>', $checkIn)
             ->get(['check_in_date', 'check_out_date']);
 
+        // Active room blocks on rooms of the type that are not already out of order (those are left out above).
+        $blocks = DB::table('room_blocks')
+            ->join('rooms', 'rooms.id', '=', 'room_blocks.room_id')
+            ->where('room_blocks.property_id', $property->getKey())
+            ->where('rooms.room_type_id', $roomTypeId)
+            ->where('room_blocks.block_status', 'Active')
+            ->where('room_blocks.from_date', '<', $checkOut)
+            ->where('room_blocks.to_date', '>=', $checkIn)
+            ->where(fn (Builder $query) => $query->whereNull('rooms.housekeeping_status')->orWhere('rooms.housekeeping_status', '!=', 'Out of Order'))
+            ->get(['room_blocks.from_date', 'room_blocks.to_date']);
+
         $busiestNight = 0;
         $end = CarbonImmutable::parse($checkOut);
 
         for ($night = CarbonImmutable::parse($checkIn); $night->lessThan($end); $night = $night->addDay()) {
             $date = $night->toDateString();
             $taken = $stays->filter(fn (object $stay): bool => (string) $stay->check_in_date <= $date && (string) $stay->check_out_date > $date)->count();
-            $busiestNight = max($busiestNight, $taken);
+            $blocked = $blocks->filter(fn (object $block): bool => (string) $block->from_date <= $date && (string) $block->to_date >= $date)->count();
+            $busiestNight = max($busiestNight, $taken + $blocked);
         }
 
         return max(0, $usable - $busiestNight);
