@@ -14,7 +14,11 @@ const guestCount = computed(() => {
   const { adults, children } = props.detail.stay
   return `${adults} adult${adults === 1 ? '' : 's'}${children ? `, ${children} child${children === 1 ? '' : 'ren'}` : ''}`
 })
-const occupantRows = [0, 1, 2]
+// Other guests registered for the stay, then blank lines for the rest of the card (at least three, as on the card page).
+const CARD_OCCUPANT_LINES = 3
+const savedOccupants = computed(() => props.detail.occupants ?? [])
+const expectedOccupants = computed(() => Math.max(props.detail.stay.adults + props.detail.stay.children - 1, 0))
+const blankLines = computed(() => Array.from({ length: Math.max(Math.max(CARD_OCCUPANT_LINES, expectedOccupants.value) - savedOccupants.value.length, 0) }, (_, index) => index))
 
 function printCard() {
   window.print()
@@ -143,7 +147,14 @@ onMounted(() => dialogEl.value?.focus())
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in occupantRows" :key="row" class="border-t border-brand-line">
+              <tr v-for="(occupant, index) in savedOccupants" :key="`saved-${index}`" class="border-t border-brand-line">
+                <td class="py-3 text-ink">{{ occupant.full_name }}</td>
+                <td class="py-3 tabular-nums text-ink">{{ occupant.age ?? '' }}</td>
+                <td class="py-3 text-ink">{{ occupant.gender ?? '' }}</td>
+                <td class="py-3 text-ink">{{ occupant.nationality ?? '' }}</td>
+                <td class="py-3 text-ink">{{ [occupant.id_type, occupant.id_number].filter(Boolean).join(' ') }}</td>
+              </tr>
+              <tr v-for="row in blankLines" :key="`blank-${row}`" class="border-t border-brand-line">
                 <td class="py-3">&nbsp;</td>
                 <td />
                 <td />
@@ -152,7 +163,9 @@ onMounted(() => dialogEl.value?.focus())
               </tr>
             </tbody>
           </table>
-          <p class="mt-2 text-xs text-muted">The occupant register is not built yet, so this section is left blank.</p>
+          <p v-if="savedOccupants.length < expectedOccupants" class="mt-2 text-xs text-muted">
+            {{ savedOccupants.length }} of {{ expectedOccupants }} other guests registered. Add the rest on the check-in screen.
+          </p>
         </section>
 
         <p class="mt-8 text-xs text-muted">
