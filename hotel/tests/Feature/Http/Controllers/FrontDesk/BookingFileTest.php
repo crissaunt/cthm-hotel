@@ -121,7 +121,7 @@ it('posts one advance payment for a deposit and returns the same booking when th
     Sanctum::actingAs($this->desk);
 
     $payload = bfBookingPayload([
-        'payment_arrangement' => 'Deposit paid', 'payment_mode' => 'Cash', 'advance_amount' => 1000,
+        'payment_arrangement' => 'Deposit paid', 'payment_mode' => 'Cash', 'advance_amount' => 600,
         'payment_reference' => 'OR-1001', 'idempotency_key' => 'bf-key-1',
     ]);
 
@@ -145,9 +145,9 @@ it('posts one advance payment for a deposit and returns the same booking when th
         ->mode->toBe('Cash')
         ->reference->toBe('OR-1001')
         ->posting_date->toBe('2026-12-11');
-    expect((float) $payments->first()->amount)->toBe(1000.0);
+    expect((float) $payments->first()->amount)->toBe(600.0);
 
-    expect((float) DB::table('reservations')->where('id', $reservationId)->value('advance_paid'))->toBe(1000.0);
+    expect((float) DB::table('reservations')->where('id', $reservationId)->value('advance_paid'))->toBe(600.0);
     $this->assertDatabaseHas('audit_logs', ['event' => 'reservation.created', 'property_id' => $this->hotel->id]);
 });
 

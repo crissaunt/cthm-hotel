@@ -118,6 +118,34 @@ it('carries overdue arrivals and overdue departures into the business date', fun
         ->assertJsonCount(0, 'data.departures');
 });
 
+it('gives the room number and room type apart, with no room number before a room is assigned', function () {
+    $room = DB::table('rooms')->insertGetId([
+        'property_id' => $this->hotel->id,
+        'room_type_id' => $this->type->id,
+        'room_number' => '201',
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+    reservation(['guest_name' => 'No Room Yet', 'check_in_date' => '2026-12-11']);
+    reservation(['guest_name' => 'Has Room', 'room_id' => $room, 'check_in_date' => '2026-12-11']);
+    Sanctum::actingAs($this->desk);
+
+    $arrivals = collect($this->getJson("/api/properties/{$this->hotel->id}/in-house?date=2026-12-11")
+        ->assertOk()
+        ->json('data.arrivals'))->keyBy('guest');
+
+    expect($arrivals['No Room Yet'])->toMatchArray(['room_number' => null, 'room_type' => 'Standard', 'room' => 'Standard'])
+        ->and($arrivals['Has Room'])->toMatchArray(['room_number' => '201', 'room_type' => 'Standard', 'room' => '201']);
+});
+
+it('answers 404, not a server error, when the property in the address is not a number', function () {
+    Sanctum::actingAs($this->desk);
+
+    $this->getJson('/api/properties/null/in-house')->assertNotFound();
+    $this->getJson('/api/properties/abc/night-audit/checks')->assertNotFound();
+    $this->getJson('/api/properties/null')->assertNotFound();
+});
+
 it('returns empty lists when the hotel has no reservations', function () {
     Sanctum::actingAs($this->desk);
 
@@ -527,6 +555,26 @@ it('refuses a deposit without a payment mode and saves no booking', function () 
         ->and(DB::table('folio_payments')->count())->toBe(0);
 });
 
+it('refuses a deposit below 20 percent or above 30 percent of the booking total', function (int $amount) {
+    DB::table('rooms')->insert(['property_id' => $this->hotel->id, 'room_number' => '204', 'room_type_id' => $this->type->id, 'created_at' => now(), 'updated_at' => now()]);
+    Sanctum::actingAs($this->desk);
+
+    // The stay is two nights at 2,500 before tax, so the booking total is 5,000 and the range is 1,000 to 1,500.
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", depositBookingPayload(['advance_amount' => $amount]))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['advance_amount']);
+
+    expect(DB::table('reservations')->where('guest_name', 'Deposit Guest')->count())->toBe(0);
+})->with([999, 1501]);
+
+it('accepts a deposit at exactly 20 percent or 30 percent of the booking total', function (int $amount) {
+    DB::table('rooms')->insert(['property_id' => $this->hotel->id, 'room_number' => '205', 'room_type_id' => $this->type->id, 'created_at' => now(), 'updated_at' => now()]);
+    Sanctum::actingAs($this->desk);
+
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations", depositBookingPayload(['advance_amount' => $amount]))
+        ->assertCreated();
+})->with([1000, 1500]);
+
 it('refuses an amount taken when the payment arrangement is not a deposit paid', function () {
     DB::table('rooms')->insert(['property_id' => $this->hotel->id, 'room_number' => '203', 'room_type_id' => $this->type->id, 'created_at' => now(), 'updated_at' => now()]);
     Sanctum::actingAs($this->desk);
@@ -599,11 +647,9 @@ it('saves the customer profile and the stay details on the booking', function ()
         'title' => 'Mr',
         'address_line' => '12 Rizal Avenue',
         'city' => 'Cebu City',
-        'fax' => '032 555 0101',
         'other_contacts' => "WhatsApp 0917 555 0199\nassistant@example.com",
         'customer_type' => 'Government Agency',
         'company_id' => null,
-        'manual_file_location' => 'Cabinet B, drawer 3',
         'arrival_time' => '15:30',
         'departure_time' => '10:00',
         'special_needs' => 'Wheelchair access, ground floor',
@@ -618,10 +664,8 @@ it('saves the customer profile and the stay details on the booking', function ()
         ->title->toBe('Mr')
         ->address_line->toBe('12 Rizal Avenue')
         ->city->toBe('Cebu City')
-        ->fax->toBe('032 555 0101')
         ->other_contacts->toBe("WhatsApp 0917 555 0199\nassistant@example.com")
-        ->customer_type->toBe('Government Agency')
-        ->manual_file_location->toBe('Cabinet B, drawer 3');
+        ->customer_type->toBe('Government Agency');
 
     expect($reservation)
         ->arrival_time->toStartWith('15:30')

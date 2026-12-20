@@ -45,7 +45,8 @@ class FolioController extends Controller
         $folios = DB::table('folios')
             ->leftJoin('reservations', 'reservations.id', '=', 'folios.reservation_id')
             ->where('folios.property_id', $property->getKey())
-            ->where(fn ($query) => $query->whereNull('reservations.status')->orWhere('reservations.status', '!=', 'Cancelled'))
+            // A cancelled booking's folio stays listed while it is open: a cancellation charge or a refund is still due.
+            ->where(fn ($query) => $query->whereNull('reservations.status')->orWhere('reservations.status', '!=', 'Cancelled')->orWhere('folios.status', 'Open'))
             ->orderBy('folios.code')
             ->get(['folios.id', 'folios.code', 'folios.guest_name', 'folios.status', 'folios.reservation_id', 'folios.grand_total', 'folios.payments_total', 'folios.balance']);
 

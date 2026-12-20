@@ -9,6 +9,12 @@ export interface ReservationDetail {
   id: number
   ref: string
   status: string
+  /** Goes up by one with every amendment; an amendment names the revision it was quoted on. */
+  revision?: number
+  room_type_id?: number
+  rate_plan_id?: number | null
+  guarantee?: { type: string; reference: string | null } | null
+  no_show_fee?: number | null
   source: string
   channel: string | null
   booking_type: string

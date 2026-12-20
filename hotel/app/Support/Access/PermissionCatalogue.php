@@ -43,6 +43,9 @@ final class PermissionCatalogue
             'deposits.collect' => 'Take a security deposit from a guest',
             'deposits.settle' => 'Refund a security deposit or put it toward the bill',
             'deposits.withhold' => 'Withhold security deposit money for damage',
+            'reservations.cancel' => 'Cancel a booking before arrival, with the charge its cancellation policy sets',
+            'reservations.amend' => 'Change a booking\'s dates, room type, guests or rate plan, and record its guarantee',
+            'reservations.override_fee' => 'Change or waive a cancellation or no-show charge, with a recorded reason',
         ];
     }
 

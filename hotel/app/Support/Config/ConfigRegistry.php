@@ -149,7 +149,7 @@ final class ConfigRegistry
                 ['name' => 'code', 'label' => 'Code', 'type' => 'text', 'required' => true, 'unique' => true, 'unique_global' => true, 'list' => true],
                 ['name' => 'description', 'label' => 'Description', 'type' => 'text', 'required' => true, 'list' => true],
                 ['name' => 'txn_type', 'label' => 'Type', 'type' => 'select', 'options' => ['Revenue', 'Payment', 'Tax', 'Package', 'Adjustment'], 'required' => true, 'list' => true],
-                ['name' => 'charge_type', 'label' => 'Charge type', 'type' => 'select', 'options' => ['Room', 'Meal Plan', 'Food & Beverage', 'Minibar', 'Laundry', 'Spa', 'Taxi', 'Early Check-in', 'Late Checkout', 'Early Departure', 'Cleaning Fee', 'Extra Guests', 'Pet Charge', 'Room Levy', 'Discount', 'Stolen / Damaged Items', 'Misc', 'Allowance', 'Rate Adjustment', 'Opening Balance']],
+                ['name' => 'charge_type', 'label' => 'Charge type', 'type' => 'select', 'options' => ['Room', 'Meal Plan', 'Food & Beverage', 'Minibar', 'Laundry', 'Spa', 'Taxi', 'Early Check-in', 'Late Checkout', 'Early Departure', 'Cleaning Fee', 'Extra Guests', 'Pet Charge', 'Room Levy', 'Discount', 'Stolen / Damaged Items', 'Misc', 'Allowance', 'Rate Adjustment', 'Opening Balance', 'Cancellation Fee', 'No-show Fee']],
                 ['name' => 'revenue_group', 'label' => 'Revenue group', 'type' => 'text'],
                 ['name' => 'subgroup', 'label' => 'Subgroup', 'type' => 'text'],
                 ['name' => 'default_tax_rate', 'label' => 'VAT %', 'type' => 'decimal', 'min' => 0, 'max' => 100, 'list' => true],

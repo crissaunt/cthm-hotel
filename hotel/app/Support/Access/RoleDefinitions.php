@@ -30,11 +30,12 @@ final class RoleDefinitions
                     'housekeeping.view', 'housekeeping.update', 'housekeeping.supervise',
                     'fb.view',
                     'folio.post', 'folio.refund', 'folio.adjust', 'deposits.collect', 'deposits.settle', 'deposits.withhold',
+                    'reservations.cancel', 'reservations.amend', 'reservations.override_fee',
                 ],
             ],
             'Front Desk' => [
                 'description' => 'Front desk staff.',
-                'permissions' => ['properties.view', 'business_date.view', 'config.view', 'front_desk.view', 'folio.post', 'folio.refund', 'deposits.collect', 'deposits.settle'],
+                'permissions' => ['properties.view', 'business_date.view', 'config.view', 'front_desk.view', 'folio.post', 'folio.refund', 'deposits.collect', 'deposits.settle', 'reservations.cancel', 'reservations.amend'],
             ],
             'Night Auditor' => [
                 'description' => 'Runs the night audit.',

@@ -20,9 +20,10 @@ final class RoomAvailability
     public const NOT_HOLDING = ['Cancelled', 'Checked Out', 'No Show', 'Waitlist', 'Inquiry', 'Quoted'];
 
     /**
-     * Rooms of the type that can be sold for every night of the stay.
+     * Rooms of the type that can be sold for every night of the stay. An amendment passes its own booking as
+     * $exceptReservationId, so the room it already holds counts as free for it.
      */
-    public function freeRooms(Property $property, int $roomTypeId, string $checkIn, string $checkOut): int
+    public function freeRooms(Property $property, int $roomTypeId, string $checkIn, string $checkOut, ?int $exceptReservationId = null): int
     {
         $usable = DB::table('rooms')
             ->where('property_id', $property->getKey())
@@ -34,6 +35,7 @@ final class RoomAvailability
             ->where('property_id', $property->getKey())
             ->where('room_type_id', $roomTypeId)
             ->whereNotIn('status', self::NOT_HOLDING)
+            ->when($exceptReservationId !== null, fn (Builder $query) => $query->where('id', '!=', $exceptReservationId))
             ->where('check_in_date', '<', $checkOut)
             ->where('check_out_date', '>', $checkIn)
             ->get(['check_in_date', 'check_out_date']);

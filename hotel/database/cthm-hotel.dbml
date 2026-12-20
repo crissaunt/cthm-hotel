@@ -241,6 +241,10 @@ Table guests {
   marketing_consent boolean [default: false]
   marketing_consent_date datetime
   marketing_consent_source varchar(140) [note: 'one of: Booking Page | Desk | WhatsApp Keyword']
+  title varchar(20) [note: 'one of: Mr | Mrs | Ms | Dr | Prof | Other']
+  other_contacts text [note: 'other contact details, one per line']
+  customer_type varchar(140) [note: 'one of: Individual | Group | Corporate | Government Agency | VIP | Conference Delegate']
+  company_id "bigint unsigned" [note: 'FK corporate_accounts, nullOnDelete']
   created_at timestamp
   updated_at timestamp
 
@@ -409,7 +413,7 @@ Table reservations {
   source_tag varchar(255)
   ota_ref varchar(255)
   ota_live_key varchar(255) [unique]
-  idempotency_key varchar(255)
+  idempotency_key varchar(255) [note: 'unique with property_id; a repeated submission returns the first booking']
   hold_expires_on datetime
   room_type_id "bigint unsigned" [not null]
   room_id "bigint unsigned"
@@ -440,6 +444,12 @@ Table reservations {
   advance_paid decimal(18,2)
   is_pay_at_hotel boolean [default: false]
   special_requests text
+  special_requests_reviewed_at datetime [note: 'staff checked the requests; a changed text clears it']
+  special_requests_reviewed_by_id "bigint unsigned" [note: 'FK users']
+  special_requests_guaranteed boolean [default: false, note: 'hotel guarantees the requests, not subject to availability']
+  guest_history_reviewed_at datetime [note: 'staff checked the guest history before booking']
+  guest_history_reviewed_by_id "bigint unsigned" [note: 'FK users']
+  payment_arrangement varchar(40) [note: 'one of: Deposit paid | Pay at hotel | Bill to company']
   booking_type varchar(140) [default: 'Individual', note: 'one of: Individual | Group | Corporate']
   market_segment varchar(140) [note: 'one of: Corporate | Leisure | Group | MICE | Government | Wedding | Long Stay | Airline Crew | Complimentary | House Use']
   company_id "bigint unsigned"
@@ -511,10 +521,29 @@ Table reservations {
   late_checkout boolean [default: false]
   needs_accessible boolean [default: false]
   needs_connecting boolean [default: false]
+  arrival_time time
+  departure_time time
+  special_needs text
+  other_services text [note: 'other services the guest will use']
+  payment_mode varchar(140) [note: 'form of settlement']
   created_at timestamp
   updated_at timestamp
 
   Note: 'Reservation (table).'
+}
+
+Table reservation_confirmations {
+  id bigint [pk, increment]
+  reservation_id "bigint unsigned" [not null, note: 'FK reservations, cascade delete']
+  method varchar(40) [not null, note: 'one of: Phone | Email sent by staff | In person | Printed and handed over. The system does not send email.']
+  signature varchar(64) [not null, note: 'hash of the booking details that were given; a different signature needs a new confirmation']
+  confirmed_by_id "bigint unsigned" [note: 'FK users, nullable']
+  confirmed_at datetime [not null]
+  note varchar(500)
+  created_at timestamp
+  updated_at timestamp
+
+  Note: 'Append-only. Each row is one time the booking was given to the guest. Rows are never edited, so earlier confirmations stay on record.'
 }
 
 Table room_blocks {
@@ -1606,7 +1635,7 @@ Table folio_payments {
   currency varchar(255)
   fx_amount decimal(18,6)
   exchange_rate decimal(18,6) [default: 1]
-  idempotency_key varchar(255)
+  idempotency_key varchar(255) [unique, note: 'advance payments use advance:{reservation id}']
   transaction_code_id "bigint unsigned"
   gl_code varchar(255)
   refund_of varchar(255)

@@ -7,6 +7,7 @@ import { workingProperty } from '@/lib/properties'
 import type { HotelSummary } from '@/types'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
+import ReservationDetailPanel from '@/components/ReservationDetailPanel.vue'
 
 interface Reservation {
   id: number
@@ -33,6 +34,7 @@ interface Guest {
 
 interface JourneyEvent {
   key: string
+  reservationId: number
   date: string
   title: string
   detail: string
@@ -108,6 +110,9 @@ const filteredGuests = computed(() => {
     : guests.value
 })
 
+// The reservation whose sidebar is open, picked from a Journey row.
+const selectedReservationId = ref<number | null>(null)
+
 const selectedKey = computed(() => (typeof route.query.guest === 'string' ? route.query.guest : null))
 const selectedGuest = computed(() => guests.value.find((guest) => guest.key === selectedKey.value) ?? null)
 
@@ -132,17 +137,17 @@ function journey(guest: Guest): JourneyEvent[] {
       const stay = `${reservation.ref} · ${shortDate(reservation.arrival)} → ${shortDate(reservation.departure)}`
       if (reservation.status === 'Checked Out') {
         return [
-          { key: `${reservation.id}-in`, date: reservation.arrival, title: `Checked in · ${reservation.room}`, detail: stay, tone: 'stayed' },
-          { key: `${reservation.id}-out`, date: reservation.departure, title: `Checked out · ${reservation.room}`, detail: stay, tone: 'stayed' },
+          { key: `${reservation.id}-in`, date: reservation.arrival, title: `Checked in · ${reservation.room}`, detail: stay, reservationId: reservation.id, tone: 'stayed' },
+          { key: `${reservation.id}-out`, date: reservation.departure, title: `Checked out · ${reservation.room}`, detail: stay, reservationId: reservation.id, tone: 'stayed' },
         ]
       }
       if (reservation.status === 'Checked In') {
-        return [{ key: `${reservation.id}-in`, date: reservation.arrival, title: `Checked in · ${reservation.room}`, detail: stay, tone: 'inhouse' }]
+        return [{ key: `${reservation.id}-in`, date: reservation.arrival, title: `Checked in · ${reservation.room}`, detail: stay, reservationId: reservation.id, tone: 'inhouse' }]
       }
       if (reservation.status === 'Cancelled') {
-        return [{ key: `${reservation.id}-cancel`, date: reservation.arrival, title: 'Booking cancelled', detail: stay, tone: 'cancelled' }]
+        return [{ key: `${reservation.id}-cancel`, date: reservation.arrival, title: 'Booking cancelled', detail: stay, reservationId: reservation.id, tone: 'cancelled' }]
       }
-      return [{ key: `${reservation.id}-upcoming`, date: reservation.arrival, title: `Upcoming stay · ${reservation.room}`, detail: stay, tone: 'upcoming' }]
+      return [{ key: `${reservation.id}-upcoming`, date: reservation.arrival, title: `Upcoming stay · ${reservation.room}`, detail: stay, reservationId: reservation.id, tone: 'upcoming' }]
     })
     .sort((a, b) => b.date.localeCompare(a.date))
 }
@@ -271,13 +276,20 @@ onMounted(load)
           </div>
 
           <ol v-if="journey(selectedGuest).length" class="mt-6 space-y-6">
-            <li v-for="event in journey(selectedGuest)" :key="event.key" class="flex gap-4">
-              <span class="mt-2 h-2.5 w-2.5 shrink-0 rounded-full" :class="toneDot[event.tone]" />
-              <div class="min-w-0 flex-1">
-                <p class="text-sm font-semibold text-ink">{{ event.title }}</p>
-                <p class="mt-1 text-sm text-muted">{{ event.detail }}</p>
-              </div>
-              <span class="shrink-0 text-xs text-muted">{{ shortDate(event.date) }}</span>
+            <li v-for="event in journey(selectedGuest)" :key="event.key">
+              <button
+                type="button"
+                class="-mx-2 cursor-pointer flex w-[calc(100%+1rem)] gap-4 rounded-xs px-2 py-1 text-left hover:bg-brand-soft/50"
+                :aria-label="`Open ${event.title}`"
+                @click="selectedReservationId = event.reservationId"
+              >
+                <span class="mt-2 h-2.5 w-2.5 shrink-0 rounded-full" :class="toneDot[event.tone]" />
+                <div class="min-w-0 flex-1">
+                  <p class="text-sm font-semibold text-ink">{{ event.title }}</p>
+                  <p class="mt-1 text-sm text-muted">{{ event.detail }}</p>
+                </div>
+                <span class="shrink-0 text-xs text-muted">{{ shortDate(event.date) }}</span>
+              </button>
             </li>
           </ol>
           <p v-else class="mt-6 text-sm text-muted">No stays yet.</p>
@@ -413,4 +425,12 @@ onMounted(load)
       </table>
     </div>
   </section>
+
+  <ReservationDetailPanel
+    :property-id="workingProperty.id"
+    :reservation-id="selectedReservationId"
+    :currency="currency"
+    @close="selectedReservationId = null"
+    @changed="load"
+  />
 </template>

@@ -1,7 +1,7 @@
 <script setup lang="ts"></script>
 
 <template>
-  <div class="min-h-screen bg-gray-50 text-gray-900 antialiased">
+  <div class="min-h-screen bg-white text-gray-900 antialiased">
     <RouterView />
   </div>
 </template>

@@ -14,7 +14,7 @@ beforeEach(function () {
     $this->hotel = Property::create(Access::propertyPayload());
     $this->otherHotel = Property::create(Access::propertyPayload(['property_name' => 'Bohol Bay Resort', 'short_code' => 'BBR']));
 
-    $this->manager = Access::userWith(['staff.view', 'staff.manage', 'properties.view', 'business_date.view', 'audit.view', 'config.view', 'front_desk.view', 'folio.post', 'folio.refund', 'deposits.collect', 'deposits.settle']);
+    $this->manager = Access::userWith(['staff.view', 'staff.manage', 'properties.view', 'business_date.view', 'audit.view', 'config.view', 'front_desk.view', 'folio.post', 'folio.refund', 'deposits.collect', 'deposits.settle', 'reservations.cancel', 'reservations.amend']);
     $this->manager->properties()->attach($this->hotel);
 
     $this->staffRole = Role::where('name', 'Front Desk')->firstOrFail();

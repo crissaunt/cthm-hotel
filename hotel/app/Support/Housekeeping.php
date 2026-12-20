@@ -94,6 +94,9 @@ final class Housekeeping
             return null;
         }
 
-        return self::createTask($propertyId, $roomId, 'Checkout Clean', 'High', ['reservation_id' => $reservationId]);
+        // A guest in the early arrival queue for this room makes its clean urgent.
+        $priority = ArrivalQueue::guestQueuedFor($roomId) ? 'Urgent' : 'High';
+
+        return self::createTask($propertyId, $roomId, 'Checkout Clean', $priority, ['reservation_id' => $reservationId]);
     }
 }

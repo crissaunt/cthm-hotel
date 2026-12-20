@@ -5,8 +5,8 @@
 @source "../**/*.ts";
 
 /*
- * Palette: #35004B (brand) and #FFFFFF. Other colours are tints or shades of
- * the brand hue, so neutrals belong to the same system.
+ * Palette: #35004B (brand) and #FFFFFF. Neutrals (gray-*) use Tailwind's
+ * default gray scale.
  */
 @theme {
   --color-brand: #35004b;
@@ -16,23 +16,50 @@
   --color-ink: #1c1023;
   --color-muted: #6b6274;
 
-  /* Purple-tinted neutrals, replacing Tailwind's default grays. */
-  --color-gray-50: #faf8fc;
-  --color-gray-100: #f3e9f7;
-  --color-gray-200: #e9ddef;
-  --color-gray-300: #d2c3dc;
-  --color-gray-400: #a596b0;
-  --color-gray-500: #6b6274;
-  --color-gray-600: #55485e;
-  --color-gray-700: #41374b;
-  --color-gray-800: #2c2236;
-  --color-gray-900: #1c1023;
-
   --font-sans: Verdana, Geneva, sans-serif;
   --font-display: Verdana, Geneva, sans-serif;
+
+  /*
+   * Type sizes: the app uses only 11px, 13px and 15px.
+   * text-xs = 11px, text-sm = 13px, text-base and every larger step = 15px.
+   * Headings get their weight from font-semibold or font-bold, not size.
+   * Do not add text-[...] sizes; use one of these three.
+   */
+  --text-xs: 11px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+  --text-base: 15px;
+  --text-base--line-height: 22px;
+  --text-lg: 15px;
+  --text-lg--line-height: 22px;
+  --text-xl: 15px;
+  --text-xl--line-height: 22px;
+  --text-2xl: 15px;
+  --text-2xl--line-height: 22px;
+  --text-3xl: 15px;
+  --text-3xl--line-height: 22px;
+  --text-4xl: 15px;
+  --text-4xl--line-height: 22px;
+  --text-5xl: 15px;
+  --text-5xl--line-height: 22px;
+  --text-6xl: 15px;
+  --text-6xl--line-height: 22px;
+  --text-7xl: 15px;
+  --text-7xl--line-height: 22px;
+  --text-8xl: 15px;
+  --text-8xl--line-height: 22px;
+  --text-9xl: 15px;
+  --text-9xl--line-height: 22px;
 }
 
 @layer base {
+  /* Text with no size class (inputs, buttons and table cells inherit it). */
+  body {
+    font-size: var(--text-base);
+    line-height: var(--text-base--line-height);
+  }
+
   h1,
   h2,
   h3 {

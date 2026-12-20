@@ -5,6 +5,8 @@ import { workingProperty } from '@/lib/properties'
 import type { HotelSummary } from '@/types'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
+import Spinner from '@/components/Spinner.vue'
+import RoomTransferDialog from '@/components/RoomTransferDialog.vue'
 
 interface Room {
   id: number
@@ -64,8 +66,13 @@ const rooms = ref<Room[]>([])
 const roomTypes = ref<RoomType[]>([])
 const bookings = ref<Booking[]>([])
 const currency = ref('PHP')
-const loaded = ref(false)
-const loading = ref(false)
+// Rooms and bookings load from separate requests. A refresh keeps what is on screen; only the first load shows a spinner.
+type LoadState = 'loading' | 'ready' | 'error'
+const roomsState = ref<LoadState>('loading')
+const roomsError = ref('')
+const bookingsState = ref<LoadState>('loading')
+const bookingsError = ref('')
+const anyLoading = computed(() => roomsState.value === 'loading' || bookingsState.value === 'loading')
 const error = ref('')
 
 const search = ref('')
@@ -75,6 +82,7 @@ const activeFilter = ref<Filter>('all')
 const selectedRoomId = ref<number | null>(null)
 const activeTab = ref<Tab>('status')
 const savingStatus = ref(false)
+const moveOpen = ref(false)
 
 const today = isoDate(new Date())
 
@@ -219,6 +227,12 @@ function openRoom(room: Room) {
   activeTab.value = 'status'
 }
 
+// After a move the guest is in a new room: reload the board. The panel stays on the old room, which now shows as empty and dirty.
+async function onRoomMoved() {
+  moveOpen.value = false
+  await load()
+}
+
 // Sets the housekeeping status of the open room. "Out of Order" takes it out of service.
 async function setHousekeeping(status: string) {
   if (workingProperty.id === null || selectedRoom.value === null) return
@@ -236,29 +250,54 @@ async function setHousekeeping(status: string) {
   }
 }
 
-async function load() {
+async function loadRooms() {
   if (workingProperty.id === null) return
-  loading.value = true
-  error.value = ''
-
+  if (roomsState.value !== 'ready') roomsState.value = 'loading'
+  roomsError.value = ''
   try {
     const base = `/properties/${workingProperty.id}`
-    const [roomRes, typeRes, bookingRes, summaryRes] = await Promise.all([
+    const [roomRes, typeRes] = await Promise.all([
       api.get<{ data: Room[] }>(`${base}/config/rooms`),
       api.get<{ data: RoomType[] }>(`${base}/config/room_types`),
-      api.get<{ data: Booking[] }>(`${base}/reservations`),
-      api.get<{ data: HotelSummary }>(`${base}/summary`),
     ])
     rooms.value = roomRes.data.data
     roomTypes.value = typeRes.data.data
-    bookings.value = bookingRes.data.data
-    currency.value = summaryRes.data.data.property.currency
+    roomsState.value = 'ready'
+  } catch (e) {
+    roomsError.value = errorMessage(e)
+    roomsState.value = 'error'
+  }
+}
+
+async function loadBookings() {
+  if (workingProperty.id === null) return
+  if (bookingsState.value !== 'ready') bookingsState.value = 'loading'
+  bookingsError.value = ''
+  try {
+    const res = await api.get<{ data: Booking[] }>(`/properties/${workingProperty.id}/reservations`)
+    bookings.value = res.data.data
+    bookingsState.value = 'ready'
+  } catch (e) {
+    bookingsError.value = errorMessage(e)
+    bookingsState.value = 'error'
+  }
+}
+
+// The currency only formats money in the stay panel, so it can arrive last without blocking the board.
+async function loadCurrency() {
+  if (workingProperty.id === null) return
+  try {
+    const res = await api.get<{ data: HotelSummary }>(`/properties/${workingProperty.id}/summary`)
+    currency.value = res.data.data.property.currency
   } catch (e) {
     error.value = errorMessage(e)
-  } finally {
-    loading.value = false
-    loaded.value = true
   }
+}
+
+function load() {
+  void loadRooms()
+  void loadBookings()
+  void loadCurrency()
 }
 
 watch(() => workingProperty.id, load)
@@ -284,7 +323,7 @@ onMounted(load)
         <button
           type="button"
           aria-label="Refresh"
-          :disabled="loading"
+          :disabled="anyLoading"
           class="flex h-9 w-9 items-center justify-center rounded-xs bg-white text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:opacity-50"
           @click="load"
         >
@@ -369,21 +408,19 @@ onMounted(load)
             </div>
             <p class="mt-1 truncate text-xs" :class="subtleClass(room)">{{ typeName(room) }}</p>
             <p v-if="inHouse(room)" class="mt-2 truncate text-sm font-semibold">{{ surname(inHouse(room)?.guest ?? '') }}</p>
-            <p class="mt-auto pt-2 text-[0.65rem] font-semibold uppercase tracking-wide" :class="subtleClass(room)">
+            <p class="mt-auto pt-2 text-xs font-semibold uppercase tracking-wide" :class="subtleClass(room)">
               {{ room.housekeeping_status ?? '—' }}
             </p>
           </button>
         </div>
       </div>
 
-      <p v-if="!visibleRooms.length" class="py-12 text-center text-sm text-muted">
-        {{
-          !loaded || loading
-            ? 'Loading rooms…'
-            : rooms.length
-              ? 'No rooms match these filters.'
-              : 'No rooms yet. Add them under Hotel configuration → Rooms.'
-        }}
+      <div v-if="roomsState === 'loading' && !rooms.length" class="flex justify-center py-14">
+        <Spinner />
+      </div>
+      <p v-else-if="roomsState === 'error' && !rooms.length" class="py-12 text-center text-sm text-rose-800">{{ roomsError }}</p>
+      <p v-else-if="!visibleRooms.length" class="py-12 text-center text-sm text-muted">
+        {{ rooms.length ? 'No rooms match these filters.' : 'No rooms yet. Add them under Hotel configuration → Rooms.' }}
       </p>
     </div>
 
@@ -395,6 +432,8 @@ onMounted(load)
       <span class="inline-flex items-center gap-2"><span class="h-3 w-3 rounded bg-emerald-900" /> Occupied</span>
       <span class="inline-flex items-center gap-2"><Icon name="right-to-bracket" /> Arrives today</span>
       <span class="inline-flex items-center gap-2"><Icon name="right-from-bracket" /> Leaves today</span>
+      <span v-if="bookingsState === 'loading'" class="inline-flex items-center gap-2"><Spinner size="sm" /> Loading guests…</span>
+      <span v-else-if="bookingsState === 'error'" class="text-rose-800">{{ bookingsError }}</span>
     </div>
   </section>
 
@@ -510,7 +549,7 @@ onMounted(load)
             <button type="button" disabled title="Guest requests are not built yet" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50">
               Guest requests
             </button>
-            <button type="button" disabled title="Moving rooms is not built yet" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50">
+            <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="moveOpen = true">
               Move room
             </button>
           </div>
@@ -566,4 +605,13 @@ onMounted(load)
       <p v-else class="text-sm text-muted">This section is not built yet.</p>
     </div>
   </aside>
+
+  <RoomTransferDialog
+    v-if="moveOpen && currentStay && selectedRoom && workingProperty.id !== null"
+    :property-id="workingProperty.id"
+    :reservation-id="currentStay.id"
+    :current-room="selectedRoom.room_number"
+    @close="moveOpen = false"
+    @transferred="onRoomMoved"
+  />
 </template>

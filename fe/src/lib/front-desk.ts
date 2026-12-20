@@ -9,6 +9,7 @@ export interface FrontDeskModule {
 // Sidebar order of the front desk portal. Modules without a screen yet show a placeholder.
 export const frontDeskModules: FrontDeskModule[] = [
   { path: 'in-house', label: 'Guests in Hotel', icon: 'bed' },
+  { path: 'arrival-queue', label: 'Early Arrival Queue', icon: 'mug-hot' },
   { path: 'reservations', label: 'Bookings', icon: 'clipboard-list' },
   { path: 'tape-chart', label: 'Room Plan', icon: 'table-cells' },
   { path: 'room-board', label: 'Room Status', icon: 'door-open' },

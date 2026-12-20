@@ -15,6 +15,7 @@ const auditView = () => import('@/views/AuditLogView.vue')
 // Front desk modules that have a built screen. Any other module shows the placeholder.
 const frontDeskScreens: Record<string, RouteComponent> = {
   'in-house': () => import('@/views/front-desk/InHouseView.vue'),
+  'arrival-queue': () => import('@/views/front-desk/ArrivalQueueView.vue'),
   reservations: () => import('@/views/front-desk/ReservationsView.vue'),
   'tape-chart': () => import('@/views/front-desk/TapeChartView.vue'),
   'room-board': () => import('@/views/front-desk/RoomBoardView.vue'),
@@ -89,6 +90,12 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, portal: 'front-desk', permission: 'front_desk.view' },
     children: [
       { path: '', name: 'front-desk-today', component: () => import('@/views/front-desk/FrontDeskTodayView.vue'), meta: { label: 'Today' } },
+      {
+        path: 'registration/:id(\\d+)',
+        name: 'front-desk-registration',
+        component: () => import('@/views/front-desk/RegistrationCardView.vue'),
+        meta: { label: 'Registration card' },
+      },
       ...frontDeskModules.map((module) => ({
         path: module.path,
         name: `front-desk-${module.path}`,
@@ -121,6 +128,7 @@ const routes: RouteRecordRaw[] = [
     children: [
       { path: '', name: 'housekeeping-board', component: () => import('@/views/housekeeping/HousekeepingBoardView.vue'), meta: { label: 'Room Board' } },
       { path: 'tasks', name: 'housekeeping-tasks', component: () => import('@/views/housekeeping/HousekeepingTasksView.vue'), meta: { label: 'Tasks' } },
+      { path: 'queue-rooms', name: 'housekeeping-queue-rooms', component: () => import('@/views/housekeeping/QueueRoomsView.vue'), meta: { label: 'Queue Rooms' } },
       { path: 'lost-and-found', name: 'housekeeping-lost-and-found', component: () => import('@/views/housekeeping/LostAndFoundView.vue'), meta: { label: 'Lost & Found' } },
       { path: 'laundry', name: 'housekeeping-laundry', component: () => import('@/views/housekeeping/LaundryView.vue'), meta: { label: 'Laundry' } },
       { path: 'maintenance', name: 'housekeeping-maintenance', component: () => import('@/views/housekeeping/MaintenanceView.vue'), meta: { label: 'Maintenance' } },

@@ -6,5 +6,5 @@ defineProps<{ name: IconName }>()
 </script>
 
 <template>
-  <FontAwesomeIcon :icon="name" fixed-width />
+  <FontAwesomeIcon :icon="name" fixed-width  />
 </template>

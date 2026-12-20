@@ -4,16 +4,20 @@ namespace App\Http\Controllers\FrontDesk;
 
 use App\Http\Controllers\Controller;
 use App\Models\Property;
+use App\Support\ArrivalQueue;
 use App\Support\Audit\AuditLogger;
 use App\Support\BookingFile;
 use App\Support\Bookings\Bookings;
 use App\Support\BusinessDate;
 use App\Support\Folio\Deposits;
 use App\Support\Folio\Folios;
+use App\Support\Folio\Ledger;
 use App\Support\Folio\PaymentModes;
 use App\Support\Housekeeping;
 use App\Support\Money;
 use App\Support\Pricing\RateEngine;
+use App\Support\Reservations\CancellationPolicy;
+use App\Support\Reservations\NoShows;
 use App\Support\RoomAvailability;
 use App\Support\RoomOccupancy;
 use App\Support\RoomReadiness;
@@ -35,6 +39,11 @@ class ReservationController extends Controller
     /** Statuses of guests who are due to arrive and have not checked in. */
     private const ARRIVING = ['Confirmed', 'Pending Payment', 'Held', 'Requested'];
 
+    /** A deposit paid at booking must be between these shares of the booking total. */
+    private const DEPOSIT_MIN_PERCENT = 20;
+
+    private const DEPOSIT_MAX_PERCENT = 30;
+
     /** Allowed values, as documented on the reservations table columns. */
     private const BOOKED_VIA = ['Direct', 'Phone', 'Walk-in', 'OTA', 'Website', 'Agent'];
 
@@ -53,6 +62,7 @@ class ReservationController extends Controller
         private readonly RateEngine $rates,
         private readonly Folios $folios,
         private readonly Deposits $deposits,
+        private readonly Ledger $ledger,
     ) {}
 
     /**
@@ -176,8 +186,9 @@ class ReservationController extends Controller
             'special_requests_guaranteed' => ['sometimes', 'boolean'],
             'payment_arrangement' => ['required', Rule::in(BookingFile::PAYMENT_ARRANGEMENTS)],
             'payment_mode' => ['nullable', 'string', Rule::in(PaymentModes::ALL)],
-            'advance_amount' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
-            'payment_reference' => ['nullable', 'string', 'max:255'],
+            'advance_amount' => ['nullable', 'numeric', 'min:0', 'max:10000000', 'decimal:0,2'],
+            'payment_reference' => ['nullable', 'string', 'max:255', Rule::requiredIf(fn (): bool => ($request->input('payment_arrangement') === 'Deposit paid')
+                && in_array($request->input('payment_mode'), PaymentModes::NEEDS_REFERENCE, true))],
             'idempotency_key' => ['nullable', 'string', 'max:100'],
             'valet_parking' => ['sometimes', 'boolean'],
             'early_checkin' => ['sometimes', 'boolean'],
@@ -185,10 +196,8 @@ class ReservationController extends Controller
             'title' => ['nullable', 'string', Rule::in(self::TITLES)],
             'address_line' => ['nullable', 'string', 'max:255'],
             'city' => ['nullable', 'string', 'max:255'],
-            'fax' => ['nullable', 'string', 'max:50'],
             'other_contacts' => ['nullable', 'string', 'max:1000'],
             'customer_type' => ['nullable', 'string', Rule::in(self::CUSTOMER_TYPES)],
-            'manual_file_location' => ['nullable', 'string', 'max:255'],
             'arrival_time' => ['nullable', 'date_format:H:i'],
             'departure_time' => ['nullable', 'date_format:H:i'],
             'special_needs' => ['nullable', 'string', 'max:2000'],
@@ -264,8 +273,13 @@ class ReservationController extends Controller
                 'special_requests_guaranteed' => (bool) ($validated['special_requests_guaranteed'] ?? false),
             ]);
 
+            // The cancellation policy in force now is kept with the booking, so a later policy change does not alter it.
+            DB::table('reservations')->where('id', $reservationId)->update([
+                'cancellation_policy' => json_encode(app(CancellationPolicy::class)->current($property, (bool) $quote['non_refundable'])),
+            ]);
+
             if ($advance > 0) {
-                $this->postDeposit($property, $reservationId, $advance, $validated);
+                $this->postDeposit($property, $reservationId, $advance, $validated, $userId);
             }
 
             $row = DB::table('reservations')
@@ -326,37 +340,44 @@ class ReservationController extends Controller
             throw ValidationException::withMessages(['payment_mode' => 'Choose how the deposit was paid.']);
         }
 
-        if ($amount > $total) {
-            throw ValidationException::withMessages(['advance_amount' => 'The deposit cannot be more than the booking total.']);
+        $minimum = round($total * self::DEPOSIT_MIN_PERCENT / 100, 2);
+        $maximum = round($total * self::DEPOSIT_MAX_PERCENT / 100, 2);
+
+        if (Money::cents($amount) < Money::cents($minimum) || Money::cents($amount) > Money::cents($maximum)) {
+            throw ValidationException::withMessages(['advance_amount' => sprintf(
+                'The deposit must be between %d%% and %d%% of the booking total: %s to %s.',
+                self::DEPOSIT_MIN_PERCENT,
+                self::DEPOSIT_MAX_PERCENT,
+                '₱'.number_format($minimum, 2),
+                '₱'.number_format($maximum, 2),
+            )]);
         }
 
         return $amount;
     }
 
     /**
-     * Posts the deposit as an Advance payment on the stay's folio, once. The key stops a second posting.
+     * Posts the deposit as an Advance payment on the stay's folio, once, through the folio ledger. The key stops a
+     * second posting; the ledger keeps the folio totals and the stay's advance paid in step.
      *
      * @param  array<string, mixed>  $validated
      */
-    private function postDeposit(Property $property, int $reservationId, float $amount, array $validated): void
+    private function postDeposit(Property $property, int $reservationId, float $amount, array $validated, ?int $userId): void
     {
         $this->folios->openMissing($property, [$reservationId]);
 
-        $folioId = (int) DB::table('folios')->where('reservation_id', $reservationId)->value('id');
+        $folio = $this->ledger->lockOpenFolio($property, (int) DB::table('folios')->where('reservation_id', $reservationId)->value('id'));
 
-        DB::table('folio_payments')->insert([
-            'folio_id' => $folioId,
-            'posting_date' => $this->businessDate->current($property)->toDateString(),
-            'payment_kind' => 'Advance',
-            'mode' => $validated['payment_mode'],
-            'amount' => $amount,
-            'reference' => $validated['payment_reference'] ?? null,
-            'idempotency_key' => 'advance:'.$reservationId,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        $this->folios->recalculate($folioId);
+        $this->ledger->recordPayment(
+            $property,
+            $folio,
+            'Advance',
+            $validated['payment_mode'],
+            Money::cents($amount),
+            $validated['payment_reference'] ?? null,
+            'advance:'.$reservationId,
+            $userId,
+        );
     }
 
     /**
@@ -677,6 +698,8 @@ class ReservationController extends Controller
 
         DB::table('rooms')->where('id', $record->room_id)->update(['occupancy_status' => 'Occupied', 'updated_at' => now()]);
 
+        ArrivalQueue::end([$record->id]);
+
         $this->audit->record('reservation.checked_in', null, ['code' => $record->code], $property);
 
         return response()->json(['data' => ['id' => (int) $record->id, 'status' => 'Checked In']]);
@@ -685,36 +708,20 @@ class ReservationController extends Controller
     /**
      * Marks a confirmed booking whose arrival date has passed as a no-show. Fees and charges are not handled here.
      */
-    public function markNoShow(Request $request, Property $property, int $reservation): JsonResponse
+    public function markNoShow(Request $request, Property $property, int $reservation, NoShows $noShows): JsonResponse
     {
-        $code = DB::transaction(function () use ($property, $reservation): string {
-            $this->businessDate->lockForClose($property);
+        $validated = $request->validate([
+            'quote_token' => ['nullable', 'string', 'max:128'],
+            'override_fee' => ['nullable', 'numeric', 'min:0', 'max:10000000', 'decimal:0,2'],
+            'override_reason' => ['nullable', 'string', 'max:500'],
+            'note' => ['nullable', 'string', 'max:2000'],
+            'idempotency_key' => ['nullable', 'string', 'max:100'],
+        ]);
 
-            $record = DB::table('reservations')
-                ->where('property_id', $property->getKey())
-                ->where('id', $reservation)
-                ->first(['id', 'code', 'status', 'check_in_date']);
-
-            abort_if($record === null, Response::HTTP_NOT_FOUND);
-
-            if ($record->status !== 'Confirmed') {
-                throw ValidationException::withMessages(['status' => 'Only confirmed bookings can be marked no-show.']);
-            }
-
-            $businessDate = $this->businessDate->current($property)->toDateString();
-
-            if ($record->check_in_date > $businessDate) {
-                throw ValidationException::withMessages(['check_in_date' => "This stay arrives on {$record->check_in_date}, after the business date, so it cannot be a no-show yet."]);
-            }
-
-            DB::table('reservations')->where('id', $record->id)->update(['status' => 'No Show', 'updated_at' => now()]);
-
-            return (string) $record->code;
-        });
-
-        $this->audit->record('reservation.no_show', null, ['code' => $code], $property, $request->user());
-
-        return response()->json(['data' => ['id' => $reservation, 'status' => 'No Show']]);
+        return response()->json(['data' => $noShows->mark($property, $reservation, [
+            ...$validated,
+            'key' => $request->header('Idempotency-Key') ?? ($validated['idempotency_key'] ?? null),
+        ], $request->user())]);
     }
 
     /**
@@ -741,6 +748,8 @@ class ReservationController extends Controller
                 'reservations.discount_amount', 'reservations.advance_paid', 'reservations.payment_arrangement',
                 'reservations.special_requests_guaranteed', 'reservations.special_requests_reviewed_at',
                 'reservations.guest_history_reviewed_at',
+                'reservations.revision', 'reservations.room_type_id', 'reservations.rate_plan_id',
+                'reservations.guarantee_type', 'reservations.guarantee_reference', 'reservations.no_show_fee',
             ]);
 
         abort_if($record === null, Response::HTTP_NOT_FOUND);
@@ -772,6 +781,11 @@ class ReservationController extends Controller
             'id' => (int) $record->id,
             'ref' => (string) $record->code,
             'status' => (string) $record->status,
+            'revision' => (int) $record->revision,
+            'room_type_id' => (int) $record->room_type_id,
+            'rate_plan_id' => $record->rate_plan_id === null ? null : (int) $record->rate_plan_id,
+            'guarantee' => $record->guarantee_type === null ? null : ['type' => (string) $record->guarantee_type, 'reference' => $record->guarantee_reference],
+            'no_show_fee' => $record->no_show_fee === null ? null : round((float) $record->no_show_fee, 2),
             'source' => (string) ($record->source ?? 'Manual'),
             'channel' => $record->channel,
             'booking_type' => (string) ($record->booking_type ?? 'Individual'),
@@ -1100,7 +1114,9 @@ class ReservationController extends Controller
     }
 
     /**
-     * @return array{id: int, ref: string, guest: string, room: string, arrival: string, departure: string, status: string, type: string, source: string, total: float, advance: float, adults: int, planned_check_in: ?string, planned_check_out: ?string}
+     * The room is the room number, or the room type while no room is assigned. room_number and room_type give the two apart.
+     *
+     * @return array{id: int, ref: string, guest: string, room: string, room_number: ?string, room_type: string, arrival: string, departure: string, status: string, type: string, source: string, total: float, advance: float, adults: int, planned_check_in: ?string, planned_check_out: ?string}
      */
     private function row(object $row): array
     {
@@ -1111,6 +1127,8 @@ class ReservationController extends Controller
             'ref' => (string) $row->code,
             'guest' => (string) ($row->guest_name ?? ''),
             'room' => (string) ($row->room_number ?? $row->room_type_name),
+            'room_number' => $row->room_number !== null ? (string) $row->room_number : null,
+            'room_type' => (string) $row->room_type_name,
             'arrival' => (string) $row->check_in_date,
             'departure' => (string) $row->check_out_date,
             'status' => (string) $row->status,

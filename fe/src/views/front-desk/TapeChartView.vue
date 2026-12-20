@@ -4,6 +4,8 @@ import { api, errorMessage } from '@/lib/api'
 import { workingProperty } from '@/lib/properties'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
+import Spinner from '@/components/Spinner.vue'
+import RoomTransferDialog from '@/components/RoomTransferDialog.vue'
 
 const DAYS = 14
 const SHOWN_STATUSES = ['Confirmed', 'Checked In', 'Checked Out']
@@ -36,8 +38,13 @@ interface Booking {
 const rooms = ref<Room[]>([])
 const roomTypes = ref<RoomType[]>([])
 const bookings = ref<Booking[]>([])
-const loaded = ref(false)
-const loading = ref(false)
+// Rooms and bookings load from separate requests, so each part shows as soon as its own data is in.
+type LoadState = 'loading' | 'ready' | 'error'
+const roomsState = ref<LoadState>('loading')
+const roomsError = ref('')
+const bookingsState = ref<LoadState>('loading')
+const bookingsError = ref('')
+const anyLoading = computed(() => roomsState.value === 'loading' || bookingsState.value === 'loading')
 const error = ref('')
 const roomTypeFilter = ref('all')
 const selected = ref<Booking | null>(null)
@@ -119,6 +126,16 @@ function barStyle(booking: Booking) {
   const to = Math.min(dayDifference(start.value, stayEnd(booking)), DAYS)
   const slot = 100 / DAYS
   return { left: `${from * slot}%`, width: `${(to - from) * slot}%` }
+}
+
+// Moving a room is offered for a guest who is in house, as the stay panel and the room board both do.
+const moveOpen = ref(false)
+
+// The moved stay's room changed, so reload the chart and close the stay panel, which still shows the old room.
+async function onRoomMoved() {
+  moveOpen.value = false
+  selected.value = null
+  await load()
 }
 
 function barClass(status: string): string {
@@ -222,31 +239,57 @@ async function saveTimes() {
   }
 }
 
-async function load() {
+// A refresh after a change keeps what is on screen; only the first load shows the spinner.
+async function loadRooms() {
   if (workingProperty.id === null) return
-  loading.value = true
-  error.value = ''
-
+  if (roomsState.value !== 'ready') roomsState.value = 'loading'
+  roomsError.value = ''
   try {
     const base = `/properties/${workingProperty.id}`
-    const [roomRes, typeRes, bookingRes, dateRes] = await Promise.all([
+    const [roomRes, typeRes] = await Promise.all([
       api.get<{ data: Room[] }>(`${base}/config/rooms`),
       api.get<{ data: RoomType[] }>(`${base}/config/room_types`),
-      api.get<{ data: Booking[] }>(`${base}/reservations`),
-      api.get<{ data: { business_date: string } }>(`${base}/business-date`),
     ])
-    const firstLoad = !businessDate.value
-    businessDate.value = dateRes.data.data.business_date
-    if (firstLoad) start.value = businessDate.value
     rooms.value = roomRes.data.data
     roomTypes.value = typeRes.data.data
-    bookings.value = bookingRes.data.data
+    roomsState.value = 'ready'
+  } catch (e) {
+    roomsError.value = errorMessage(e)
+    roomsState.value = 'error'
+  }
+}
+
+async function loadBookings() {
+  if (workingProperty.id === null) return
+  if (bookingsState.value !== 'ready') bookingsState.value = 'loading'
+  bookingsError.value = ''
+  try {
+    const res = await api.get<{ data: Booking[] }>(`/properties/${workingProperty.id}/reservations`)
+    bookings.value = res.data.data
+    bookingsState.value = 'ready'
+  } catch (e) {
+    bookingsError.value = errorMessage(e)
+    bookingsState.value = 'error'
+  }
+}
+
+// The business date sets the day the plan opens on, the first time it loads.
+async function loadBusinessDate() {
+  if (workingProperty.id === null) return
+  try {
+    const res = await api.get<{ data: { business_date: string } }>(`/properties/${workingProperty.id}/business-date`)
+    const firstLoad = !businessDate.value
+    businessDate.value = res.data.data.business_date
+    if (firstLoad) start.value = businessDate.value
   } catch (e) {
     error.value = errorMessage(e)
-  } finally {
-    loading.value = false
-    loaded.value = true
   }
+}
+
+function load() {
+  void loadBusinessDate()
+  void loadRooms()
+  void loadBookings()
 }
 
 watch(() => workingProperty.id, load)
@@ -255,6 +298,7 @@ onMounted(load)
 
 <template>
   <Alert :message="error" />
+  <p role="status" class="sr-only">{{ anyLoading ? 'Loading the tape chart' : '' }}</p>
 
   <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
     <h1 class="text-lg font-semibold text-ink">Tape chart</h1>
@@ -341,7 +385,7 @@ onMounted(load)
           >
             <div class="flex items-center gap-2 px-3 py-3">
               <span class="font-semibold text-ink">Room {{ room.room_number }}</span>
-              <span class="text-[0.65rem] uppercase tracking-wide text-muted">{{ room.housekeeping_status ?? '—' }}</span>
+              <span class="text-xs uppercase tracking-wide text-muted">{{ room.housekeeping_status ?? '—' }}</span>
             </div>
             <div
               v-for="day in days"
@@ -367,9 +411,11 @@ onMounted(load)
           </div>
         </template>
 
-        <p v-if="!rooms.length" class="px-6 py-12 text-center text-sm text-muted">
-          {{ !loaded || loading ? 'Loading rooms…' : 'No rooms yet. Add them under Hotel configuration → Rooms.' }}
-        </p>
+        <div v-if="roomsState === 'loading' && !rooms.length" class="flex justify-center py-14">
+          <Spinner />
+        </div>
+        <p v-else-if="roomsState === 'error'" class="px-6 py-12 text-center text-sm text-rose-800">{{ roomsError }}</p>
+        <p v-else-if="!rooms.length" class="px-6 py-12 text-center text-sm text-muted">No rooms yet. Add them under Hotel configuration → Rooms.</p>
       </div>
     </div>
 
@@ -377,6 +423,8 @@ onMounted(load)
       <span class="inline-flex items-center gap-2"><span class="h-3 w-3 rounded bg-brand" /> Confirmed</span>
       <span class="inline-flex items-center gap-2"><span class="h-3 w-3 rounded bg-emerald-700" /> Checked in</span>
       <span class="inline-flex items-center gap-2"><span class="h-3 w-3 rounded bg-gray-200" /> Checked out</span>
+      <span v-if="bookingsState === 'loading'" class="inline-flex items-center gap-2"><Spinner size="sm" /> Loading bookings…</span>
+      <span v-else-if="bookingsState === 'error'" class="text-rose-800">{{ bookingsError }}</span>
       <span class="ml-auto">Click a booking to see its details.</span>
     </div>
   </section>
@@ -406,7 +454,10 @@ onMounted(load)
 
     <div class="flex-1 overflow-y-auto p-6">
       <Alert :message="error" class="mb-4" />
-      <template v-if="arrivalPlan.length">
+      <div v-if="anyLoading" class="flex justify-center py-10">
+        <Spinner />
+      </div>
+      <template v-else-if="arrivalPlan.length">
         <ul class="divide-y divide-brand-line">
           <li v-for="item in arrivalPlan" :key="item.booking.id" class="py-3 text-sm">
             <p class="font-semibold text-ink">{{ item.booking.guest }}</p>
@@ -490,7 +541,13 @@ onMounted(load)
       </dl>
 
       <div class="grid grid-cols-2 gap-2">
-        <button type="button" disabled title="Moving rooms is not built yet" class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50">
+        <button
+          type="button"
+          :disabled="selected.status !== 'Checked In'"
+          :title="selected.status !== 'Checked In' ? 'Only a guest who is in house can move rooms' : undefined"
+          class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+          @click="moveOpen = true"
+        >
           Move room
         </button>
         <button type="button" disabled title="Changing dates is not built yet" class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50">
@@ -535,4 +592,13 @@ onMounted(load)
       </button>
     </footer>
   </aside>
+
+  <RoomTransferDialog
+    v-if="moveOpen && selected && workingProperty.id !== null"
+    :property-id="workingProperty.id"
+    :reservation-id="selected.id"
+    :current-room="selected.room"
+    @close="moveOpen = false"
+    @transferred="onRoomMoved"
+  />
 </template>

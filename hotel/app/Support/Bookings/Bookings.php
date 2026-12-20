@@ -144,11 +144,9 @@ class Bookings
             'title' => $validated['title'] ?? null,
             'address_line' => $validated['address_line'] ?? null,
             'city' => $validated['city'] ?? null,
-            'fax' => $validated['fax'] ?? null,
             'other_contacts' => $validated['other_contacts'] ?? null,
             'customer_type' => $validated['customer_type'] ?? null,
             'company_id' => $validated['company_id'] ?? null,
-            'manual_file_location' => $validated['manual_file_location'] ?? null,
         ];
     }
 

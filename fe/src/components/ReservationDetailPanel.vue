@@ -11,6 +11,11 @@ import CheckOutDialog from '@/components/CheckOutDialog.vue'
 import RegistrationCardDialog from '@/components/RegistrationCardDialog.vue'
 import DepositPanel from '@/components/DepositPanel.vue'
 import BookingConfirmationDialog from '@/components/BookingConfirmationDialog.vue'
+import CancelBookingDialog from '@/components/CancelBookingDialog.vue'
+import ReservationHistory from '@/components/ReservationHistory.vue'
+import AmendBookingDialog from '@/components/AmendBookingDialog.vue'
+import BookingGuarantee from '@/components/BookingGuarantee.vue'
+import { can } from '@/lib/session'
 
 type Detail = ReservationDetail
 
@@ -29,11 +34,14 @@ const transferOpen = ref(false)
 const checkOutOpen = ref(false)
 const registrationOpen = ref(false)
 const confirmationOpen = ref(false)
+const cancelOpen = ref(false)
+const amendOpen = ref(false)
+const historyKey = ref(0)
 
 // Focus stays in the panel, also after a dialog on top of it closes, so Esc keeps working.
 const panelEl = ref<HTMLElement | null>(null)
 onMounted(() => panelEl.value?.focus())
-watch([registrationOpen, transferOpen, checkInOpen, checkOutOpen, confirmationOpen], (open) => {
+watch([registrationOpen, transferOpen, checkInOpen, checkOutOpen, confirmationOpen, cancelOpen, amendOpen], (open) => {
   if (!open.some(Boolean)) nextTick(() => panelEl.value?.focus())
 })
 const savingInstruction = ref(false)
@@ -232,6 +240,17 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
             </dl>
             <p v-else class="mt-3 text-sm text-muted">No folio yet.</p>
           </section>
+
+          <BookingGuarantee
+            v-if="propertyId !== null && ['Requested', 'Held', 'Pending Payment', 'Confirmed'].includes(detail.status)"
+            :property-id="propertyId"
+            :reservation-id="detail.id"
+            :guarantee="detail.guarantee ?? null"
+            :advance="detail.payment.advance"
+            :editable="true"
+            @saved="historyKey++; fetchDetail()"
+          />
+          <ReservationHistory v-if="propertyId !== null" :property-id="propertyId" :reservation-id="detail.id" :refresh-key="historyKey" />
 
           <!-- Security deposit -->
           <DepositPanel
@@ -432,6 +451,22 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
         <span v-else />
 
         <div class="flex items-center gap-2">
+          <button
+            v-if="detail && can('reservations.amend') && ['Requested', 'Held', 'Pending Payment', 'Confirmed', 'Checked In'].includes(detail.status)"
+            type="button"
+            :class="disabledButton"
+            @click="amendOpen = true"
+          >
+            Change booking
+          </button>
+          <button
+            v-if="detail && can('reservations.cancel') && ['Inquiry', 'Quoted', 'Requested', 'Held', 'Pending Payment', 'Confirmed'].includes(detail.status)"
+            type="button"
+            class="rounded-xs bg-white px-3 py-2 text-sm text-red-700 ring-1 ring-red-200 hover:bg-red-50"
+            @click="cancelOpen = true"
+          >
+            Cancel booking
+          </button>
           <button type="button" :class="disabledButton" :disabled="!detail" @click="confirmationOpen = true">Booking confirmation</button>
           <button type="button" :class="disabledButton" :disabled="!detail" @click="registrationOpen = true">Registration card</button>
           <button
@@ -488,6 +523,22 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
       :currency="currency"
       @close="confirmationOpen = false"
       @recorded="onConfirmationRecorded"
+    />
+    <AmendBookingDialog
+      v-if="amendOpen && detail && propertyId !== null"
+      :property-id="propertyId"
+      :detail="detail"
+      :currency="currency"
+      @close="amendOpen = false"
+      @amended="historyKey++; onCheckedOut()"
+    />
+    <CancelBookingDialog
+      v-if="cancelOpen && detail && propertyId !== null"
+      :property-id="propertyId"
+      :detail="detail"
+      :currency="currency"
+      @close="cancelOpen = false"
+      @cancelled="historyKey++; onCheckedOut()"
     />
   </template>
 </template>

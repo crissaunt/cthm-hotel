@@ -231,7 +231,7 @@ onMounted(load)
             @click="bookCell(row.id, cell.day, cell.available)"
           >
             <span class="text-base font-semibold">{{ cell.available }}</span>
-            <span class="text-[0.65rem] text-muted">{{ money(row.price) }}</span>
+            <span class="text-xs text-muted">{{ money(row.price) }}</span>
           </button>
         </div>
 

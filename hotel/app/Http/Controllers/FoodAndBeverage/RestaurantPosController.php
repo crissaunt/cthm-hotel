@@ -269,6 +269,31 @@ class RestaurantPosController extends Controller
         });
     }
 
+    /**
+     * Voids an open check that has no lines, so it no longer blocks the night audit. A check with lines must be settled.
+     */
+    public function void(Request $request, Property $property, int $check): JsonResponse
+    {
+        return DB::transaction(function () use ($request, $property, $check): JsonResponse {
+            // Shared lock first, as for settle, so the void and the audit see the same open checks.
+            $this->businessDate->lockForPosting($property);
+
+            $record = $this->openCheck($property, $check);
+
+            $hasLines = DB::table('fb_check_items')->where('fb_check_id', $record->id)->exists();
+            abort_if($hasLines, Response::HTTP_UNPROCESSABLE_ENTITY, 'This check has items, so it must be settled, not voided.');
+
+            DB::table('fb_checks')->where('id', $record->id)->update([
+                'status' => 'Voided',
+                'updated_at' => now(),
+            ]);
+
+            $this->audit->record('fb.check_voided', null, ['check' => $record->code], $property, $request->user());
+
+            return response()->json(['data' => $this->detail($property, $check)]);
+        });
+    }
+
     private function settleLocked(Request $request, Property $property, int $check): JsonResponse
     {
         $record = $this->openCheck($property, $check);

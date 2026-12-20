@@ -5,6 +5,7 @@ import Alert from '@/components/Alert.vue'
 import { api, errorMessage } from '@/lib/api'
 import { workingProperty } from '@/lib/properties'
 import { formatMoney, shortDate } from '@/lib/reservation-detail'
+import { parseGuestRows } from '@/lib/group-names'
 
 interface GroupRow {
   id: number
@@ -27,6 +28,22 @@ interface RoomType {
   children_capacity: number | null
 }
 
+interface RoomingRow {
+  id: number
+  code: string
+  guest: string
+  room_type: string
+  room: string | null
+  adults: number
+  children: number
+  arrival: string
+  departure: string
+  status: string
+  amount: number
+  paid: number
+  others: string[]
+}
+
 interface GroupDetail {
   id: number
   code: string
@@ -35,33 +52,48 @@ interface GroupDetail {
   status: string
   arrival: string
   departure: string
+  valid_until: string | null
   payer: string | null
   payer_name: string | null
   main_guest: string | null
   main_guest_phone: string | null
   blocks: { room_type: string; rooms: number; rate: number }[]
-  rooming: {
-    id: number
-    code: string
-    guest: string
-    room_type: string
-    room: string | null
-    adults: number
-    children: number
-    arrival: string
-    departure: string
-    status: string
-  }[]
+  rooming: RoomingRow[]
+  totals: { rooms: number; charges: number; paid: number; due: number }
   movements: { date: string; arrivals: number; departures: number; in_house: number }[]
 }
 
+interface Quotation {
+  code: string
+  status: string
+  issued: string
+  valid_until: string | null
+  property: { name: string; address: string; phone: string | null; email: string | null; gstin: string | null }
+  group: { name: string; type: string | null; arrival: string; departure: string; nights: number }
+  payer: string | null
+  lines: { room_type: string; rooms: number; nights: number; rate: number; before_tax: number; tax: number; total: number }[]
+  totals: { rooms: number; before_tax: number; tax: number; total: number }
+  terms: string[]
+}
+
+// One room's guests: the primary guest (gets the room key at check-in) and a name for each other adult.
 interface RoomGuest {
   guest_name: string
+  occupants: string[]
   adults: number
   children: number
 }
 
-const statuses = ['Open', 'Confirmed', 'Cancelled']
+interface WizardResult {
+  kind: 'quote' | 'book'
+  id: number
+  code: string
+  rooms: number
+}
+
+type DetailTab = 'guests' | 'rooms' | 'bill'
+
+const statuses = ['Quoted', 'Confirmed', 'Cancelled']
 const groupTypes = ['Corporate', 'Wedding', 'Event', 'Tour', 'Other']
 const phoneCodes = ['+91', '+63', '+1', '+44']
 const steps = ['Group', 'Rooms', 'Guest names', 'Price and confirm']
@@ -106,6 +138,11 @@ const submitting = ref(false)
 const roomTypes = ref<RoomType[]>([])
 const quantities = ref<Record<number, number>>({})
 const guestsByType = ref<Record<number, RoomGuest[]>>({})
+const result = ref<WizardResult | null>(null)
+const pasteOpen = ref(false)
+const pasteText = ref('')
+const namesMessage = ref('')
+const csvInput = ref<HTMLInputElement | null>(null)
 
 function blankGroup() {
   return {
@@ -117,6 +154,8 @@ function blankGroup() {
     mainGuest: '',
     phoneCode: '',
     phone: '',
+    validUntil: '',
+    contactName: '',
   }
 }
 
@@ -135,6 +174,10 @@ async function openForm() {
   step.value = 0
   attempted.value = false
   formError.value = ''
+  result.value = null
+  pasteOpen.value = false
+  pasteText.value = ''
+  namesMessage.value = ''
   showForm.value = true
   try {
     const res = await api.get<{ data: RoomType[] }>(`${base()}/room-types`)
@@ -164,12 +207,27 @@ watch(quantities, (counts) => {
     const existing = guestsByType.value[type.id] ?? []
     next[type.id] = Array.from({ length: count }, (_, index) => existing[index] ?? {
       guest_name: '',
+      occupants: [],
       adults: Math.min(2, type.adults_capacity ?? 2),
       children: 0,
     })
   }
   guestsByType.value = next
 }, { deep: true })
+
+// Keeps one name field for each adult after the primary guest, so 2 adults means 2 names in the room.
+watch(guestsByType, (byType) => {
+  for (const guests of Object.values(byType)) {
+    for (const guest of guests) {
+      const others = Math.max(0, (Number(guest.adults) || 1) - 1)
+      if (guest.occupants.length < others) {
+        guest.occupants.push(...Array.from({ length: others - guest.occupants.length }, () => ''))
+      } else if (guest.occupants.length > others) {
+        guest.occupants.splice(others)
+      }
+    }
+  }
+}, { deep: true, immediate: true })
 
 const roomsInOrder = computed(() =>
   roomTypes.value.flatMap((type) =>
@@ -181,8 +239,9 @@ const stepTwoError = computed(() => (totalRooms.value === 0 ? 'Choose at least o
 
 const stepThreeError = computed(() => {
   for (const { type, guest } of roomsInOrder.value) {
-    if (!guest.guest_name.trim()) return 'Enter a guest name for every room.'
+    if (!guest.guest_name.trim()) return 'Enter the primary guest for every room.'
     if (guest.adults < 1) return `${type.name} needs at least one adult.`
+    if (guest.occupants.some((name) => !name.trim())) return 'Enter a name for every adult in each room.'
     if (type.adults_capacity !== null && guest.adults > type.adults_capacity) {
       return `${type.name} holds up to ${type.adults_capacity} adults.`
     }
@@ -217,36 +276,100 @@ function nextStep() {
   step.value++
 }
 
-async function confirmGroup() {
+// Fills the rooms in order with names pasted from Excel or read from a CSV file.
+function applyGuestNames(text: string) {
+  const rows = parseGuestRows(text)
+
+  if (rows.length === 0) {
+    namesMessage.value = 'No guest names found in that text.'
+    return
+  }
+
+  const slots = roomsInOrder.value
+  rows.slice(0, slots.length).forEach((row, index) => {
+    slots[index]!.guest.guest_name = row.name
+  })
+
+  const extra = rows.length - slots.length
+  namesMessage.value = extra > 0
+    ? `${Math.min(rows.length, slots.length)} name(s) filled. ${extra} did not fit: go back to Rooms and add more rooms.`
+    : `${rows.length} name(s) filled.`
+  pasteText.value = ''
+  pasteOpen.value = false
+}
+
+async function onCsvChosen(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  applyGuestNames(await file.text())
+  input.value = ''
+}
+
+function downloadTemplate() {
+  const blob = new Blob(['Guest,Phone\n'], { type: 'text/csv' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'guest-names-template.csv'
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+function payloadFromForm() {
+  return {
+    name: form.value.name.trim(),
+    type: form.value.type,
+    arrival: form.value.arrival,
+    departure: form.value.departure,
+    payer: form.value.payer,
+    main_guest: form.value.mainGuest.trim(),
+    phone_code: form.value.phoneCode,
+    phone: form.value.phone.trim(),
+    valid_until: form.value.validUntil || null,
+    contact_name: form.value.payer === 'company' ? form.value.contactName.trim() || null : null,
+    rooms: roomsInOrder.value.map(({ type, guest }) => ({
+      room_type_id: type.id,
+      guest_name: guest.guest_name.trim(),
+      occupants: guest.occupants.map((name) => name.trim()),
+      adults: guest.adults,
+      children: guest.children,
+    })),
+  }
+}
+
+// Saves the group as a quotation (holds nothing) or books it straight away (holds the rooms).
+async function submitWizard(kind: 'quote' | 'book') {
   attempted.value = true
   if (workingProperty.id === null || stepOneError.value || stepTwoError.value || stepThreeError.value) return
   submitting.value = true
   formError.value = ''
   try {
-    const res = await api.post<{ data: { id: number } }>(`${base()}/group-bookings`, {
-      name: form.value.name.trim(),
-      type: form.value.type,
-      arrival: form.value.arrival,
-      departure: form.value.departure,
-      payer: form.value.payer,
-      main_guest: form.value.mainGuest.trim(),
-      phone_code: form.value.phoneCode,
-      phone: form.value.phone.trim(),
-      rooms: roomsInOrder.value.map(({ type, guest }) => ({
-        room_type_id: type.id,
-        guest_name: guest.guest_name.trim(),
-        adults: guest.adults,
-        children: guest.children,
-      })),
-    })
-    showForm.value = false
+    const path = kind === 'quote' ? 'group-bookings/quotations' : 'group-bookings'
+    const res = await api.post<{ data: { id: number; code: string } }>(`${base()}/${path}`, payloadFromForm())
+    result.value = { kind, id: res.data.data.id, code: res.data.data.code, rooms: totalRooms.value }
     await loadGroups()
-    await openDetail(res.data.data.id)
   } catch (e) {
     formError.value = errorMessage(e)
   } finally {
     submitting.value = false
   }
+}
+
+function openResultGroup() {
+  if (result.value === null) return
+  const id = result.value.id
+  showForm.value = false
+  result.value = null
+  openDetail(id)
+}
+
+function openResultQuotation() {
+  if (result.value === null) return
+  const id = result.value.id
+  showForm.value = false
+  result.value = null
+  openDetail(id).then(() => openQuotation(id))
 }
 
 // Detail -----------------------------------------------------------------
@@ -256,12 +379,20 @@ const detail = ref<GroupDetail | null>(null)
 const detailError = ref('')
 const checkingIn = ref(false)
 const checkInMessage = ref('')
+const bookingQuote = ref(false)
+const tab = ref<DetailTab>('guests')
+const nameEdits = ref<Record<number, string>>({})
+const selectedRooms = ref<number[]>([])
+const savingNames = ref(false)
 
 async function openDetail(id: number) {
   selectedId.value = id
   detail.value = null
   detailError.value = ''
   checkInMessage.value = ''
+  selectedRooms.value = []
+  nameEdits.value = {}
+  tab.value = 'guests'
   try {
     const res = await api.get<{ data: GroupDetail }>(`${base()}/group-bookings/${id}`)
     detail.value = res.data.data
@@ -270,15 +401,51 @@ async function openDetail(id: number) {
   }
 }
 
-async function checkInGroup() {
+const isQuotation = computed(() => detail.value?.status === 'Quoted')
+
+// Rooms that can be checked in now: confirmed and not yet arrived as checked in.
+const checkInRows = computed(() => detail.value?.rooming.filter((row) => row.status === 'Confirmed') ?? [])
+
+const namedRooms = computed(() => detail.value?.rooming.filter((row) => row.guest.trim() !== '').length ?? 0)
+
+const roomingUnassigned = computed(() => detail.value?.rooming.filter((row) => row.room === null).length ?? 0)
+
+const changedNames = computed(() =>
+  (detail.value?.rooming ?? []).filter((row) => {
+    const edit = nameEdits.value[row.id]
+    return edit !== undefined && edit.trim() !== row.guest
+  }),
+)
+
+const billByType = computed(() => {
+  const totals = new Map<string, { type: string; rooms: number; charges: number; paid: number }>()
+  for (const row of detail.value?.rooming ?? []) {
+    const entry = totals.get(row.room_type) ?? { type: row.room_type, rooms: 0, charges: 0, paid: 0 }
+    entry.rooms++
+    entry.charges += row.amount
+    entry.paid += row.paid
+    totals.set(row.room_type, entry)
+  }
+  return [...totals.values()]
+})
+
+function toggleRoom(id: number) {
+  selectedRooms.value = selectedRooms.value.includes(id)
+    ? selectedRooms.value.filter((value) => value !== id)
+    : [...selectedRooms.value, id]
+}
+
+async function checkIn(reservationIds: number[] | null) {
   if (detail.value === null) return
+  const groupId = detail.value.id
   checkingIn.value = true
   detailError.value = ''
   checkInMessage.value = ''
   try {
-    const res = await api.post<{ data: { checked_in: number } }>(`${base()}/group-bookings/${detail.value.id}/check-in`)
+    const body = reservationIds === null ? {} : { reservation_ids: reservationIds }
+    const res = await api.post<{ data: { checked_in: number } }>(`${base()}/group-bookings/${groupId}/check-in`, body)
+    await openDetail(groupId)
     checkInMessage.value = `${res.data.data.checked_in} room(s) checked in.`
-    await openDetail(detail.value.id)
     await loadGroups()
   } catch (e) {
     detailError.value = errorMessage(e)
@@ -287,11 +454,70 @@ async function checkInGroup() {
   }
 }
 
-const roomingUnassigned = computed(() => detail.value?.rooming.filter((row) => row.room === null).length ?? 0)
+async function saveNames() {
+  if (detail.value === null) return
+  const groupId = detail.value.id
+  const rooms = changedNames.value.map((row) => ({ reservation_id: row.id, guest_name: (nameEdits.value[row.id] ?? '').trim() }))
+  if (rooms.some((room) => room.guest_name === '')) {
+    detailError.value = 'Enter a name for every changed room.'
+    return
+  }
+  savingNames.value = true
+  detailError.value = ''
+  try {
+    await api.post(`${base()}/group-bookings/${groupId}/rooming`, { rooms })
+    await openDetail(groupId)
+  } catch (e) {
+    detailError.value = errorMessage(e)
+  } finally {
+    savingNames.value = false
+  }
+}
+
+async function bookQuotation() {
+  if (detail.value === null) return
+  const groupId = detail.value.id
+  bookingQuote.value = true
+  detailError.value = ''
+  try {
+    await api.post(`${base()}/group-bookings/${groupId}/book`)
+    await openDetail(groupId)
+    await loadGroups()
+  } catch (e) {
+    detailError.value = errorMessage(e)
+  } finally {
+    bookingQuote.value = false
+  }
+}
+
+// Quotation page -----------------------------------------------------------
+
+const quotationId = ref<number | null>(null)
+const quotation = ref<Quotation | null>(null)
+const quotationError = ref('')
+
+async function openQuotation(id: number) {
+  quotationId.value = id
+  quotation.value = null
+  quotationError.value = ''
+  try {
+    const res = await api.get<{ data: Quotation }>(`${base()}/group-bookings/${id}/quotation`)
+    quotation.value = res.data.data
+  } catch (e) {
+    quotationError.value = errorMessage(e)
+  }
+}
+
+function closeQuotation() {
+  quotationId.value = null
+  quotation.value = null
+}
+
+const printQuotation = () => window.print()
 </script>
 
 <template>
-  <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
+  <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line print:hidden">
     <div class="flex flex-wrap items-start justify-between gap-4">
       <div>
         <h1 class="text-lg font-semibold text-ink">Groups &amp; Blocks</h1>
@@ -358,10 +584,10 @@ const roomingUnassigned = computed(() => detail.value?.rooming.filter((row) => r
         <thead class="text-xs uppercase tracking-wider text-muted">
           <tr class="border-b border-brand-line">
             <th scope="col" class="px-3 py-3 font-medium">Group</th>
+            <th scope="col" class="px-3 py-3 font-medium">Code</th>
             <th scope="col" class="px-3 py-3 font-medium">Company</th>
             <th scope="col" class="px-3 py-3 font-medium">Arrive</th>
             <th scope="col" class="px-3 py-3 font-medium">Depart</th>
-            <th scope="col" class="px-3 py-3 font-medium">Cutoff</th>
             <th scope="col" class="px-3 py-3 font-medium">Status</th>
           </tr>
         </thead>
@@ -375,10 +601,10 @@ const roomingUnassigned = computed(() => detail.value?.rooming.filter((row) => r
             @keydown.enter="openDetail(group.id)"
           >
             <td class="px-3 py-3 font-semibold text-ink">{{ group.name }}</td>
+            <td class="px-3 py-3 text-ink/80">{{ group.code }}</td>
             <td class="px-3 py-3 text-ink/80">{{ group.company ?? '—' }}</td>
             <td class="px-3 py-3 text-ink/80">{{ shortDate(group.arrival) }}</td>
             <td class="px-3 py-3 text-ink/80">{{ shortDate(group.departure) }}</td>
-            <td class="px-3 py-3 text-ink/80">{{ group.cutoff ? shortDate(group.cutoff) : '—' }}</td>
             <td class="px-3 py-3 text-ink/80">{{ group.status }}</td>
           </tr>
           <tr v-if="!groups.length">
@@ -392,12 +618,13 @@ const roomingUnassigned = computed(() => detail.value?.rooming.filter((row) => r
   </section>
 
   <!-- New group wizard -->
-  <div v-if="showForm" class="fixed inset-0 z-30 bg-ink/40" aria-hidden="true" @click="showForm = false" />
+  <div v-if="showForm" class="fixed inset-0 z-30 bg-ink/40 print:hidden" aria-hidden="true" @click="showForm = false" />
   <aside
     v-if="showForm"
-    class="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col bg-white shadow-2xl ring-1 ring-brand-line"
+    class="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col bg-white shadow-2xl ring-1 ring-brand-line print:hidden"
     role="dialog"
     aria-labelledby="group-booking-title"
+    tabindex="-1"
     @keydown.esc="showForm = false"
   >
     <header class="border-b border-brand-line px-6 py-4">
@@ -422,8 +649,28 @@ const roomingUnassigned = computed(() => detail.value?.rooming.filter((row) => r
     <div class="flex-1 overflow-y-auto p-6">
       <Alert :message="formError" />
 
+      <!-- Result of saving a quotation or booking -->
+      <template v-if="result">
+        <p class="text-sm text-ink">
+          <template v-if="result.kind === 'quote'">
+            Quotation {{ result.code }} saved for {{ result.rooms }} room(s). No rooms are held until you book the group.
+          </template>
+          <template v-else>
+            Group {{ result.code }} booked: {{ result.rooms }} room(s) confirmed.
+          </template>
+        </p>
+        <button
+          v-if="result.kind === 'quote'"
+          type="button"
+          class="mt-4 inline-flex items-center gap-2 text-sm font-semibold text-brand hover:text-brand-dark"
+          @click="openResultQuotation"
+        >
+          <Icon name="file-lines" /> Open the quotation to print or send
+        </button>
+      </template>
+
       <!-- 1. Group -->
-      <template v-if="step === 0">
+      <template v-else-if="step === 0">
         <div class="space-y-6">
           <label class="block text-sm font-medium text-ink">
             Group name <span class="text-rose-600">*</span>
@@ -467,6 +714,10 @@ const roomingUnassigned = computed(() => detail.value?.rooming.filter((row) => r
               {{ form.payer === 'company' ? 'Company' : 'Main guest' }} <span class="text-rose-600">*</span>
               <input v-model="form.mainGuest" maxlength="255" class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
             </label>
+            <label v-if="form.payer === 'company'" class="block text-sm font-medium text-ink">
+              Contact name
+              <input v-model="form.contactName" maxlength="255" class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
+            </label>
             <div class="block text-sm font-medium text-ink">
               Phone
               <div class="mt-1 flex rounded-xs bg-white ring-1 ring-brand-line focus-within:ring-2 focus-within:ring-brand/30">
@@ -484,7 +735,7 @@ const roomingUnassigned = computed(() => detail.value?.rooming.filter((row) => r
       <!-- 2. Rooms -->
       <template v-else-if="step === 1">
         <p class="text-sm text-muted">
-          {{ nights }} night{{ nights === 1 ? '' : 's' }} · choose how many rooms of each type. Rooms are checked against what is free on those dates when you confirm.
+          {{ nights }} night{{ nights === 1 ? '' : 's' }} · choose how many rooms of each type. Rooms are checked against what is free on those dates when you book.
         </p>
         <ul class="mt-4 divide-y divide-brand-line rounded-sm ring-1 ring-brand-line">
           <li v-for="type in roomTypes" :key="type.id" class="flex flex-wrap items-center justify-between gap-4 px-4 py-3">
@@ -522,17 +773,47 @@ const roomingUnassigned = computed(() => detail.value?.rooming.filter((row) => r
 
       <!-- 3. Guest names -->
       <template v-else-if="step === 2">
-        <p class="text-sm text-muted">One guest name for each room. The adults and children set the room's occupancy.</p>
+        <p class="text-sm text-muted">
+          Name every adult in each room. The primary guest is the one who gets the room key at check-in. Pasting from Excel fills the primary guests.
+        </p>
+
+        <div class="mt-4 flex flex-wrap gap-2">
+          <button type="button" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="pasteOpen = !pasteOpen">
+            <Icon name="clipboard-list" /> Paste from Excel
+          </button>
+          <button type="button" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="csvInput?.click()">
+            <Icon name="upload" /> Upload CSV
+          </button>
+          <input ref="csvInput" type="file" accept=".csv,text/csv" class="hidden" aria-label="Choose a CSV file of guest names" @change="onCsvChosen" />
+          <button type="button" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm font-semibold text-brand ring-1 ring-brand-line hover:bg-brand-soft" @click="downloadTemplate">
+            <Icon name="download" /> Download template
+          </button>
+        </div>
+
+        <div v-if="pasteOpen" class="mt-3 rounded-sm bg-white p-4 ring-1 ring-brand-line">
+          <label class="block text-xs font-medium text-muted">
+            Copy the guest names from Excel (one guest per row) and paste them here
+            <textarea v-model="pasteText" rows="5" class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
+          </label>
+          <div class="mt-3 flex gap-2">
+            <button type="button" class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark" @click="applyGuestNames(pasteText)">Fill the rooms</button>
+            <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="pasteOpen = false">Cancel</button>
+          </div>
+        </div>
+
+        <p v-if="namesMessage" class="mt-3 text-sm text-ink">{{ namesMessage }}</p>
+
         <div v-for="type in roomTypes.filter((item) => (guestsByType[item.id]?.length ?? 0) > 0)" :key="type.id" class="mt-4">
           <h3 class="text-sm font-semibold text-ink">{{ type.name }}</h3>
           <div class="mt-2 space-y-3">
             <div
               v-for="(guest, index) in guestsByType[type.id]"
               :key="index"
-              class="grid gap-3 rounded-sm bg-white p-4 ring-1 ring-brand-line sm:grid-cols-[1fr_6rem_6rem]"
+              class="rounded-sm bg-white p-4 ring-1 ring-brand-line"
             >
+              <div class="grid gap-3 sm:grid-cols-[1fr_6rem_6rem]">
               <label class="block text-xs font-medium text-muted">
-                Room {{ index + 1 }} guest
+                Room {{ index + 1 }} · primary guest (gets the room key)
                 <input
                   v-model="guest.guest_name"
                   maxlength="255"
@@ -559,6 +840,17 @@ const roomingUnassigned = computed(() => detail.value?.rooming.filter((row) => r
                   class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
                 />
               </label>
+              </div>
+              <div v-if="guest.occupants.length" class="mt-3 grid gap-3 sm:grid-cols-2">
+                <label v-for="(_, otherIndex) in guest.occupants" :key="otherIndex" class="block text-xs font-medium text-muted">
+                  Adult {{ otherIndex + 2 }} name
+                  <input
+                    v-model="guest.occupants[otherIndex]"
+                    maxlength="255"
+                    class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+                  />
+                </label>
+              </div>
             </div>
           </div>
         </div>
@@ -566,7 +858,7 @@ const roomingUnassigned = computed(() => detail.value?.rooming.filter((row) => r
 
       <!-- 4. Price and confirm -->
       <template v-else>
-        <p class="text-sm text-muted">Rates come from the room types. Each room becomes its own reservation under this group.</p>
+        <p class="text-sm text-muted">Rates come from the room types. Booking holds the rooms; saving a quotation does not.</p>
         <table class="mt-4 w-full text-left text-sm">
           <thead class="text-xs uppercase tracking-wider text-muted">
             <tr class="border-b border-brand-line">
@@ -586,50 +878,77 @@ const roomingUnassigned = computed(() => detail.value?.rooming.filter((row) => r
           </tbody>
           <tfoot>
             <tr>
-              <td colspan="3" class="py-3 text-right font-semibold text-ink">Group total (incl. tax)</td>
+              <td colspan="3" class="py-3 text-right font-semibold text-ink">Rooms total (with tax)</td>
               <td class="py-3 text-right font-semibold text-ink">{{ money(priceTotal) }}</td>
             </tr>
           </tfoot>
         </table>
-        <p class="mt-4 text-xs text-muted">Changing a rate for this group is not built yet.</p>
+
+        <label class="mt-6 block text-sm font-medium text-ink">
+          Quotation valid until (optional)
+          <input v-model="form.validUntil" type="date" class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30 sm:w-64" />
+        </label>
+        <p class="mt-2 rounded-sm bg-gray-50 p-3 text-xs text-muted">
+          Save as quotation: nothing is held or booked, and you can print it for the client. Book group: keeps the rooms and books the named guests now.
+        </p>
       </template>
     </div>
 
     <footer class="flex items-center justify-between gap-4 border-t border-brand-line bg-gray-50 px-6 py-4">
-      <p v-if="attempted && currentError" class="text-sm text-rose-700">{{ currentError }}</p>
+      <p v-if="!result && attempted && currentError" class="text-sm text-rose-700">{{ currentError }}</p>
       <span v-else />
       <div class="flex gap-2">
-        <button v-if="step > 0" type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="step--">
-          Back
-        </button>
-        <button
-          v-if="step < steps.length - 1"
-          type="button"
-          class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark"
-          @click="nextStep"
-        >
-          Next
-        </button>
-        <button
-          v-else
-          type="button"
-          :disabled="submitting"
-          class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
-          @click="confirmGroup"
-        >
-          {{ submitting ? 'Booking…' : 'Confirm group' }}
-        </button>
+        <template v-if="result">
+          <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="showForm = false">
+            Close
+          </button>
+          <button v-if="result.kind === 'book'" type="button" class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark" @click="openResultGroup">
+            Open group
+          </button>
+        </template>
+        <template v-else>
+          <button v-if="step > 0" type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="step--">
+            Back
+          </button>
+          <button
+            v-if="step < steps.length - 1"
+            type="button"
+            class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark"
+            @click="nextStep"
+          >
+            Next
+          </button>
+          <template v-else>
+            <button
+              type="button"
+              :disabled="submitting"
+              class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+              @click="submitWizard('quote')"
+            >
+              Save as quotation
+            </button>
+            <button
+              type="button"
+              :disabled="submitting"
+              class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
+              @click="submitWizard('book')"
+            >
+              {{ submitting ? 'Booking…' : 'Book group' }}
+            </button>
+          </template>
+        </template>
       </div>
     </footer>
   </aside>
 
-  <!-- Group detail: rooming list, movement sheet, group check-in -->
-  <div v-if="selectedId !== null" class="fixed inset-0 z-30 bg-ink/40" aria-hidden="true" @click="selectedId = null" />
+  <!-- Group detail: rooming list, bill, movement sheet, check-in -->
+  <div v-if="selectedId !== null && quotationId === null" class="fixed inset-0 z-30 bg-ink/40 print:hidden" aria-hidden="true" @click="selectedId = null" />
   <aside
-    v-if="selectedId !== null"
-    class="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col bg-white shadow-2xl ring-1 ring-brand-line"
+    v-if="selectedId !== null && quotationId === null"
+    class="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col bg-white shadow-2xl ring-1 ring-brand-line print:hidden"
     role="dialog"
     aria-labelledby="group-detail-title"
+    tabindex="-1"
     @keydown.esc="selectedId = null"
   >
     <header class="flex items-start justify-between gap-4 border-b border-brand-line px-6 py-4">
@@ -637,16 +956,26 @@ const roomingUnassigned = computed(() => detail.value?.rooming.filter((row) => r
         <h2 id="group-detail-title" class="text-lg font-semibold text-ink">{{ detail?.name ?? 'Group' }}</h2>
         <p v-if="detail" class="text-sm text-muted">
           {{ detail.code }} · {{ detail.type ?? 'Group' }} · {{ shortDate(detail.arrival) }} → {{ shortDate(detail.departure) }}
+          <span v-if="isQuotation && detail.valid_until"> · valid until {{ shortDate(detail.valid_until) }}</span>
         </p>
       </div>
-      <button
-        type="button"
-        aria-label="Close"
-        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
-        @click="selectedId = null"
-      >
-        <Icon name="xmark" />
-      </button>
+      <div class="flex items-center gap-2">
+        <span
+          v-if="detail"
+          class="rounded-xs px-2 py-1 text-xs font-medium"
+          :class="isQuotation ? 'bg-amber-50 text-amber-800' : detail.status === 'Confirmed' ? 'bg-emerald-50 text-emerald-800' : 'bg-gray-100 text-ink/80'"
+        >
+          {{ isQuotation ? 'Quotation' : detail.status }}
+        </span>
+        <button
+          type="button"
+          aria-label="Close"
+          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+          @click="selectedId = null"
+        >
+          <Icon name="xmark" />
+        </button>
+      </div>
     </header>
 
     <div class="flex-1 space-y-6 overflow-y-auto p-6">
@@ -655,56 +984,147 @@ const roomingUnassigned = computed(() => detail.value?.rooming.filter((row) => r
       <p v-if="!detail && !detailError" class="text-sm text-muted">Loading group…</p>
 
       <template v-if="detail">
-        <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
-          <dl class="grid grid-cols-2 gap-3 text-sm">
-            <div>
-              <dt class="text-xs text-muted">Status</dt>
-              <dd class="text-ink">{{ detail.status }}</dd>
-            </div>
-            <div>
-              <dt class="text-xs text-muted">Who pays</dt>
-              <dd class="text-ink">{{ detail.payer === 'company' ? detail.payer_name : 'Main guest' }}</dd>
-            </div>
-            <div>
-              <dt class="text-xs text-muted">Main guest</dt>
-              <dd class="text-ink">{{ detail.main_guest ?? '—' }}<span v-if="detail.main_guest_phone" class="text-muted"> · {{ detail.main_guest_phone }}</span></dd>
-            </div>
-            <div>
-              <dt class="text-xs text-muted">Rooms</dt>
-              <dd class="text-ink">{{ detail.rooming.length }}</dd>
-            </div>
-          </dl>
-          <ul class="mt-3 divide-y divide-brand-line text-sm">
-            <li v-for="block in detail.blocks" :key="block.room_type" class="flex justify-between py-2">
-              <span class="text-ink">{{ block.room_type }} · {{ block.rooms }} room{{ block.rooms === 1 ? '' : 's' }}</span>
-              <span class="text-muted">{{ money(block.rate) }} / night</span>
-            </li>
-          </ul>
-        </section>
-
-        <section>
-          <div class="flex items-center justify-between">
-            <h3 class="text-sm font-semibold text-ink">Rooming list</h3>
-            <span v-if="roomingUnassigned" class="text-xs text-amber-700">{{ roomingUnassigned }} room(s) without a room number</span>
+        <div v-if="isQuotation" class="rounded-sm bg-amber-50 p-4 text-sm text-amber-900">
+          This is a quotation. No rooms are held until you book the group.
+        </div>
+        <div v-else-if="checkInRows.length" class="rounded-sm bg-emerald-50 p-4 ring-1 ring-emerald-200">
+          <p class="text-sm font-semibold text-emerald-900">What to do next: {{ checkInRows.length }} room(s) not yet checked in.</p>
+          <div class="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              :disabled="checkingIn"
+              class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
+              @click="checkIn(null)"
+            >
+              {{ checkingIn ? 'Checking in…' : `Check in all (${checkInRows.length})` }}
+            </button>
+            <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="tab = 'guests'">
+              Check in one by one
+            </button>
           </div>
-          <div class="mt-2 overflow-x-auto rounded-sm ring-1 ring-brand-line">
-            <table class="w-full min-w-[32rem] text-left text-sm">
+        </div>
+
+        <dl class="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+          <div class="rounded-sm bg-white p-3 ring-1 ring-brand-line">
+            <dt class="text-xs text-muted">Rooms</dt>
+            <dd class="text-ink">{{ namedRooms }} named of {{ detail.totals.rooms }}</dd>
+          </div>
+          <div class="rounded-sm bg-white p-3 ring-1 ring-brand-line">
+            <dt class="text-xs text-muted">Room charges (with tax)</dt>
+            <dd class="text-ink">{{ money(detail.totals.charges) }}</dd>
+          </div>
+          <div class="rounded-sm bg-white p-3 ring-1 ring-brand-line">
+            <dt class="text-xs text-muted">Paid so far</dt>
+            <dd class="text-ink">{{ money(detail.totals.paid) }}</dd>
+          </div>
+          <div class="rounded-sm bg-white p-3 ring-1 ring-brand-line">
+            <dt class="text-xs text-muted">Still to pay</dt>
+            <dd class="text-ink">{{ money(detail.totals.due) }}</dd>
+          </div>
+        </dl>
+
+        <p class="text-sm text-muted">
+          Main guest: <span class="text-ink">{{ detail.main_guest ?? '—' }}</span>
+          <span v-if="detail.main_guest_phone"> · {{ detail.main_guest_phone }}</span>
+          · Who pays: <span class="text-ink">{{ detail.payer === 'company' ? detail.payer_name : 'Main guest' }}</span>
+        </p>
+
+        <div class="flex gap-1 border-b border-brand-line text-sm">
+          <button
+            v-for="item in [{ key: 'guests', label: `Guests (${detail.rooming.length})` }, { key: 'rooms', label: 'Rooms' }, { key: 'bill', label: 'Bill' }]"
+            :key="item.key"
+            type="button"
+            class="-mb-px border-b-2 px-3 py-2"
+            :class="tab === item.key ? 'border-brand font-semibold text-ink' : 'border-transparent text-muted hover:text-ink'"
+            @click="tab = item.key as DetailTab"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+
+        <!-- Guests -->
+        <section v-if="tab === 'guests'">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="text-xs text-muted">
+              Tick rooms to check them in together.
+              <span v-if="roomingUnassigned" class="text-amber-700">{{ roomingUnassigned }} room(s) without a room number, so they need a room on the tape chart first.</span>
+            </p>
+            <div class="flex gap-2">
+              <button
+                v-if="selectedRooms.length && !isQuotation"
+                type="button"
+                :disabled="checkingIn"
+                class="rounded-xs bg-brand px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
+                @click="checkIn(selectedRooms)"
+              >
+                Check in ({{ selectedRooms.length }})
+              </button>
+              <button
+                type="button"
+                :disabled="!changedNames.length || savingNames"
+                class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+                @click="saveNames"
+              >
+                {{ savingNames ? 'Saving…' : `Save names (${changedNames.length})` }}
+              </button>
+            </div>
+          </div>
+
+          <div class="mt-3 overflow-x-auto rounded-sm ring-1 ring-brand-line">
+            <table class="w-full min-w-[40rem] text-left text-sm">
               <thead class="bg-gray-50 text-xs uppercase tracking-wider text-muted">
                 <tr>
-                  <th class="px-3 py-2 font-medium">Room</th>
+                  <th class="px-3 py-2 font-medium"><span class="sr-only">Select</span></th>
                   <th class="px-3 py-2 font-medium">Guest</th>
-                  <th class="px-3 py-2 font-medium">Type</th>
-                  <th class="px-3 py-2 font-medium">Guests</th>
+                  <th class="px-3 py-2 font-medium">Room</th>
                   <th class="px-3 py-2 font-medium">Status</th>
+                  <th class="px-3 py-2 text-right font-medium">Owes</th>
+                  <th class="px-3 py-2 font-medium"><span class="sr-only">Action</span></th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="row in detail.rooming" :key="row.id" class="border-t border-brand-line">
+                <tr v-for="row in detail.rooming" :key="row.id" class="border-t border-brand-line align-top">
+                  <td class="px-3 py-2">
+                    <input
+                      v-if="row.status === 'Confirmed' && !isQuotation"
+                      type="checkbox"
+                      class="mt-2 h-4 w-4 text-brand focus:ring-brand/30"
+                      :checked="selectedRooms.includes(row.id)"
+                      :aria-label="`Select ${row.guest}`"
+                      @change="toggleRoom(row.id)"
+                    />
+                  </td>
+                  <td class="px-3 py-2">
+                    <input
+                      :value="nameEdits[row.id] ?? row.guest"
+                      maxlength="255"
+                      :aria-label="`Guest name for ${row.room_type}`"
+                      class="w-full rounded-xs bg-white px-2 py-1.5 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+                      :disabled="row.status !== 'Confirmed' && row.status !== 'Quoted'"
+                      @input="nameEdits[row.id] = ($event.target as HTMLInputElement).value"
+                    />
+                    <p class="mt-1 text-xs text-muted">
+                      Primary guest (gets the key) · {{ row.room_type }} · {{ row.adults }}A{{ row.children ? ` ${row.children}C` : '' }}
+                    </p>
+                    <p v-if="row.others.length" class="text-xs text-muted">Also staying: {{ row.others.join(', ') }}</p>
+                  </td>
                   <td class="px-3 py-2 text-ink">{{ row.room ?? 'Not assigned' }}</td>
-                  <td class="px-3 py-2 text-ink">{{ row.guest }}</td>
-                  <td class="px-3 py-2 text-ink/80">{{ row.room_type }}</td>
-                  <td class="px-3 py-2 text-ink/80">{{ row.adults }}A{{ row.children ? ` ${row.children}C` : '' }}</td>
                   <td class="px-3 py-2 text-ink/80">{{ row.status }}</td>
+                  <td class="px-3 py-2 text-right text-ink/80">{{ row.amount - row.paid > 0 ? money(row.amount - row.paid) : '—' }}</td>
+                  <td class="px-3 py-2 text-right">
+                    <button
+                      v-if="row.status === 'Confirmed' && !isQuotation"
+                      type="button"
+                      :disabled="checkingIn"
+                      class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+                      @click="checkIn([row.id])"
+                    >
+                      Check in
+                    </button>
+                  </td>
+                </tr>
+                <tr v-if="!detail.rooming.length">
+                  <td colspan="6" class="px-3 py-6 text-center text-sm text-muted">No rooms in this group.</td>
                 </tr>
               </tbody>
             </table>
@@ -712,48 +1132,198 @@ const roomingUnassigned = computed(() => detail.value?.rooming.filter((row) => r
           <p class="mt-2 text-xs text-muted">Assign rooms on the tape chart. Changing a room from here is not built yet.</p>
         </section>
 
-        <section>
-          <h3 class="text-sm font-semibold text-ink">Movement sheet</h3>
-          <div class="mt-2 overflow-x-auto rounded-sm ring-1 ring-brand-line">
-            <table class="w-full min-w-[24rem] text-left text-sm">
+        <!-- Rooms -->
+        <section v-else-if="tab === 'rooms'" class="space-y-6">
+          <div>
+            <h3 class="text-sm font-semibold text-ink">Room blocks</h3>
+            <ul class="mt-2 divide-y divide-brand-line rounded-sm text-sm ring-1 ring-brand-line">
+              <li v-for="block in detail.blocks" :key="block.room_type" class="flex justify-between px-3 py-2">
+                <span class="text-ink">{{ block.room_type }} · {{ block.rooms }} room{{ block.rooms === 1 ? '' : 's' }}</span>
+                <span class="text-muted">{{ money(block.rate) }} / night</span>
+              </li>
+            </ul>
+          </div>
+
+          <div>
+            <h3 class="text-sm font-semibold text-ink">Movement sheet</h3>
+            <div class="mt-2 overflow-x-auto rounded-sm ring-1 ring-brand-line">
+              <table class="w-full min-w-[24rem] text-left text-sm">
+                <thead class="bg-gray-50 text-xs uppercase tracking-wider text-muted">
+                  <tr>
+                    <th class="px-3 py-2 font-medium">Date</th>
+                    <th class="px-3 py-2 text-right font-medium">Arrive</th>
+                    <th class="px-3 py-2 text-right font-medium">Depart</th>
+                    <th class="px-3 py-2 text-right font-medium">In house</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="day in detail.movements" :key="day.date" class="border-t border-brand-line">
+                    <td class="px-3 py-2 text-ink">{{ shortDate(day.date) }}</td>
+                    <td class="px-3 py-2 text-right text-ink">{{ day.arrivals }}</td>
+                    <td class="px-3 py-2 text-right text-ink">{{ day.departures }}</td>
+                    <td class="px-3 py-2 text-right text-ink">{{ day.in_house }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Bill -->
+        <section v-else>
+          <div class="overflow-x-auto rounded-sm ring-1 ring-brand-line">
+            <table class="w-full min-w-[32rem] text-left text-sm">
               <thead class="bg-gray-50 text-xs uppercase tracking-wider text-muted">
                 <tr>
-                  <th class="px-3 py-2 font-medium">Date</th>
-                  <th class="px-3 py-2 text-right font-medium">Arrive</th>
-                  <th class="px-3 py-2 text-right font-medium">Depart</th>
-                  <th class="px-3 py-2 text-right font-medium">In house</th>
+                  <th class="px-3 py-2 font-medium">Room type</th>
+                  <th class="px-3 py-2 text-right font-medium">Rooms</th>
+                  <th class="px-3 py-2 text-right font-medium">Charges (with tax)</th>
+                  <th class="px-3 py-2 text-right font-medium">Paid</th>
+                  <th class="px-3 py-2 text-right font-medium">Still to pay</th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="day in detail.movements" :key="day.date" class="border-t border-brand-line">
-                  <td class="px-3 py-2 text-ink">{{ shortDate(day.date) }}</td>
-                  <td class="px-3 py-2 text-right text-ink">{{ day.arrivals }}</td>
-                  <td class="px-3 py-2 text-right text-ink">{{ day.departures }}</td>
-                  <td class="px-3 py-2 text-right text-ink">{{ day.in_house }}</td>
+                <tr v-for="line in billByType" :key="line.type" class="border-t border-brand-line">
+                  <td class="px-3 py-2 text-ink">{{ line.type }}</td>
+                  <td class="px-3 py-2 text-right text-ink">{{ line.rooms }}</td>
+                  <td class="px-3 py-2 text-right text-ink">{{ money(line.charges) }}</td>
+                  <td class="px-3 py-2 text-right text-ink">{{ money(line.paid) }}</td>
+                  <td class="px-3 py-2 text-right text-ink">{{ money(line.charges - line.paid) }}</td>
+                </tr>
+                <tr v-if="!billByType.length">
+                  <td colspan="5" class="px-3 py-6 text-center text-sm text-muted">No rooms to bill yet.</td>
                 </tr>
               </tbody>
+              <tfoot>
+                <tr class="border-t border-brand-line font-semibold text-ink">
+                  <td class="px-3 py-2">Total</td>
+                  <td class="px-3 py-2 text-right">{{ detail.totals.rooms }}</td>
+                  <td class="px-3 py-2 text-right">{{ money(detail.totals.charges) }}</td>
+                  <td class="px-3 py-2 text-right">{{ money(detail.totals.paid) }}</td>
+                  <td class="px-3 py-2 text-right">{{ money(detail.totals.due) }}</td>
+                </tr>
+              </tfoot>
             </table>
           </div>
+          <p class="mt-2 text-xs text-muted">Extras and company billing are not built yet. Paid is the deposit taken on each room.</p>
         </section>
       </template>
     </div>
 
     <footer class="flex items-center justify-between gap-3 border-t border-brand-line bg-gray-50 px-6 py-4">
-      <p class="text-xs text-muted">Check-in moves every room due on or before the business date.</p>
+      <p class="text-xs text-muted">
+        {{ isQuotation ? 'Booking holds the rooms and confirms the named guests.' : 'Check-in moves each room that has arrived.' }}
+      </p>
       <div class="flex gap-2">
-        <button
-          v-if="detail?.status === 'Confirmed'"
-          type="button"
-          :disabled="checkingIn"
-          class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
-          @click="checkInGroup"
-        >
-          {{ checkingIn ? 'Checking in…' : 'Check in group' }}
-        </button>
+        <template v-if="isQuotation">
+          <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" :disabled="!detail" @click="detail && openQuotation(detail.id)">
+            Open quotation
+          </button>
+          <button
+            type="button"
+            :disabled="bookingQuote || !detail"
+            class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
+            @click="bookQuotation"
+          >
+            {{ bookingQuote ? 'Booking…' : 'Book group' }}
+          </button>
+        </template>
         <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="selectedId = null">
           Close
         </button>
       </div>
     </footer>
   </aside>
+
+  <!-- Printable quotation -->
+  <section
+    v-if="quotationId !== null"
+    class="fixed inset-0 z-50 overflow-y-auto bg-gray-50 p-6 print:static print:overflow-visible print:bg-white print:p-0"
+    aria-label="Group quotation"
+  >
+    <div class="mx-auto mb-4 flex max-w-3xl items-center justify-between gap-4 print:hidden">
+      <button type="button" class="inline-flex items-center gap-2 text-sm text-ink hover:text-brand" @click="closeQuotation">
+        <Icon name="arrow-left" /> Back to the group
+      </button>
+      <button
+        type="button"
+        :disabled="!quotation"
+        class="inline-flex items-center gap-2 rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:opacity-50"
+        @click="printQuotation"
+      >
+        <Icon name="print" /> Print / Save as PDF
+      </button>
+    </div>
+
+    <Alert :message="quotationError" class="mx-auto max-w-3xl" />
+    <p v-if="!quotation && !quotationError" class="mx-auto max-w-3xl text-sm text-muted">Loading quotation…</p>
+
+    <article v-if="quotation" class="mx-auto max-w-3xl rounded-sm bg-white p-8 ring-1 ring-brand-line print:ring-0">
+      <header class="flex flex-wrap items-start justify-between gap-6">
+        <div>
+          <h1 class="text-lg font-semibold text-ink">{{ quotation.property.name }}</h1>
+          <p v-if="quotation.property.address" class="mt-1 text-sm text-muted">{{ quotation.property.address }}</p>
+          <p class="text-sm text-muted">
+            <span v-if="quotation.property.phone">{{ quotation.property.phone }}</span>
+            <span v-if="quotation.property.phone && quotation.property.email"> · </span>
+            <span v-if="quotation.property.email">{{ quotation.property.email }}</span>
+          </p>
+          <p v-if="quotation.property.gstin" class="text-sm text-muted">GSTIN: {{ quotation.property.gstin }}</p>
+        </div>
+        <div class="text-right">
+          <p class="text-lg font-semibold text-ink">Group quotation</p>
+          <p class="text-sm text-muted">{{ quotation.code }}</p>
+          <p class="text-sm text-muted">Issued {{ shortDate(quotation.issued) }}</p>
+        </div>
+      </header>
+
+      <div class="mt-6 rounded-sm bg-gray-50 p-4 text-sm text-ink">
+        <p>
+          <span class="font-semibold">Group:</span> {{ quotation.group.name }}<span v-if="quotation.group.type"> ({{ quotation.group.type }})</span>
+        </p>
+        <p class="mt-1">
+          <span class="font-semibold">Stay:</span> {{ shortDate(quotation.group.arrival) }} → {{ shortDate(quotation.group.departure) }} · {{ quotation.group.nights }} night{{ quotation.group.nights === 1 ? '' : 's' }}
+        </p>
+        <p v-if="quotation.payer" class="mt-1">
+          <span class="font-semibold">Billed to:</span> {{ quotation.payer }}
+        </p>
+      </div>
+
+      <table class="mt-6 w-full text-left text-sm">
+        <thead class="border-b border-brand-line text-xs uppercase tracking-wider text-muted">
+          <tr>
+            <th class="py-2 font-medium">Room type</th>
+            <th class="py-2 text-right font-medium">Rooms</th>
+            <th class="py-2 text-right font-medium">Nights</th>
+            <th class="py-2 text-right font-medium">Rate / night</th>
+            <th class="py-2 text-right font-medium">Tax</th>
+            <th class="py-2 text-right font-medium">Amount</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="line in quotation.lines" :key="line.room_type" class="border-b border-brand-line">
+            <td class="py-2 text-ink">{{ line.room_type }}</td>
+            <td class="py-2 text-right text-ink">{{ line.rooms }}</td>
+            <td class="py-2 text-right text-ink">{{ line.nights }}</td>
+            <td class="py-2 text-right text-ink">{{ money(line.rate) }}</td>
+            <td class="py-2 text-right text-ink">{{ money(line.tax) }}</td>
+            <td class="py-2 text-right font-semibold text-ink">{{ money(line.total) }}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <dl class="mt-4 ml-auto w-full max-w-xs space-y-1 text-sm">
+        <div class="flex justify-between text-muted"><dt>Rooms before tax</dt><dd>{{ money(quotation.totals.before_tax) }}</dd></div>
+        <div class="flex justify-between text-muted"><dt>Tax</dt><dd>{{ money(quotation.totals.tax) }}</dd></div>
+        <div class="flex justify-between font-semibold text-ink"><dt>Total</dt><dd>{{ money(quotation.totals.total) }}</dd></div>
+      </dl>
+
+      <div class="mt-8">
+        <h2 class="text-sm font-semibold text-ink">Terms</h2>
+        <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-ink">
+          <li v-for="term in quotation.terms" :key="term">{{ term }}</li>
+        </ul>
+      </div>
+    </article>
+  </section>
 </template>

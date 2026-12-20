@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import type { IconName } from '@fortawesome/fontawesome-svg-core'
 import { api, errorMessage } from '@/lib/api'
 import { workingProperty } from '@/lib/properties'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
+import Spinner from '@/components/Spinner.vue'
 import CheckInSidebar from '@/components/CheckInSidebar.vue'
 import CheckOutDialog from '@/components/CheckOutDialog.vue'
 import type { ReservationDetail } from '@/lib/reservation-detail'
@@ -15,6 +17,9 @@ interface Stay {
   guest: string
   adults: number
   room: string
+  // Null until a room is assigned; room_type is always the booked type.
+  room_number: string | null
+  room_type: string
   arrival: string
   departure: string
   status: string
@@ -60,11 +65,25 @@ const tabs = computed<{ key: Tab; label: string; icon: IconName; count: number }
   { key: 'departures', label: 'Departures', icon: 'right-from-bracket', count: lists.value?.departures.length ?? 0 },
 ])
 
-const emptyText = computed(() => {
-  if (loading.value || !lists.value) return 'Loading guests…'
-  if (tab.value === 'arrivals') return 'No arrivals for this date.'
-  if (tab.value === 'inhouse') return 'No guests in house on this date.'
-  return 'No departures for this date.'
+// The table always shows seven rows. Rows with no guest are left blank.
+const PAGE_SIZE = 7
+const page = ref(1)
+const pageCount = computed(() => Math.max(1, Math.ceil(rows.value.length / PAGE_SIZE)))
+const pageRows = computed(() => rows.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE))
+const blankRowCount = computed(() => (lists.value ? PAGE_SIZE - pageRows.value.length : 0))
+const firstShown = computed(() => (page.value - 1) * PAGE_SIZE + 1)
+const lastShown = computed(() => Math.min(page.value * PAGE_SIZE, rows.value.length))
+
+function goToPage(target: number) {
+  page.value = Math.min(Math.max(1, target), pageCount.value)
+}
+
+// Each tab starts on its first page. A list that shrinks keeps the page in range.
+watch(tab, () => {
+  page.value = 1
+})
+watch(pageCount, (count) => {
+  if (page.value > count) page.value = count
 })
 
 function todayIso(): string {
@@ -99,14 +118,23 @@ const dateLabel = computed(() =>
   date.value ? formatDate(date.value, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) : '',
 )
 
-function stayLabel(stay: Stay): string {
+function stayDates(stay: Stay): string {
   const short = { month: 'short' as const, day: 'numeric' as const }
+  return `${formatDate(stay.arrival, short)} to ${formatDate(stay.departure, short)}`
+}
+
+function stayNights(stay: Stay): string {
   const nights = nightsBetween(stay.arrival, stay.departure)
-  return `${formatDate(stay.arrival, short)} - ${formatDate(stay.departure, short)} · ${nights} ${nights === 1 ? 'night' : 'nights'}`
+  return `${nights} ${nights === 1 ? 'night' : 'nights'}`
 }
 
 function money(amount: number): string {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: currency.value }).format(amount)
+}
+
+/** What the guest still owes: above zero is to pay, below zero is money held in credit. */
+function balanceOf(stay: Stay): number {
+  return stay.balance ?? stay.total - stay.advance
 }
 
 function initials(name: string): string {
@@ -194,10 +222,14 @@ async function load() {
 
 function shift(days: number) {
   date.value = addDays(date.value || todayIso(), days)
+  page.value = 1
   load()
 }
 
-watch(until, load)
+watch(until, () => {
+  page.value = 1
+  load()
+})
 
 watch(
   () => workingProperty.id,
@@ -211,7 +243,9 @@ onMounted(load)
 </script>
 
 <template>
-  <Alert :message="error" />
+  <!-- Errors that come with the lists show here. A failed first load shows in the table instead. -->
+  <Alert :message="lists ? error : ''" />
+  <p role="status" class="sr-only">{{ loading ? 'Loading guests' : '' }}</p>
 
   <section class="flex flex-wrap items-start justify-between gap-6">
     <div>
@@ -228,7 +262,10 @@ onMounted(load)
       >
         <Icon name="chevron-left" />
       </button>
-      <span class="min-w-40 px-2 text-center font-semibold text-brand">{{ dateLabel }}</span>
+      <span class="flex min-w-40 justify-center px-2 font-semibold text-brand">
+        <Spinner v-if="!date && !error" size="sm" />
+        <template v-else>{{ dateLabel }}</template>
+      </span>
       <button
         type="button"
         class="p-3 text-ink/70 transition hover:bg-brand-soft hover:text-brand"
@@ -252,89 +289,181 @@ onMounted(load)
     </div>
   </section>
 
-  <div class="mt-6 flex flex-wrap gap-3" role="group" aria-label="Guest lists">
+  <!--
+    The register: three index tabs sit on top of one ruled sheet. The active tab
+    opens into the sheet, so the list and the tab that chose it read as one piece.
+  -->
+  <div class="mt-6 flex flex-wrap items-end gap-1" role="group" aria-label="Guest lists">
     <button
       v-for="item in tabs"
       :key="item.key"
       type="button"
-      class="flex min-w-35 items-center justify-between  gap-6 rounded-sm px-4 py-1 text-left ring-1 transition"
-      :class="item.key === tab ? 'bg-brand-soft text-brand ring-brand' : 'bg-white text-ink/80 ring-brand-line hover:ring-brand'"
+      class="relative -mb-px flex min-w-40 items-center justify-between gap-6 rounded-t-sm border-x px-4 text-left text-sm transition"
+      :class="
+        item.key === tab
+          ? 'z-10 h-12 border-x-brand border-t-2 border-t-brand border-b border-b-brand bg-brand font-semibold text-white'
+          : 'h-11 border-x-gray-200 border-t border-t-gray-200 border-b border-b-gray-200 bg-gray-50 text-ink/70 hover:bg-white hover:text-brand'
+      "
       :aria-pressed="item.key === tab"
       @click="tab = item.key"
     >
-      <span class="flex items-center gap-3 text-sm font-medium">
+      <span class="flex items-center gap-2.5">
         <Icon :name="item.icon" />
         {{ item.label }}
       </span>
-      <span class="text-2xl font-semibold">{{ item.count }}</span>
+      <Spinner v-if="!lists && !error" size="sm" />
+      <span v-else class="text-base font-semibold tabular-nums">{{ item.count }}</span>
     </button>
   </div>
 
-  <section class="mt-6 overflow-x-auto rounded-sm bg-white ring-1 ring-brand-line">
-    <table class="w-full min-w-[46rem] text-left text-sm">
-      <thead class="text-xs uppercase tracking-wider text-muted">
-        <tr class="border-b border-brand-line">
-          <th scope="col" class="px-6 py-3 font-medium">Guest</th>
-          <th scope="col" class="px-6 py-3 font-medium">Room</th>
-          <th scope="col" class="px-6 py-3 font-medium">Stay</th>
-          <th scope="col" class="px-6 py-3 font-medium">Source</th>
-          <th scope="col" class="px-6 py-3 text-right font-medium">Due</th>
-          <th scope="col" class="px-6 py-3 text-right font-medium">Actions</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="stay in rows" :key="stay.id" class="border-b border-brand-line last:border-0">
-          <td class="px-6 py-4">
-            <div class="flex items-center gap-3">
-              <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-brand-soft text-xs font-semibold text-brand">
-                {{ initials(stay.guest) }}
+  <!--
+    The log sheet: a plum header bar, faintly striped rows so the eye can follow a
+    line across, and the room number shown as a key tag.
+  -->
+  <section
+    class="overflow-hidden rounded-b-sm rounded-tr-sm border-x border-b border-x-gray-500 border-b-gray-200 bg-white transition-opacity"
+    :class="{ 'opacity-60': loading && !!lists }"
+    :aria-busy="loading"
+  >
+    <div class="overflow-x-auto">
+      <table
+        class="w-full min-w-[52rem] table-fixed text-left text-sm [&_td+td]:border-l [&_td+td]:border-gray-500 [&_th+th]:border-l [&_th+th]:border-white/25"
+      >
+        <thead class="bg-brand text-xs text-white">
+          <tr class="h-11">
+            <th scope="col" class="w-12 px-2 text-center font-semibold">No.</th>
+            <th scope="col" class="w-32 px-4 font-semibold">Room</th>
+            <th scope="col" class="px-4 font-semibold">Guest</th>
+            <th scope="col" class="px-4 font-semibold">Stay</th>
+            <th scope="col" class="w-32 px-4 font-semibold">Source</th>
+            <th scope="col" class="w-40 px-4 text-right font-semibold">Balance</th>
+            <th scope="col" class="w-40 px-4 text-center font-semibold">Action</th>
+          </tr>
+        </thead>
+        <tbody class="[&>tr:nth-child(even)]:bg-brand-soft/40">
+          <tr
+            v-for="(stay, i) in pageRows"
+            :key="stay.id"
+            class="h-14 border-b border-gray-200 last:border-0 hover:bg-brand-soft"
+          >
+            <td class="px-2 text-center tabular-nums" :class="overdueNote(stay) ? 'font-semibold text-rose-700' : 'text-muted'">
+              {{ firstShown + i }}
+            </td>
+            <td class="px-4">
+              <span
+                v-if="stay.room_number"
+                class="inline-flex h-7 items-center gap-2 rounded-xs border border-brand/40 bg-white px-2.5 font-semibold tabular-nums text-brand"
+              >
+                <Icon name="key" class="text-xs" />
+                {{ stay.room_number }}
               </span>
-              <div>
-                <p class="font-medium text-ink">{{ stay.guest }}</p>
-                <p class="text-xs text-muted">{{ stay.adults }} {{ stay.adults === 1 ? 'adult' : 'adults' }}</p>
+              <span v-else class="text-xs font-semibold text-amber-700">No room yet</span>
+              <p class="mt-0.5 truncate text-xs text-muted">{{ stay.room_type }}</p>
+            </td>
+            <td class="px-4">
+              <RouterLink
+                :to="{ name: 'front-desk-registration', params: { id: stay.id } }"
+                class="block truncate font-semibold text-ink underline decoration-brand/30 underline-offset-4 hover:text-brand hover:decoration-brand"
+                :title="`Open the registration card for ${stay.guest}`"
+              >
+                {{ stay.guest }}
+              </RouterLink>
+              <p class="text-xs text-muted">{{ stay.ref }}</p>
+            </td>
+            <td class="px-4">
+              <p class="text-ink">{{ stayDates(stay) }}</p>
+              <p v-if="overdueNote(stay)" class="text-xs font-semibold text-rose-700">{{ overdueNote(stay) }}</p>
+              <p v-else class="text-xs text-muted">{{ stayNights(stay) }}</p>
+            </td>
+            <td class="px-4 text-ink/80">{{ stay.source }}</td>
+            <td class="px-4 text-right tabular-nums">
+              <template v-if="balanceOf(stay) > 0">
+                <p class="font-semibold text-amber-700">{{ money(balanceOf(stay)) }}</p>
+                <p class="text-xs text-muted">to pay</p>
+              </template>
+              <template v-else-if="balanceOf(stay) < 0">
+                <p class="font-semibold text-emerald-700">{{ money(-balanceOf(stay)) }}</p>
+                <p class="text-xs text-muted">in credit</p>
+              </template>
+              <p v-else class="text-muted">Paid</p>
+            </td>
+            <td class="px-4 text-center">
+              <template v-if="tab === 'arrivals'">
+                <button
+                  type="button"
+                  :disabled="checkingInId === stay.id"
+                  class="inline-flex h-8 w-full items-center justify-center gap-2 rounded-xs bg-brand px-3 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-60"
+                  @click="checkIn(stay)"
+                >
+                  <Icon name="right-to-bracket" />
+                  {{ checkingInId === stay.id ? 'Opening…' : 'Check in' }}
+                </button>
+                <p v-if="checkInError?.id === stay.id" class="mt-1 text-xs text-rose-700">{{ checkInError.message }}</p>
+              </template>
+              <template v-else-if="stay.status === 'Checked In'">
+                <button
+                  type="button"
+                  :disabled="checkingInId === stay.id"
+                  class="inline-flex h-8 w-full items-center justify-center gap-2 rounded-xs border border-brand bg-white px-3 text-sm font-semibold text-brand hover:bg-brand hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+                  @click="checkOut(stay)"
+                >
+                  <Icon name="right-from-bracket" />
+                  {{ checkingInId === stay.id ? 'Opening…' : 'Check out' }}
+                </button>
+                <p v-if="checkOutError?.id === stay.id" class="mt-1 text-xs text-rose-700">{{ checkOutError.message }}</p>
+              </template>
+              <span v-else class="text-xs text-muted">{{ stay.status }}</span>
+            </td>
+          </tr>
+          <tr v-if="!lists && !error">
+            <td colspan="7" class="h-[392px]">
+              <div class="flex justify-center">
+                <Spinner />
               </div>
-            </div>
-          </td>
-          <td class="px-6 py-4 text-ink">{{ stay.room }}</td>
-          <td class="px-6 py-4 text-ink/80">
-            {{ stayLabel(stay) }}
-            <p v-if="overdueNote(stay)" class="mt-1 text-xs font-medium text-rose-700">{{ overdueNote(stay) }}</p>
-          </td>
-          <td class="px-6 py-4">
-            <span class="rounded-xs bg-white px-2 py-1 text-xs text-ink/80 ring-1 ring-brand-line">{{ stay.source }}</span>
-          </td>
-          <td class="px-6 py-4 text-right font-medium text-amber-700">{{ money(stay.balance ?? stay.total - stay.advance) }}</td>
-          <td class="px-6 py-4 text-right">
-            <template v-if="tab === 'arrivals'">
-              <button
-                type="button"
-                :disabled="checkingInId === stay.id"
-                class="rounded-xs bg-brand px-4 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
-                @click="checkIn(stay)"
-              >
-                {{ checkingInId === stay.id ? 'Checking in…' : 'Check in' }}
-              </button>
-              <p v-if="checkInError?.id === stay.id" class="mt-2 text-xs text-rose-700">{{ checkInError.message }}</p>
-            </template>
-            <template v-else-if="stay.status === 'Checked In'">
-              <button
-                type="button"
-                :disabled="checkingInId === stay.id"
-                class="rounded-xs bg-brand px-4 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
-                @click="checkOut(stay)"
-              >
-                {{ checkingInId === stay.id ? 'Opening…' : 'Check out' }}
-              </button>
-              <p v-if="checkOutError?.id === stay.id" class="mt-2 text-xs text-rose-700">{{ checkOutError.message }}</p>
-            </template>
-            <span v-else class="rounded-full bg-gray-100 px-2 py-1 text-xs text-muted ring-1 ring-brand-line">{{ stay.status }}</span>
-          </td>
-        </tr>
-        <tr v-if="!rows.length">
-          <td colspan="6" class="px-6 py-12 text-center text-sm text-muted">{{ emptyText }}</td>
-        </tr>
-      </tbody>
-    </table>
+            </td>
+          </tr>
+          <tr v-else-if="!lists">
+            <td colspan="7" class="h-[392px] px-6 text-center text-rose-800">{{ error }}</td>
+          </tr>
+          <tr v-for="n in blankRowCount" :key="`blank-${n}`" class="h-14 border-b border-gray-200 last:border-0">
+            <td class="px-2 text-center tabular-nums text-muted/70">
+              {{ (page - 1) * PAGE_SIZE + pageRows.length + n }}
+            </td>
+            <td v-for="c in 6" :key="c"></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <nav
+      v-if="lists"
+      aria-label="Guest list pages"
+      class="flex items-center border-t border-gray-500 bg-white px-4 py-3 text-sm"
+    >
+      <div class="inline-flex h-8 items-stretch overflow-hidden rounded-xs border border-gray-300">
+        <button
+          type="button"
+          class="inline-flex items-center gap-2 px-3 text-ink hover:bg-brand-soft hover:text-brand disabled:cursor-not-allowed disabled:text-gray-400 disabled:hover:bg-transparent"
+          :disabled="page <= 1"
+          @click="goToPage(page - 1)"
+        >
+          <Icon name="chevron-left" />
+          Previous
+        </button>
+        <span class="flex items-center border-x border-gray-300 bg-gray-50 px-4 tabular-nums text-ink">
+          Page {{ page }} of {{ pageCount }}
+        </span>
+        <button
+          type="button"
+          class="inline-flex items-center gap-2 px-3 text-ink hover:bg-brand-soft hover:text-brand disabled:cursor-not-allowed disabled:text-gray-400 disabled:hover:bg-transparent"
+          :disabled="page >= pageCount"
+          @click="goToPage(page + 1)"
+        >
+          Next
+          <Icon name="chevron-right" />
+        </button>
+      </div>
+    </nav>
   </section>
 
   <CheckInSidebar

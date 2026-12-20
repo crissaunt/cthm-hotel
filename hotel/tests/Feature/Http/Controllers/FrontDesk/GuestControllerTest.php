@@ -130,3 +130,44 @@ it('reuses the guest record for the same phone and name, and makes a new one whe
     expect($guestOf($again))->toBe($guestOf($first))
         ->and($guestOf($other))->not->toBe($guestOf($first));
 });
+
+it('finds an earlier guest by name, phone or email and summarises their stays here', function () {
+    guestWithStay(['email' => 'maria@example.com', 'phone' => '0917 111 2222', 'full_name' => 'Maria Santos'], ['check_in_date' => '2026-11-01', 'status' => 'Checked Out']);
+    $mariaId = DB::table('guests')->where('full_name', 'Maria Santos')->value('id');
+    DB::table('reservations')->insert([
+        'code' => 'RES-MARIA2', 'property_id' => $this->hotel->id, 'guest_id' => $mariaId, 'guest_name' => 'Maria Santos',
+        'status' => 'Confirmed', 'source' => 'Manual', 'booking_type' => 'Individual', 'room_type_id' => $this->type->id,
+        'check_in_date' => '2026-12-20', 'check_out_date' => '2026-12-21', 'adults' => 1,
+        'amount_after_tax' => 0, 'advance_paid' => 0, 'created_at' => now(), 'updated_at' => now(),
+    ]);
+    guestWithStay(['email' => 'ben@example.com', 'phone' => '0999 000 1111', 'first_name' => 'Ben', 'full_name' => 'Ben Cruz']);
+    guestWithStay(['email' => 'maria@example.com', 'full_name' => 'Maria Santos'], ['property_id' => $this->otherHotel->id]);
+    Sanctum::actingAs($this->desk);
+
+    $url = "/api/properties/{$this->hotel->id}/guests/search";
+
+    $this->getJson("{$url}?name=maria")
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.name', 'Maria Santos')
+        ->assertJsonPath('data.0.stays', 2)
+        ->assertJsonPath('data.0.upcoming', 1)
+        ->assertJsonPath('data.0.checked_out', 1)
+        ->assertJsonPath('data.0.last_stay.arrival', '2026-12-20')
+        ->assertJsonPath('data.0.last_stay.status', 'Confirmed');
+
+    $this->getJson("{$url}?phone=09171112222")->assertOk()->assertJsonCount(1, 'data');
+    $this->getJson("{$url}?email=BEN@example.com")->assertOk()->assertJsonPath('data.0.name', 'Ben Cruz');
+    $this->getJson("{$url}?name=ben&phone=0917")->assertOk()->assertJsonCount(2, 'data');
+});
+
+it('needs a name, phone or email to search and returns nothing for an unknown guest', function () {
+    guestWithStay(['email' => 'maria@example.com']);
+    Sanctum::actingAs($this->desk);
+
+    $url = "/api/properties/{$this->hotel->id}/guests/search";
+
+    $this->getJson($url)->assertUnprocessable();
+    $this->getJson("{$url}?name=&phone=&email=")->assertUnprocessable();
+    $this->getJson("{$url}?name=nobody-here")->assertOk()->assertJsonCount(0, 'data');
+});

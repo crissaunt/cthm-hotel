@@ -8,14 +8,16 @@ cthm-hotel is a hotel property management system (PMS) for running daily hotel o
 
 Screens that work today:
 
-- **Front desk** (`/front-desk/*`): Overview, In House ("Guests in Hotel"), Bookings, Room Plan (tape chart), Room Status (board), Guests (history), Bills & Payments (billing), End of Day (night audit), Booking Calendar, Phone Bookings, Waitlist, Blocked Rooms, Group Bookings, Reports.
-- **Housekeeping** (`/housekeeping/*`): Room Board, Tasks, Lost & Found, Laundry, Maintenance, Daily Summary.
+- **Front desk** (`/front-desk/*`): Overview, In House ("Guests in Hotel"), Early Arrival Queue, Bookings, Room Plan (tape chart), Room Status (board), Guests (history), Bills & Payments (billing), End of Day (night audit), Booking Calendar, Phone Bookings, Waitlist, Blocked Rooms, Group Bookings, Reports.
+- **Housekeeping** (`/housekeeping/*`): Room Board, Tasks, Queue Rooms, Lost & Found, Laundry, Maintenance, Daily Summary.
 - **Food and beverage** (`/food-and-beverage/*`, gated by `fb.view`): a shell with seven modules (Restaurant POS, F&B Dashboard, Kitchen Display, Menu, Ingredients, Kitchen Inventory, Outlets). Every module is a placeholder page until it is built.
 - **Hotel and admin** (`/hotel`, `/admin`, `/properties`, `/users`, `/roles`, `/role-profiles`, `/business-date`, `/config`): staff, property settings, business date, audit log.
 
-Gaps, as of the latest work (check before relying on any of these): the laundry folio posting, the cashier till, the room move from the tape chart and room board, the rate change, group cancel and edit, cancel and no-show, the occupant list on the registration card, ID photos, signature capture, deposit waive and refund, and the Check out button on the In House tab. Booking payment is not recorded: the new booking form's Payment picker is not sent to the server.
+Gaps, as of the latest work (check before relying on any of these): the laundry folio posting, the cashier till, the room move from the tape chart and room board, the rate change, group cancel and edit, the occupant list on the registration card, ID photos, signature capture, deposit waive and refund. Booking payment: a deposit taken at booking is posted as an Advance payment on the folio in the same transaction as the booking. Refunds and waiving a deposit at booking are not built. The booking file (guest history review, special request review, payment arrangement, confirmation to the guest) shows incomplete for older bookings, since nothing is backfilled. Staff record the confirmation method; the system sends no email. Booking conditions on the confirmation are a default text until a property has its own.
 
 Booking rates apply the room type price, the matching season and the chosen rate plan, and the night audit posts each night's own rate. Not priced yet, and listed as "not included" on every quote: children, extra beds, room levy, long-stay discounts, vouchers, company and agent rates, rate restrictions (stop-sell, closed to arrival, minimum and maximum nights), and group booking prices. A waitlist entry is a reservation with status Waitlist. It holds no room, and nobody is told automatically when a room opens.
+
+The Early Arrival Queue is a different thing: a Confirmed booking for today whose guest has arrived before the room is ready. The booking keeps its status; `reservations.queued_at` and the other `queue_*` columns record the wait, and `App\Support\ArrivalQueue` works out the queue status (Arrived – Waiting, Room Pending, Ready for Check-in) from the room. Joining the queue makes the room's clean Urgent, a checkout clean for a queued room is created Urgent, and check-in (single or group) ends the queue entry. Housekeeping sees the same rooms on Queue Rooms. The app sends no SMS: the front desk calls the guest.
 
 `docs/system-context.md` is out of date. It says the project has no controllers or screens yet. That is no longer true.
 
@@ -62,7 +64,7 @@ Operational tables (reservations, guests, folios, laundry, housekeeping tasks) a
   - `fb.ts`: food and beverage module list and `fbUrl()`. The shell is `layouts/FbLayout.vue`; placeholder pages are in `views/fb/`.
   - `reservation-detail.ts`: the reservation detail type, `PAYMENT_MODES`, `ID_TYPES`, `GENDERS`, `formatMoney`, `shortDate`.
   - `laundry.ts`: laundry types, the next-step map, `piecesOf()`.
-- `components/`: sidebars and dialogs, for example `CheckInSidebar`, `NewBookingPanel`, `RoomTransferDialog`, `CheckOutDialog`, `RegistrationCardDialog`, `ReservationDetailPanel`, `LaundryLogSidebar`, `LaundryDocketDialog`, `NewHousekeepingTaskSidebar`.
+- `components/`: sidebars and dialogs, for example `CheckInSidebar`, `NewBookingPanel`, `RoomTransferDialog`, `CheckOutDialog`, `RegistrationCardDialog`, `BookingConfirmationDialog`, `ReservationDetailPanel`, `LaundryLogSidebar`, `LaundryDocketDialog`, `NewHousekeepingTaskSidebar`.
 - `views/front-desk/`, `views/housekeeping/`, `views/hotel/`, and the rest by area.
 - `icons.ts`: every FontAwesome icon used in the app must be imported and added to the library here. `Icon.vue` takes the icon name, for example `shirt`, `print` or `xmark`.
 
@@ -79,6 +81,8 @@ Operational tables (reservations, guests, folios, laundry, housekeeping tasks) a
 **Money.** Store decimals in the database and cast with `(float)` before returning them. PostgreSQL returns decimals as strings. Currency symbol is ₱ (PHP) throughout the UI. The laundry screens and docket use the same format helper, so keep new money output consistent.
 
 **Sidebars and overlays.** Panels open as right-side sidebars or centred dialogs with local state, not as new URLs. Use `fixed inset-y-0 right-0 z-50` for a sidebar and `z-40 bg-ink/40` for its backdrop. Sidebars and dialogs take focus when they open (`tabindex="-1"` and `focus()` on mount) so Escape works.
+
+**Text sizes.** The app uses only 11px, 13px and 15px. `main.css` maps `text-xs` to 11px, `text-sm` to 13px, and `text-base` and every larger step (`text-lg` to `text-9xl`) to 15px. Body text with no class is 15px. Do not use `text-[...]` sizes. Show heading levels with weight (`font-semibold`, `font-bold`), not size. To size an icon, use a FontAwesome class such as `fa-xl`, not a text class.
 
 **Shadows.** No shadow on in-page cards and sections. Keep shadows on sidebars, modals, popovers and controls only.
 

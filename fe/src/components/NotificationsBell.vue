@@ -73,7 +73,7 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
   <div ref="root" class="relative" @keydown.esc="open = false">
     <button
       type="button"
-      class="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white/80 transition hover:bg-white/10 hover:text-white"
+      class="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white transition hover:bg-white/10 hover:text-white"
       :title="count ? `${count} overdue` : 'Notifications'"
       :aria-label="count ? `Notifications, ${count} overdue` : 'Notifications'"
       :aria-expanded="open"
@@ -83,7 +83,7 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
       <Icon name="bell" />
       <span
         v-if="count"
-        class="absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-600 px-1 text-[0.65rem] font-semibold text-white"
+        class="absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-600 px-1 text-xs font-semibold text-white"
         data-test="bell-count"
       >
         {{ count }}

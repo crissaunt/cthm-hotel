@@ -9,6 +9,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Guest history for one property. Stays are joined when the name matches and so does the email, else the phone.
@@ -18,6 +19,9 @@ class GuestController extends Controller
 {
     /** Statuses of stays that have not happened yet. */
     private const UPCOMING = ['Confirmed', 'Pending Payment', 'Held', 'Requested'];
+
+    /** Most guests a single search returns. */
+    private const SEARCH_LIMIT = 20;
 
     public function index(Property $property): JsonResponse
     {
@@ -83,6 +87,109 @@ class GuestController extends Controller
         $validated = $request->validate(['phone' => ['required', 'string', 'max:50']]);
 
         return response()->json(['data' => GuestIdentity::byPhone($property, $validated['phone'])]);
+    }
+
+    /**
+     * Guests who have stayed at this property, found by name, phone or email, with a short stay summary so the
+     * front desk can tell whether the person is already booked. Any one of the three fields is enough.
+     */
+    public function search(Request $request, Property $property): JsonResponse
+    {
+        $validated = $request->validate([
+            'name' => ['nullable', 'string', 'max:255'],
+            'phone' => ['nullable', 'string', 'max:50'],
+            'email' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $name = mb_strtolower(trim((string) ($validated['name'] ?? '')));
+        $email = mb_strtolower(trim((string) ($validated['email'] ?? '')));
+        $digits = GuestIdentity::digits($validated['phone'] ?? null);
+
+        if ($name === '' && $email === '' && strlen($digits) < 4) {
+            throw ValidationException::withMessages(['name' => 'Type a name, phone or email to search.']);
+        }
+
+        // Guests with at least one stay here, so other hotels never show up.
+        $propertyGuests = DB::table('guests')
+            ->whereIn('guests.id', DB::table('reservations')->where('property_id', $property->getKey())->select('guest_id'));
+
+        $ids = collect();
+
+        if ($name !== '') {
+            $term = '%'.str_replace(['%', '_'], '', $name).'%';
+            $ids = $ids->merge((clone $propertyGuests)
+                ->where(fn ($query) => $query->whereRaw('LOWER(full_name) LIKE ?', [$term])->orWhereRaw('LOWER(first_name) LIKE ?', [$term]))
+                ->pluck('guests.id'));
+        }
+
+        if ($email !== '') {
+            $term = '%'.str_replace(['%', '_'], '', $email).'%';
+            $ids = $ids->merge((clone $propertyGuests)->whereRaw('LOWER(email) LIKE ?', [$term])->pluck('guests.id'));
+        }
+
+        // Phones are stored with spaces and dashes, so compare digits in PHP, as GuestIdentity::byPhone does.
+        if (strlen($digits) >= 4) {
+            $ids = $ids->merge((clone $propertyGuests)
+                ->whereNotNull('guests.phone')
+                ->get(['guests.id', 'guests.phone'])
+                ->filter(fn ($guest) => str_contains(GuestIdentity::digits($guest->phone), $digits))
+                ->pluck('id'));
+        }
+
+        $ids = $ids->unique()->sort()->values()->take(self::SEARCH_LIMIT);
+
+        if ($ids->isEmpty()) {
+            return response()->json(['data' => []]);
+        }
+
+        $guests = DB::table('guests')
+            ->leftJoin('vip_levels', 'vip_levels.id', '=', 'guests.vip_level_id')
+            ->whereIn('guests.id', $ids)
+            ->orderBy('guests.full_name')
+            ->get([
+                'guests.id',
+                'guests.code',
+                'guests.full_name',
+                'guests.first_name',
+                'guests.phone',
+                'guests.email',
+                'guests.vip',
+                'vip_levels.name as vip_level',
+            ]);
+
+        $stays = DB::table('reservations')
+            ->where('property_id', $property->getKey())
+            ->whereIn('guest_id', $ids)
+            ->orderByDesc('check_in_date')
+            ->orderByDesc('id')
+            ->get(['guest_id', 'code', 'status', 'check_in_date', 'check_out_date'])
+            ->groupBy('guest_id');
+
+        $data = $guests->map(function ($guest) use ($stays) {
+            $own = $stays->get($guest->id, collect());
+            $latest = $own->first();
+
+            return [
+                'id' => (int) $guest->id,
+                'code' => (string) $guest->code,
+                'name' => (string) ($guest->full_name ?: $guest->first_name),
+                'phone' => $guest->phone,
+                'email' => $guest->email,
+                'vip' => (bool) $guest->vip,
+                'vip_level' => $guest->vip_level,
+                'stays' => $own->count(),
+                'upcoming' => $own->whereIn('status', self::UPCOMING)->count(),
+                'checked_out' => $own->where('status', 'Checked Out')->count(),
+                'last_stay' => $latest === null ? null : [
+                    'ref' => (string) $latest->code,
+                    'status' => (string) $latest->status,
+                    'arrival' => (string) $latest->check_in_date,
+                    'departure' => (string) $latest->check_out_date,
+                ],
+            ];
+        });
+
+        return response()->json(['data' => $data->values()]);
     }
 
     /**

@@ -255,6 +255,53 @@ it('will not settle an empty check or an unknown payment method', function () {
         ->assertJsonValidationErrors('payment_method');
 });
 
+it('voids an empty open check and takes it off the open list and the night audit', function () {
+    $checkId = posOpenCheck($this->base, $this->outletId);
+
+    $this->postJson("{$this->base}/checks/{$checkId}/void")
+        ->assertOk()
+        ->assertJsonPath('data.status', 'Voided');
+
+    expect(DB::table('fb_checks')->where('id', $checkId)->value('status'))->toBe('Voided');
+    expect(DB::table('audit_logs')->where('event', 'fb.check_voided')->count())->toBe(1);
+
+    $this->getJson("{$this->base}/checks?outlet_id={$this->outletId}")
+        ->assertOk()
+        ->assertJsonMissing(['id' => $checkId]);
+
+    $desk = Access::userWith(['front_desk.view']);
+    $desk->properties()->attach($this->hotel);
+    Sanctum::actingAs($desk);
+
+    $response = $this->getJson("/api/properties/{$this->hotel->id}/night-audit/checks")->assertOk();
+    $openChecks = collect($response->json('data.checks'))->firstWhere('key', 'fb_checks');
+    expect($openChecks)->toMatchArray(['severity' => 'passed', 'count' => 0]);
+});
+
+it('will not void a check that has items, and leaves it open', function () {
+    $checkId = posOpenCheck($this->base, $this->outletId);
+    $this->postJson("{$this->base}/checks/{$checkId}/items", ['menu_item_id' => $this->beerId, 'quantity' => 1])->assertOk();
+
+    $this->postJson("{$this->base}/checks/{$checkId}/void")
+        ->assertUnprocessable()
+        ->assertJsonPath('message', 'This check has items, so it must be settled, not voided.');
+
+    expect(DB::table('fb_checks')->where('id', $checkId)->value('status'))->toBe('Open');
+    expect(DB::table('audit_logs')->where('event', 'fb.check_voided')->count())->toBe(0);
+});
+
+it('will not void a check that is already settled', function () {
+    $checkId = posOpenCheck($this->base, $this->outletId);
+    $this->postJson("{$this->base}/checks/{$checkId}/items", ['menu_item_id' => $this->beerId, 'quantity' => 1])->assertOk();
+    $this->postJson("{$this->base}/checks/{$checkId}/settle", ['payment_method' => 'Cash'])->assertOk();
+
+    $this->postJson("{$this->base}/checks/{$checkId}/void")
+        ->assertUnprocessable()
+        ->assertJsonPath('message', 'This check is already settled.');
+
+    expect(DB::table('fb_checks')->where('id', $checkId)->value('status'))->toBe('Settled');
+});
+
 it('lists only the open checks at an outlet', function () {
     $openId = posOpenCheck($this->base, $this->outletId);
     $settledId = posOpenCheck($this->base, $this->outletId);

@@ -6,6 +6,9 @@ use App\Models\User;
 use App\Support\BusinessDate;
 use App\Support\Folio\Deposits;
 use App\Support\Folio\Folios;
+use App\Support\Reservations\Amendments;
+use App\Support\Reservations\Cancellations;
+use App\Support\Reservations\NoShows;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Tests\Support\Access;
@@ -36,6 +39,7 @@ beforeEach(function () {
 
     $this->hotel = Property::create(Access::propertyPayload());
     DB::table('properties')->where('id', $this->hotel->id)->update(['business_date' => '2026-12-11', 'security_deposit_amount' => 5000]);
+    $this->hotel->refresh();
     $this->type = RoomType::forceCreate(['property_id' => $this->hotel->id, 'room_type_code' => 'STD', 'room_type_name' => 'Standard', 'base_price' => 2500]);
     Finance::taxCodes($this->hotel->id);
 });
@@ -213,4 +217,159 @@ it('holds a posting until the day closes, so it cannot slip into a day the audit
     expect(successes($outcomes))->toBe(2)
         ->and($outcomes[1]['ms'])->toBeGreaterThan(500)
         ->and(DB::table('folio_payments')->where('idempotency_key', 'late')->value('posting_date'))->toBe('2026-12-12');
+});
+
+/**
+ * A confirmed booking arriving today with a clean room assigned, committed. Returns [reservation id, quote token].
+ *
+ * @return array{0: int, 1: string}
+ */
+function raceBooking(): array
+{
+    DB::table('transaction_codes')->insert(['code' => 'T-CXL', 'description' => 'Cancellation', 'property_id' => test()->hotel->id, 'txn_type' => 'Revenue', 'charge_type' => 'Cancellation Fee', 'default_tax_rate' => 12, 'tax_inclusive' => false, 'is_alcohol' => false, 'disabled' => false, 'created_at' => now(), 'updated_at' => now()]);
+    DB::table('properties')->where('id', test()->hotel->id)->update(['free_cancel_days' => 2, 'cancellation_fee' => 'First Night']);
+    $guestId = DB::table('guests')->insertGetId(['code' => 'G-'.str()->random(8), 'first_name' => 'Ria', 'full_name' => 'Ria Lim', 'created_at' => now(), 'updated_at' => now()]);
+    $roomId = DB::table('rooms')->insertGetId(['property_id' => test()->hotel->id, 'room_type_id' => test()->type->id, 'room_number' => (string) random_int(100, 999), 'floor' => '1', 'occupancy_status' => 'Vacant', 'housekeeping_status' => 'Clean', 'created_at' => now(), 'updated_at' => now()]);
+    $id = DB::table('reservations')->insertGetId([
+        'code' => 'RES-'.str()->random(8), 'property_id' => test()->hotel->id, 'guest_id' => $guestId, 'guest_name' => 'Ria Lim',
+        'status' => 'Confirmed', 'room_type_id' => test()->type->id, 'room_id' => $roomId, 'check_in_date' => '2026-12-11', 'check_out_date' => '2026-12-13',
+        'nights' => 2, 'adults' => 1, 'amount_before_tax' => 5000, 'tax_amount' => 600, 'amount_after_tax' => 5600, 'advance_paid' => 0,
+        'created_at' => now(), 'updated_at' => now(),
+    ]);
+
+    return [$id, app(Cancellations::class)->quote(test()->hotel, $id)['quote_token']];
+}
+
+it('lets a cancellation and a check-in of the same booking race: exactly one wins, and a cancelled booking is never in house', function () {
+    [$id, $token] = raceBooking();
+    $desk = Access::userWith(['front_desk.view']);
+    $desk->properties()->attach($this->hotel);
+
+    $outcomes = race([
+        ['cancel', ['reservation_id' => $id, 'quote_token' => $token, 'key' => 'c1']],
+        ['post', ['path' => "/api/properties/{$this->hotel->id}/reservations/{$id}/check-in", 'token' => $desk->createToken('race')->plainTextToken]],
+    ]);
+
+    $status = DB::table('reservations')->where('id', $id)->value('status');
+    $fees = DB::table('folio_charges')->where('charge_type', 'Cancellation Fee')->count();
+
+    expect(successes($outcomes))->toBe(1, json_encode($outcomes))
+        ->and($status)->toBe($outcomes[0]['ok'] ? 'Cancelled' : 'Checked In')
+        ->and($fees)->toBe($status === 'Cancelled' ? 1 : 0);
+});
+
+it('cancels once and posts one charge when two cancellations of the same booking race', function () {
+    [$id, $token] = raceBooking();
+
+    $outcomes = race([
+        ['cancel', ['reservation_id' => $id, 'quote_token' => $token, 'key' => 'a']],
+        ['cancel', ['reservation_id' => $id, 'quote_token' => $token, 'key' => 'b']],
+        ['cancel', ['reservation_id' => $id, 'quote_token' => $token, 'key' => 'a']],
+    ]);
+
+    expect(DB::table('folio_charges')->where('charge_type', 'Cancellation Fee')->count())->toBe(1)
+        ->and(DB::table('reservation_changes')->count())->toBe(1)
+        ->and(successes($outcomes))->toBeGreaterThanOrEqual(1);
+});
+
+it('makes a cancellation that arrives during the day close wait, then refuses its quote from the closed day', function () {
+    [$id, $token] = raceBooking();
+    DB::table('reservations')->where('id', $id)->update(['check_in_date' => '2026-12-13', 'check_out_date' => '2026-12-15']);
+    $token = app(Cancellations::class)->quote($this->hotel, $id)['quote_token'];
+    $auditor = User::factory()->create();
+
+    $outcomes = race([
+        ['hold-close', ['user_id' => $auditor->id]],
+        ['cancel', ['reservation_id' => $id, 'quote_token' => $token, 'key' => 'late'], 0.3],
+    ]);
+
+    // Quoted free on 11 Dec (two days out); after the close it is one day out and the first night is due.
+    expect($outcomes[0]['ok'])->toBeTrue()
+        ->and($outcomes[1]['ok'])->toBeFalse()
+        ->and($outcomes[1]['ms'])->toBeGreaterThan(500)
+        ->and($outcomes[1]['error'])->toContain('changed since it was shown')
+        ->and(DB::table('reservations')->where('id', $id)->value('status'))->toBe('Confirmed');
+});
+
+it('lets only one of two amendments made from the same revision through', function () {
+    [$id] = raceBooking();
+    DB::table('room_types')->where('id', $this->type->id)->update(['tax_percent' => 12]);
+    $amendments = app(Amendments::class);
+    $longer = ['check_out_date' => '2026-12-14'];
+    $more = ['adults' => 2];
+
+    $outcomes = race([
+        ['amend', ['reservation_id' => $id, 'changes' => $longer, 'quote' => $amendments->quote($this->hotel, $id, $longer), 'key' => 'x']],
+        ['amend', ['reservation_id' => $id, 'changes' => $more, 'quote' => $amendments->quote($this->hotel, $id, $more), 'key' => 'y']],
+    ]);
+
+    $row = DB::table('reservations')->find($id);
+    $loser = collect($outcomes)->firstWhere('ok', false);
+
+    expect(successes($outcomes))->toBe(1, json_encode($outcomes))
+        ->and((int) $row->revision)->toBe(1)
+        ->and(DB::table('reservation_changes')->where('action', 'amended')->count())->toBe(1)
+        ->and($loser['error'])->toContain('changed this booking after you opened it')
+        // Exactly one of the two changes is in the booking, never both.
+        ->and(((string) $row->check_out_date === '2026-12-14') xor ((int) $row->adults === 2))->toBeTrue();
+});
+
+it('keeps an in-house extension and the night audit consistent when they race', function () {
+    [$id, $folio] = raceStay();
+    DB::table('room_types')->where('id', $this->type->id)->update(['tax_percent' => 12]);
+    $auditor = User::factory()->create();
+    $changes = ['check_out_date' => '2026-12-14'];
+    $quote = app(Amendments::class)->quote($this->hotel, $id, $changes);
+
+    $outcomes = race([
+        ['night-audit', ['user_id' => $auditor->id, 'date' => '2026-12-11']],
+        ['amend', ['reservation_id' => $id, 'changes' => $changes, 'quote' => $quote, 'key' => 'ext'], 0.01],
+    ]);
+
+    expect($outcomes[0]['ok'])->toBeTrue($outcomes[0]['error'] ?? '');
+
+    $row = DB::table('reservations')->find($id);
+    $night = DB::table('folio_charges')->where('folio_id', $folio)->where('charge_type', 'Room')->where('stay_date', '2026-12-11')->sole();
+
+    if ($outcomes[1]['ok']) {
+        // The extension landed first: the audit posted the night at the rate the amendment stored.
+        $rate = DB::table('reservation_night_rates')->where('reservation_id', $id)->where('stay_date', '2026-12-11')->value('rate');
+        expect((string) $row->check_out_date)->toStartWith('2026-12-14')
+            ->and((float) $night->amount)->toBe((float) $rate);
+    } else {
+        // The audit closed the day first: the quote from the old day is refused and the stay is unchanged.
+        expect($outcomes[1]['error'])->toContain('changed since the quote')
+            ->and((string) $row->check_out_date)->toStartWith('2026-12-13');
+    }
+});
+
+it('lets a no-show and a check-in of the same booking race: exactly one wins', function () {
+    [$id] = raceBooking();
+    $desk = Access::userWith(['front_desk.view']);
+    $desk->properties()->attach($this->hotel);
+
+    $outcomes = race([
+        ['no-show', ['reservation_id' => $id, 'key' => 'n1']],
+        ['post', ['path' => "/api/properties/{$this->hotel->id}/reservations/{$id}/check-in", 'token' => $desk->createToken('race')->plainTextToken]],
+    ]);
+
+    expect(successes($outcomes))->toBe(1, json_encode($outcomes))
+        ->and(DB::table('reservations')->where('id', $id)->value('status'))->toBe($outcomes[0]['ok'] ? 'No Show' : 'Checked In');
+});
+
+it('posts one no-show charge when two no-shows of a guaranteed booking race', function () {
+    [$id] = raceBooking();
+    DB::table('transaction_codes')->insert(['code' => 'T-NS', 'description' => 'No-show', 'property_id' => $this->hotel->id, 'txn_type' => 'Revenue', 'charge_type' => 'No-show Fee', 'default_tax_rate' => 12, 'tax_inclusive' => false, 'is_alcohol' => false, 'disabled' => false, 'created_at' => now(), 'updated_at' => now()]);
+    DB::table('reservations')->where('id', $id)->update(['guarantee_type' => 'Card pre-authorisation', 'guarantee_reference' => 'AUTH 55']);
+    $token = app(NoShows::class)->quote($this->hotel, $id)['quote_token'];
+
+    $outcomes = race([
+        ['no-show', ['reservation_id' => $id, 'quote_token' => $token, 'key' => 'a']],
+        ['no-show', ['reservation_id' => $id, 'quote_token' => $token, 'key' => 'b']],
+        ['no-show', ['reservation_id' => $id, 'quote_token' => $token, 'key' => 'a']],
+    ]);
+
+    expect(DB::table('folio_charges')->where('charge_type', 'No-show Fee')->count())->toBe(1)
+        ->and(DB::table('reservation_changes')->where('action', 'no_show')->count())->toBe(1)
+        ->and(successes($outcomes))->toBeGreaterThanOrEqual(1);
 });

@@ -306,7 +306,7 @@ async function removeAccess(user: User) {
               @click="toggleRole(role.id)"
             >
               <span
-                class="mt-1 flex h-4 w-4 flex-shrink-0 items-center justify-center rounded border text-[10px]"
+                class="mt-1 flex h-4 w-4 flex-shrink-0 items-center justify-center rounded border text-xs"
                 :class="form.role_ids.includes(role.id) ? 'border-brand bg-brand text-white' : 'border-gray-300'"
               >
                 <Icon v-if="form.role_ids.includes(role.id)" name="check" />

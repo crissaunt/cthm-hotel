@@ -14,6 +14,9 @@ use App\Support\Folio\Deposits;
 use App\Support\Folio\Ledger;
 use App\Support\Money;
 use App\Support\NightAudit;
+use App\Support\Reservations\Amendments;
+use App\Support\Reservations\Cancellations;
+use App\Support\Reservations\NoShows;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -85,6 +88,26 @@ try {
             }
 
             return 'checked out';
+        })(),
+        'cancel' => app(Cancellations::class)->cancel($property, $args['reservation_id'], [
+            'quote_token' => $args['quote_token'], 'reason' => 'Change of plans', 'requested_by' => 'race', 'channel' => 'Phone', 'key' => $args['key'] ?? null,
+        ], null)['result']['cancellation_number'],
+        'amend' => app(Amendments::class)->amend($property, $args['reservation_id'], $args['changes'], [
+            'revision' => $args['quote']['revision'], 'expected_total' => $args['quote']['proposed']['total'], 'quote_token' => $args['quote']['quote_token'],
+            'reason' => 'Guest request', 'requested_by' => 'race', 'channel' => 'Phone', 'key' => $args['key'] ?? null,
+        ], null)['result']['revision'],
+        'no-show' => app(NoShows::class)->mark($property, $args['reservation_id'], ['quote_token' => $args['quote_token'] ?? null, 'key' => $args['key'] ?? null], null)['fee'],
+        'post' => (function () use ($args) {
+            $response = app()->handle(Request::create($args['path'], 'POST', $args['body'] ?? [], server: [
+                'HTTP_ACCEPT' => 'application/json',
+                'HTTP_AUTHORIZATION' => 'Bearer '.$args['token'],
+            ]));
+
+            if ($response->getStatusCode() >= 300) {
+                throw new RuntimeException('POST '.$response->getStatusCode().': '.mb_substr((string) $response->getContent(), 0, 200));
+            }
+
+            return $response->getStatusCode();
         })(),
         // Holds the night audit's exclusive lock for a second, then rolls the date, as the audit's close step does.
         'hold-close' => DB::transaction(function () use ($property, $dates, $args) {

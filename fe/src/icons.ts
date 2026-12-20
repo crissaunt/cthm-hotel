@@ -7,6 +7,7 @@ import {
   faDoorOpen,
   faBroom,
   faArrowRightArrowLeft,
+  faArrowLeft,
   faHotel,
   faBed,
   faBuilding,
@@ -69,6 +70,9 @@ import {
   faTruck,
   faClockRotateLeft,
   faHourglassHalf,
+  faUpload,
+  faMugHot,
+  faArrowUp,
 } from '@fortawesome/free-solid-svg-icons'
 
 // Font Awesome Free (solid) icons, registered once and used by name via <Icon name="...">.
@@ -80,6 +84,7 @@ library.add(
   faDoorOpen,
   faBroom,
   faArrowRightArrowLeft,
+  faArrowLeft,
   faHotel,
   faBed,
   faBuilding,
@@ -142,4 +147,7 @@ library.add(
   faTruck,
   faClockRotateLeft,
   faHourglassHalf,
+  faUpload,
+  faMugHot,
+  faArrowUp,
 )

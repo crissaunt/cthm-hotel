@@ -28,6 +28,17 @@ final class NightAudit
     /** Most items listed under one check. The count always shows the full number. */
     private const ITEM_LIMIT = 20;
 
+    /**
+     * The recommended audit time, 02:00 in the property's timezone, on the calendar day after the business date.
+     * Advisory only: closing earlier is allowed, and the screen warns about it.
+     */
+    private const RECOMMENDED_AUDIT_HOUR = 2;
+
+    /**
+     * A business date still open this many hours after its recommended audit time is overdue.
+     */
+    private const OVERDUE_AFTER_HOURS = 24;
+
     public function __construct(
         private readonly BusinessDate $businessDate,
         private readonly AuditLogger $audit,
@@ -48,7 +59,7 @@ final class NightAudit
     /**
      * The pre-close checks for the open business date. Read only: nothing is opened, posted or recorded.
      *
-     * @return array{business_date: string, next_business_date: string, can_close: bool, summary: array{blocking_categories: int, blocking_records: int, warnings: int}, checks: list<array<string, mixed>>}
+     * @return array{business_date: string, next_business_date: string, can_close: bool, summary: array{blocking_categories: int, blocking_records: int, warnings: int}, timing: array{timezone: string, current_time: string, recommended_at: string, overdue_at: string, is_early: bool, is_overdue: bool, warnings: list<string>}, checks: list<array<string, mixed>>}
      */
     public function checks(Property $property): array
     {
@@ -194,7 +205,7 @@ final class NightAudit
     }
 
     /**
-     * @return array{business_date: string, next_business_date: string, can_close: bool, summary: array{blocking_categories: int, blocking_records: int, warnings: int}, checks: list<array<string, mixed>>}
+     * @return array{business_date: string, next_business_date: string, can_close: bool, summary: array{blocking_categories: int, blocking_records: int, warnings: int}, timing: array{timezone: string, current_time: string, recommended_at: string, overdue_at: string, is_early: bool, is_overdue: bool, warnings: list<string>}, checks: list<array<string, mixed>>}
      */
     private function report(Property $property, string $date): array
     {
@@ -211,7 +222,45 @@ final class NightAudit
                 'blocking_records' => array_sum(array_map(fn (array $check): int => $check['kind'] === 'blocker' ? $check['count'] : 0, $checks)),
                 'warnings' => $this->countOf($checks, 'warnings'),
             ],
+            'timing' => $this->timing($property, $date),
             'checks' => $checks,
+        ];
+    }
+
+    /**
+     * Advisory timing against the recommended audit time. It never changes can_close.
+     * Overdue means the business date is still open at or after its recommended time plus OVERDUE_AFTER_HOURS.
+     *
+     * @return array{timezone: string, current_time: string, recommended_at: string, overdue_at: string, is_early: bool, is_overdue: bool, warnings: list<string>}
+     */
+    private function timing(Property $property, string $date): array
+    {
+        $timezone = $property->timezone ?: 'UTC';
+        $now = CarbonImmutable::now($timezone);
+        $recommended = CarbonImmutable::parse($date, $timezone)->addDay()->setTime(self::RECOMMENDED_AUDIT_HOUR, 0);
+        $overdueAt = $recommended->addHours(self::OVERDUE_AFTER_HOURS);
+
+        $isEarly = $now->lessThan($recommended);
+        $isOverdue = $now->greaterThanOrEqualTo($overdueAt);
+
+        $warnings = [];
+
+        if ($isEarly) {
+            $warnings[] = "It is before the recommended audit time of {$recommended->format('Y-m-d H:i')} ({$timezone}). You can still close the day, but the usual time is after it.";
+        }
+
+        if ($isOverdue) {
+            $warnings[] = "This business date was due to be closed by {$overdueAt->format('Y-m-d H:i')} ({$timezone}). Close it as soon as the checks allow.";
+        }
+
+        return [
+            'timezone' => $timezone,
+            'current_time' => $now->toIso8601String(),
+            'recommended_at' => $recommended->toIso8601String(),
+            'overdue_at' => $overdueAt->toIso8601String(),
+            'is_early' => $isEarly,
+            'is_overdue' => $isOverdue,
+            'warnings' => $warnings,
         ];
     }
 

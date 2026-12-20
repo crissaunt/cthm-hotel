@@ -12,6 +12,7 @@ use App\Http\Controllers\FoodAndBeverage\KitchenInventoryController;
 use App\Http\Controllers\FoodAndBeverage\MenuController;
 use App\Http\Controllers\FoodAndBeverage\OutletController;
 use App\Http\Controllers\FoodAndBeverage\RestaurantPosController;
+use App\Http\Controllers\FrontDesk\ArrivalQueueController;
 use App\Http\Controllers\FrontDesk\ArrivalsDeparturesReportController;
 use App\Http\Controllers\FrontDesk\AvailabilityController;
 use App\Http\Controllers\FrontDesk\CheckInDetailsController;
@@ -22,6 +23,8 @@ use App\Http\Controllers\FrontDesk\InHouseReportController;
 use App\Http\Controllers\FrontDesk\NightAuditController;
 use App\Http\Controllers\FrontDesk\NoShowCancellationReportController;
 use App\Http\Controllers\FrontDesk\RateQuoteController;
+use App\Http\Controllers\FrontDesk\ReservationCancellationController;
+use App\Http\Controllers\FrontDesk\ReservationChangeController;
 use App\Http\Controllers\FrontDesk\ReservationConfirmationController;
 use App\Http\Controllers\FrontDesk\ReservationController;
 use App\Http\Controllers\FrontDesk\RoomBlockController;
@@ -37,6 +40,7 @@ use App\Http\Controllers\Housekeeping\HousekeepingTaskController;
 use App\Http\Controllers\Housekeeping\LaundryController;
 use App\Http\Controllers\Housekeeping\LostAndFoundController;
 use App\Http\Controllers\Housekeeping\MaintenanceRequestController;
+use App\Http\Controllers\Housekeeping\QueueRoomController;
 use App\Http\Controllers\Properties\PropertyController;
 use App\Http\Controllers\RoleProfiles\RoleProfileController;
 use App\Http\Controllers\Roles\PermissionController;
@@ -45,6 +49,9 @@ use App\Http\Controllers\Users\UserController;
 use App\Http\Controllers\Users\UserPropertyController;
 use App\Http\Controllers\Users\UserRoleController;
 use Illuminate\Support\Facades\Route;
+
+// A property in the address is always an id. Anything else is a 404, not a database error.
+Route::pattern('property', '[0-9]+');
 
 Route::get('/health', function () {
     return response()->json([
@@ -195,10 +202,15 @@ Route::middleware(['auth:sanctum', 'property.access'])->prefix('properties/{prop
         Route::post('/room-blocks/{block}/release', [RoomBlockController::class, 'release'])->whereNumber('block')->name('front-desk.room-blocks.release');
         Route::get('/guests', [GuestController::class, 'index'])->name('front-desk.guests.index');
         Route::get('/guests/lookup', [GuestController::class, 'lookup'])->name('front-desk.guests.lookup');
+        Route::get('/guests/search', [GuestController::class, 'search'])->name('front-desk.guests.search');
         Route::get('/guests/{guest}/booking-history', [GuestController::class, 'bookingHistory'])->whereNumber('guest')->name('front-desk.guests.booking-history');
         Route::get('/group-bookings', [GroupBookingController::class, 'index'])->name('front-desk.group-bookings.index');
         Route::post('/group-bookings', [GroupBookingController::class, 'store'])->name('front-desk.group-bookings.store');
         Route::get('/group-bookings/{group}', [GroupBookingController::class, 'show'])->whereNumber('group')->name('front-desk.group-bookings.show');
+        Route::post('/group-bookings/quotations', [GroupBookingController::class, 'storeQuotation'])->name('front-desk.group-bookings.quotations.store');
+        Route::get('/group-bookings/{group}/quotation', [GroupBookingController::class, 'quotation'])->whereNumber('group')->name('front-desk.group-bookings.quotation');
+        Route::post('/group-bookings/{group}/book', [GroupBookingController::class, 'book'])->whereNumber('group')->name('front-desk.group-bookings.book');
+        Route::post('/group-bookings/{group}/rooming', [GroupBookingController::class, 'updateRooming'])->whereNumber('group')->name('front-desk.group-bookings.rooming');
         Route::post('/group-bookings/{group}/check-in', [GroupBookingController::class, 'checkIn'])->whereNumber('group')->name('front-desk.group-bookings.check-in');
         Route::get('/reports/room-count', [RoomCountReportController::class, 'show'])->name('front-desk.reports.room-count');
         Route::get('/reports/arrivals-departures', [ArrivalsDeparturesReportController::class, 'show'])->name('front-desk.reports.arrivals-departures');
@@ -217,6 +229,10 @@ Route::middleware(['auth:sanctum', 'property.access'])->prefix('properties/{prop
         Route::patch('/reservations/{reservation}/times', [ReservationController::class, 'updateTimes'])->whereNumber('reservation')->name('front-desk.reservations.times');
         Route::patch('/rooms/{room}/housekeeping', [RoomController::class, 'updateHousekeeping'])->whereNumber('room')->name('front-desk.rooms.housekeeping');
         Route::post('/reservations/{reservation}/check-in', [ReservationController::class, 'checkIn'])->whereNumber('reservation')->name('front-desk.reservations.check-in');
+        Route::get('/arrival-queue', [ArrivalQueueController::class, 'index'])->name('front-desk.arrival-queue.index');
+        Route::post('/reservations/{reservation}/arrival-queue', [ArrivalQueueController::class, 'store'])->whereNumber('reservation')->name('front-desk.arrival-queue.store');
+        Route::patch('/reservations/{reservation}/arrival-queue', [ArrivalQueueController::class, 'update'])->whereNumber('reservation')->name('front-desk.arrival-queue.update');
+        Route::delete('/reservations/{reservation}/arrival-queue', [ArrivalQueueController::class, 'destroy'])->whereNumber('reservation')->name('front-desk.arrival-queue.destroy');
         Route::get('/reservations/{reservation}', [ReservationController::class, 'show'])->whereNumber('reservation')->name('front-desk.reservations.show');
         Route::patch('/reservations/{reservation}/special-requests', [ReservationController::class, 'updateSpecialRequests'])->whereNumber('reservation')->name('front-desk.reservations.special-requests');
         Route::post('/reservations/{reservation}/confirmations', [ReservationConfirmationController::class, 'store'])->whereNumber('reservation')->name('front-desk.reservations.confirmations.store');
@@ -231,6 +247,13 @@ Route::middleware(['auth:sanctum', 'property.access'])->prefix('properties/{prop
         Route::post('/reservations/{reservation}/security-deposit/transactions/{transaction}/reverse', [SecurityDepositController::class, 'reverse'])->whereNumber(['reservation', 'transaction'])->middleware('permission:folio.adjust')->name('front-desk.reservations.security-deposit.reverse');
         Route::get('/reservations/{reservation}/room-transfer-options', [RoomTransferController::class, 'options'])->whereNumber('reservation')->name('front-desk.reservations.room-transfer-options');
         Route::post('/reservations/{reservation}/room-transfer', [RoomTransferController::class, 'transfer'])->whereNumber('reservation')->name('front-desk.reservations.room-transfer');
+        Route::get('/reservations/{reservation}/cancellation-quote', [ReservationCancellationController::class, 'quote'])->whereNumber('reservation')->name('front-desk.reservations.cancellation-quote');
+        Route::post('/reservations/{reservation}/cancel', [ReservationCancellationController::class, 'cancel'])->whereNumber('reservation')->middleware('permission:reservations.cancel')->name('front-desk.reservations.cancel');
+        Route::get('/reservations/{reservation}/history', [ReservationCancellationController::class, 'history'])->whereNumber('reservation')->name('front-desk.reservations.history');
+        Route::post('/reservations/{reservation}/amendment-quote', [ReservationChangeController::class, 'amendmentQuote'])->whereNumber('reservation')->name('front-desk.reservations.amendment-quote');
+        Route::post('/reservations/{reservation}/amend', [ReservationChangeController::class, 'amend'])->whereNumber('reservation')->middleware('permission:reservations.amend')->name('front-desk.reservations.amend');
+        Route::get('/reservations/{reservation}/no-show-quote', [ReservationChangeController::class, 'noShowQuote'])->whereNumber('reservation')->name('front-desk.reservations.no-show-quote');
+        Route::post('/reservations/{reservation}/guarantee', [ReservationChangeController::class, 'guarantee'])->whereNumber('reservation')->middleware('permission:reservations.amend')->name('front-desk.reservations.guarantee');
         Route::post('/reservations/{reservation}/check-out', [ReservationController::class, 'checkOut'])->whereNumber('reservation')->name('front-desk.reservations.check-out');
         Route::post('/reservations/{reservation}/instructions', [ReservationController::class, 'addInstruction'])->whereNumber('reservation')->name('front-desk.reservations.instructions.store');
         Route::patch('/reservations/{reservation}/instructions/{instruction}', [ReservationController::class, 'setInstructionDone'])->whereNumber(['reservation', 'instruction'])->name('front-desk.reservations.instructions.done');
@@ -242,6 +265,7 @@ Route::middleware(['auth:sanctum', 'property.access'])->prefix('properties/{prop
         Route::get('/summary', [HousekeepingBoardController::class, 'summary'])->name('summary');
         Route::get('/housekeepers', [HousekeepingBoardController::class, 'housekeepers'])->name('housekeepers');
         Route::get('/tasks', [HousekeepingTaskController::class, 'index'])->name('tasks.index');
+        Route::get('/queue-rooms', [QueueRoomController::class, 'index'])->name('queue-rooms.index');
         Route::get('/lost-and-found', [LostAndFoundController::class, 'index'])->name('lost-and-found.index');
         Route::get('/maintenance', [MaintenanceRequestController::class, 'index'])->name('maintenance.index');
         Route::get('/laundry', [LaundryController::class, 'index'])->name('laundry.index');
@@ -285,6 +309,7 @@ Route::middleware(['auth:sanctum', 'property.access'])->prefix('properties/{prop
             Route::delete('/checks/{check}/items/{item}', [RestaurantPosController::class, 'removeItem'])->whereNumber(['check', 'item'])->name('checks.items.destroy');
             Route::post('/checks/{check}/kot', [RestaurantPosController::class, 'sendKot'])->whereNumber('check')->name('checks.kot');
             Route::post('/checks/{check}/settle', [RestaurantPosController::class, 'settle'])->whereNumber('check')->name('checks.settle');
+            Route::post('/checks/{check}/void', [RestaurantPosController::class, 'void'])->whereNumber('check')->name('checks.void');
         });
 
     Route::middleware('permission:fb.view')

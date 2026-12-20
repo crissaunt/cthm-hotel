@@ -12,6 +12,7 @@ export interface HousekeepingModule {
 // Sidebar order of the housekeeping portal, after the Room Board at /housekeeping.
 export const housekeepingModules: HousekeepingModule[] = [
   { path: 'tasks', label: 'Tasks', icon: 'list-check' },
+  { path: 'queue-rooms', label: 'Queue Rooms', icon: 'broom' },
   { path: 'lost-and-found', label: 'Lost & Found', icon: 'box-open' },
   { path: 'laundry', label: 'Laundry', icon: 'shirt' },
   { path: 'maintenance', label: 'Maintenance', icon: 'screwdriver-wrench' },

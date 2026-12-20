@@ -6,8 +6,10 @@ import { workingProperty } from '@/lib/properties'
 import type { HotelSummary } from '@/types'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
+import Spinner from '@/components/Spinner.vue'
 import { bookingsChanged } from '@/lib/booking-form'
 import ReservationDetailPanel from '@/components/ReservationDetailPanel.vue'
+import { BOOKING_FILE_LABELS, type BookingFileState } from '@/lib/reservation-detail'
 
 type Status = 'Confirmed' | 'Checked In' | 'Checked Out' | 'Cancelled'
 
@@ -23,9 +25,8 @@ interface Reservation {
   source: string
   total: number
   advance: number
+  file: BookingFileState | null
 }
-
-const statusOptions: ('All' | Status)[] = ['All', 'Confirmed', 'Checked In', 'Checked Out', 'Cancelled']
 
 const statusStyle: Record<Status, string> = {
   Confirmed: 'bg-brand-soft text-brand ring-brand-line',
@@ -35,12 +36,16 @@ const statusStyle: Record<Status, string> = {
 }
 
 const reservations = ref<Reservation[]>([])
-const loaded = ref(false)
+// The list and the hotel's currency come from separate requests. Until the currency is in, money shows a spinner.
+type LoadState = 'loading' | 'ready' | 'error'
+const listState = ref<LoadState>('loading')
 const loading = ref(false)
 const error = ref('')
 const currency = ref('PHP')
+const currencyReady = ref(false)
 const search = ref('')
-const status = ref<'All' | Status>('All')
+// "incomplete" lists bookings whose file is missing something. It never hides a booking from check-in.
+const fileFilter = ref<'All' | 'incomplete'>('All')
 const checkInFrom = ref('')
 const checkInTo = ref('')
 // The reservation open in the detail panel. The panel is local state, so the URL does not change.
@@ -49,7 +54,11 @@ const selectedId = ref<number | null>(null)
 const route = useRoute()
 
 const hasFilters = computed(
-  () => Boolean(search.value.trim()) || status.value !== 'All' || Boolean(checkInFrom.value) || Boolean(checkInTo.value),
+  () =>
+    Boolean(search.value.trim()) ||
+    fileFilter.value !== 'All' ||
+    Boolean(checkInFrom.value) ||
+    Boolean(checkInTo.value),
 )
 
 const emptyText = computed(() =>
@@ -71,7 +80,9 @@ async function loadReservations() {
 
   const params: Record<string, string> = {}
   if (search.value.trim()) params.search = search.value.trim()
-  if (status.value !== 'All') params.status = status.value
+  // This page lists booked stays only. Checked-in, checked-out and cancelled stays are shown elsewhere.
+  params.status = 'Confirmed'
+  if (fileFilter.value !== 'All') params.file = fileFilter.value
   if (checkInFrom.value) params.check_in_from = checkInFrom.value
   if (checkInTo.value) params.check_in_to = checkInTo.value
 
@@ -79,14 +90,14 @@ async function loadReservations() {
     const res = await api.get<{ data: Reservation[] }>(`/properties/${workingProperty.id}/reservations`, { params })
     if (id !== requestId) return
     reservations.value = res.data.data
+    listState.value = 'ready'
   } catch (e) {
     if (id !== requestId) return
     error.value = errorMessage(e)
+    // A failed first load shows in the table. A failed refresh keeps the rows and shows the message above them.
+    if (listState.value !== 'ready') listState.value = 'error'
   } finally {
-    if (id === requestId) {
-      loading.value = false
-      loaded.value = true
-    }
+    if (id === requestId) loading.value = false
   }
 }
 
@@ -95,6 +106,7 @@ async function loadCurrency() {
   try {
     const res = await api.get<{ data: HotelSummary }>(`/properties/${workingProperty.id}/summary`)
     currency.value = res.data.data.property.currency
+    currencyReady.value = true
   } catch (e) {
     error.value = errorMessage(e)
   }
@@ -105,7 +117,7 @@ watch(search, () => {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(loadReservations, 250)
 })
-watch([status, checkInFrom, checkInTo], loadReservations)
+watch([fileFilter, checkInFrom, checkInTo], loadReservations)
 
 watch(
   () => workingProperty.id,
@@ -134,7 +146,8 @@ onMounted(() => {
 </script>
 
 <template>
-  <Alert :message="error" />
+  <Alert :message="listState === 'error' && !reservations.length ? '' : error" />
+  <p role="status" class="sr-only">{{ loading ? 'Loading reservations' : '' }}</p>
 
   <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
     <div>
@@ -155,13 +168,12 @@ onMounted(() => {
       </div>
 
       <select
-        v-model="status"
-        aria-label="Status"
+        v-model="fileFilter"
+        aria-label="Booking file"
         class="rounded-xs bg-white py-2 pl-3 pr-8 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
       >
-        <option v-for="option in statusOptions" :key="option" :value="option">
-          Status: {{ option === 'All' ? 'all' : option }}
-        </option>
+        <option value="All">Files: all</option>
+        <option value="incomplete">Files: incomplete</option>
       </select>
 
       <div class="flex items-center gap-2 text-sm text-muted">
@@ -203,7 +215,8 @@ onMounted(() => {
       </div>
     </div>
 
-    <div class="mt-6 overflow-x-auto">
+    <!-- On a refresh the old rows stay and dim, so the table never jumps to blank. -->
+    <div class="mt-6 overflow-x-auto transition-opacity" :class="{ 'opacity-60': loading && listState === 'ready' }" :aria-busy="loading">
       <table class="w-full min-w-[60rem] text-left text-sm">
         <thead class="text-xs uppercase tracking-wider text-muted">
           <tr class="border-b border-brand-line">
@@ -223,7 +236,7 @@ onMounted(() => {
           <tr
             v-for="reservation in reservations"
             :key="reservation.id"
-            class="cursor-pointer border-b border-brand-line last:border-0 hover:bg-brand-soft"
+            class="cursor-pointer border-b border-brand-line last:border-0 hover:bg-gray-100"
             tabindex="0"
             @click="selectedId = reservation.id"
             @keydown.enter="selectedId = reservation.id"
@@ -237,16 +250,37 @@ onMounted(() => {
               <span class="rounded-full px-2 py-1 text-xs font-medium ring-1" :class="statusStyle[reservation.status]">
                 {{ reservation.status }}
               </span>
+              <span
+                v-if="reservation.file && !reservation.file.complete"
+                class="ml-2 rounded-full bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 ring-1 ring-amber-300"
+                :title="reservation.file.missing.map((item) => BOOKING_FILE_LABELS[item] ?? item).join(', ')"
+              >
+                File incomplete
+              </span>
             </td>
             <td class="px-3 py-3 text-ink/80">{{ reservation.type }}</td>
             <td class="px-3 py-3 text-ink/80">{{ reservation.source }}</td>
-            <td class="px-3 py-3 text-right text-ink">{{ money(reservation.total) }}</td>
-            <td class="px-3 py-3 text-right text-ink">{{ money(reservation.advance) }}</td>
-          </tr>
-          <tr v-if="!reservations.length">
-            <td colspan="10" class="px-3 py-12 text-center text-sm text-muted">
-              {{ !loaded || loading ? 'Loading reservations…' : emptyText }}
+            <td class="px-3 py-3 text-right text-ink">
+              <Spinner v-if="!currencyReady" size="sm" class="ml-auto" />
+              <template v-else>{{ money(reservation.total) }}</template>
             </td>
+            <td class="px-3 py-3 text-right text-ink">
+              <Spinner v-if="!currencyReady" size="sm" class="ml-auto" />
+              <template v-else>{{ money(reservation.advance) }}</template>
+            </td>
+          </tr>
+          <tr v-if="listState === 'loading' && !reservations.length">
+            <td colspan="10" class="px-3 py-14">
+              <div class="flex justify-center">
+                <Spinner />
+              </div>
+            </td>
+          </tr>
+          <tr v-else-if="listState === 'error' && !reservations.length">
+            <td colspan="10" class="px-3 py-12 text-center text-sm text-rose-800">{{ error }}</td>
+          </tr>
+          <tr v-else-if="!reservations.length">
+            <td colspan="10" class="px-3 py-12 text-center text-sm text-muted">{{ emptyText }}</td>
           </tr>
         </tbody>
       </table>

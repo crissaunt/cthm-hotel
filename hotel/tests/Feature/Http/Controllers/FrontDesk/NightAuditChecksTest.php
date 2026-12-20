@@ -3,6 +3,8 @@
 use App\Models\Property;
 use App\Models\RoomType;
 use App\Support\Folio\Folios;
+use Carbon\Carbon;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
@@ -484,4 +486,183 @@ it('keeps each property separate in the checks and the close', function () {
     expect($response->json('data.can_close'))->toBeTrue();
 
     $this->getJson("/api/properties/{$other->id}/night-audit/checks")->assertForbidden();
+});
+
+/**
+ * Sets the test clock to a Manila wall-clock time.
+ */
+function natAt(string $manila): void
+{
+    $instant = CarbonImmutable::parse($manila, 'Asia/Manila');
+
+    Carbon::setTestNow($instant);
+    CarbonImmutable::setTestNow($instant);
+}
+
+afterEach(function () {
+    Carbon::setTestNow();
+    CarbonImmutable::setTestNow();
+});
+
+it('recommends 02:00 on the calendar day after the business date and warns before it', function () {
+    natAt('2026-12-11 12:00');
+    Sanctum::actingAs($this->desk);
+
+    $response = $this->getJson("/api/properties/{$this->hotel->id}/night-audit/checks")->assertOk();
+
+    expect($response->json('data.timing'))
+        ->toMatchArray([
+            'timezone' => 'Asia/Manila',
+            'recommended_at' => '2026-12-12T02:00:00+08:00',
+            'overdue_at' => '2026-12-13T02:00:00+08:00',
+            'is_early' => true,
+            'is_overdue' => false,
+        ]);
+    expect($response->json('data.timing.warnings'))->toHaveCount(1);
+    expect($response->json('data.can_close'))->toBeTrue();
+});
+
+it('marks the close early just before 02:00 and on time from 02:00 on the next day', function (string $manila, bool $early) {
+    natAt($manila);
+    Sanctum::actingAs($this->desk);
+
+    $response = $this->getJson("/api/properties/{$this->hotel->id}/night-audit/checks")->assertOk();
+
+    expect($response->json('data.timing.is_early'))->toBe($early);
+    expect($response->json('data.timing.warnings') === [])->toBe(! $early);
+})->with([
+    'midnight starting the next day is early' => ['2026-12-12 00:00', true],
+    'one minute before the recommended time is early' => ['2026-12-12 01:59', true],
+    'the recommended time is on time' => ['2026-12-12 02:00', false],
+]);
+
+it('uses the property timezone for the early check, not UTC', function () {
+    // 17:30 UTC is 01:30 in Manila on the 12th: still early. 18:00 UTC is 02:00 in Manila: on time.
+    Carbon::setTestNow(CarbonImmutable::parse('2026-12-11T17:30:00Z'));
+    CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-11T17:30:00Z'));
+    Sanctum::actingAs($this->desk);
+
+    $this->getJson("/api/properties/{$this->hotel->id}/night-audit/checks")
+        ->assertOk()
+        ->assertJsonPath('data.timing.is_early', true);
+
+    $onTime = CarbonImmutable::parse('2026-12-11T18:00:00Z');
+    Carbon::setTestNow($onTime);
+    CarbonImmutable::setTestNow($onTime);
+
+    $this->getJson("/api/properties/{$this->hotel->id}/night-audit/checks")
+        ->assertOk()
+        ->assertJsonPath('data.timing.is_early', false);
+});
+
+it('marks a business date overdue 24 hours after its recommended time, and not before', function (string $manila, bool $overdue) {
+    natAt($manila);
+    Sanctum::actingAs($this->desk);
+
+    $response = $this->getJson("/api/properties/{$this->hotel->id}/night-audit/checks")->assertOk();
+
+    expect($response->json('data.timing.is_overdue'))->toBe($overdue);
+    expect($response->json('data.timing.is_early'))->toBeFalse();
+    expect($response->json('data.timing.warnings') === [])->toBe(! $overdue);
+})->with([
+    'one minute before the overdue time' => ['2026-12-13 01:59', false],
+    'at the overdue time' => ['2026-12-13 02:00', true],
+]);
+
+it('lets an early close proceed: the timing warning never blocks the close', function () {
+    nacStay();
+    natAt('2026-12-11 23:00');
+    Sanctum::actingAs($this->desk);
+
+    $this->getJson("/api/properties/{$this->hotel->id}/night-audit/checks")
+        ->assertOk()
+        ->assertJsonPath('data.timing.is_early', true)
+        ->assertJsonPath('data.can_close', true);
+
+    $this->postJson("/api/properties/{$this->hotel->id}/night-audit/close", ['business_date' => '2026-12-11'])
+        ->assertOk()
+        ->assertJsonPath('data.next_business_date', '2026-12-12');
+
+    expect(DB::table('properties')->where('id', $this->hotel->id)->value('business_date'))->toStartWith('2026-12-12');
+});
+
+it('closes a business date with zero occupied rooms and posts no room nights', function () {
+    natAt('2026-12-12 02:30');
+    Sanctum::actingAs($this->desk);
+
+    $this->postJson("/api/properties/{$this->hotel->id}/night-audit/close", ['business_date' => '2026-12-11'])
+        ->assertOk()
+        ->assertJsonPath('data.room_nights', 0)
+        ->assertJsonPath('data.exceptions', 0);
+
+    expect(DB::table('folio_charges')->count())->toBe(0);
+    expect(DB::table('night_audit_logs')->where('status', 'Closed')->count())->toBe(1);
+    expect(DB::table('properties')->where('id', $this->hotel->id)->value('business_date'))->toStartWith('2026-12-12');
+});
+
+it('does not block the close on an ordinary outstanding balance of a guest in house', function () {
+    $stayId = nacStay(['advance_paid' => 0]);
+    Sanctum::actingAs($this->desk);
+
+    $response = $this->getJson("/api/properties/{$this->hotel->id}/night-audit/checks")->assertOk();
+    expect($response->json('data.can_close'))->toBeTrue();
+
+    $this->postJson("/api/properties/{$this->hotel->id}/night-audit/close", ['business_date' => '2026-12-11'])->assertOk();
+
+    $folio = DB::table('folios')->where('reservation_id', $stayId)->first();
+    expect((float) DB::table('folio_charges')->where('folio_id', $folio->id)->sum('total'))->toBeGreaterThan(0.0);
+});
+
+it('does not block the close on a future reservation', function () {
+    nacStay(['status' => 'Confirmed', 'check_in_date' => '2026-12-20', 'room_id' => null]);
+    Sanctum::actingAs($this->desk);
+
+    $response = $this->getJson("/api/properties/{$this->hotel->id}/night-audit/checks")->assertOk();
+
+    expect(nacItem($response, 'arrivals'))->toMatchArray(['severity' => 'passed', 'count' => 0]);
+    expect($response->json('data.can_close'))->toBeTrue();
+
+    $this->postJson("/api/properties/{$this->hotel->id}/night-audit/close", ['business_date' => '2026-12-11'])->assertOk();
+});
+
+it('does not block the close on laundry still in progress and leaves the orders untouched', function () {
+    DB::table('laundry_orders')->insert([
+        ['code' => 'LND-2026-00001', 'property_id' => $this->hotel->id, 'order_type' => 'House', 'status' => 'Requested', 'created_at' => now(), 'updated_at' => now()],
+        ['code' => 'LND-2026-00002', 'property_id' => $this->hotel->id, 'order_type' => 'House', 'status' => 'In Process', 'created_at' => now(), 'updated_at' => now()],
+    ]);
+    Sanctum::actingAs($this->desk);
+
+    $response = $this->getJson("/api/properties/{$this->hotel->id}/night-audit/checks")->assertOk();
+
+    expect(collect($response->json('data.checks'))->pluck('key')->all())->not->toContain('laundry');
+    expect($response->json('data.can_close'))->toBeTrue();
+
+    $this->postJson("/api/properties/{$this->hotel->id}/night-audit/close", ['business_date' => '2026-12-11'])->assertOk();
+
+    expect(DB::table('laundry_orders')->pluck('status')->all())->toBe(['Requested', 'In Process']);
+});
+
+it('writes no business_date.advanced audit entry when the close fails', function () {
+    nacStay();
+    DB::table('night_audit_runs')->insert([
+        'property_id' => $this->hotel->id,
+        'business_date' => '2026-12-11',
+        'status' => 'Completed',
+        'room_charges_posted' => 0,
+        'amount_posted' => 0,
+        'no_shows_flagged' => 0,
+        'folios_opened' => 0,
+        'run_trigger' => 'Manual',
+        'run_by_id' => $this->desk->id,
+        'exceptions' => 0,
+        'log' => 'Seeded for a failure test',
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+    Sanctum::actingAs($this->desk);
+
+    $this->postJson("/api/properties/{$this->hotel->id}/night-audit/close", ['business_date' => '2026-12-11'])->assertStatus(500);
+
+    expect(DB::table('audit_logs')->where('event', 'business_date.advanced')->count())->toBe(0);
+    expect(DB::table('audit_logs')->where('event', 'night_audit.closed')->count())->toBe(0);
 });

@@ -138,6 +138,50 @@ async function save(action: () => Promise<unknown>, done: string) {
   }
 }
 
+// Free rooms of the booked type for the whole stay, offered on the Room step while no room is assigned.
+interface FreeRoom {
+  id: number
+  number: string
+  housekeeping: string | null
+}
+const freeRooms = ref<FreeRoom[]>([])
+const freeRoomsLoading = ref(false)
+const pickedRoomId = ref<number | null>(null)
+
+async function loadFreeRooms() {
+  freeRoomsLoading.value = true
+  try {
+    const res = await api.get<{ data: FreeRoom[] }>(`${base()}/room-transfer-options`)
+    freeRooms.value = res.data.data
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    freeRoomsLoading.value = false
+  }
+}
+
+watch(
+  [currentKey, hasRoom],
+  ([key, room]) => {
+    if (key === 'room' && !room) void loadFreeRooms()
+  },
+  { immediate: true },
+)
+
+async function assignPickedRoom() {
+  const roomId = pickedRoomId.value
+  if (roomId === null) return
+  const room = freeRooms.value.find((option) => option.id === roomId)
+  await save(
+    () =>
+      api.post(`/properties/${props.propertyId}/reservations/room-assignments`, {
+        assignments: [{ reservation_id: current.value.id, room_id: roomId }],
+      }),
+    `Room ${room?.number ?? ''} assigned`,
+  )
+  pickedRoomId.value = null
+}
+
 function next() {
   error.value = ''
   notice.value = ''
@@ -571,9 +615,33 @@ function onTransferred() {
             {{ housekeepingLabel }}
           </span>
         </div>
-        <div v-else class="rounded-sm bg-red-50 p-4 text-sm text-red-700 ring-1 ring-red-200">
-          No room is assigned yet. Check-in needs a room.
-          <RouterLink to="/front-desk/tape-chart" class="font-semibold underline">Assign a room on the tape chart</RouterLink>
+        <div v-else class="space-y-3">
+          <p class="rounded-sm bg-red-50 p-4 text-sm text-red-700 ring-1 ring-red-200">
+            No room is assigned yet. Check-in needs a room. Choose a free room of the booked type below.
+          </p>
+          <p v-if="freeRoomsLoading" class="text-sm text-muted">Loading free rooms…</p>
+          <p v-else-if="!freeRooms.length" class="text-sm text-muted">
+            No free room of this type for the whole stay.
+            <RouterLink to="/front-desk/tape-chart" class="font-semibold text-brand underline">Open the tape chart</RouterLink>
+          </p>
+          <template v-else>
+            <ul class="divide-y divide-brand-line rounded-sm bg-white ring-1 ring-brand-line">
+              <li v-for="room in freeRooms" :key="room.id">
+                <label class="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 text-sm">
+                  <span class="flex items-center gap-3">
+                    <input v-model="pickedRoomId" type="radio" name="checkin-room" :value="room.id" class="h-4 w-4 text-brand focus:ring-brand/30" />
+                    <span class="font-semibold text-ink">Room {{ room.number }}</span>
+                  </span>
+                  <span class="text-xs text-muted">{{ room.housekeeping ?? 'No status' }}</span>
+                </label>
+              </li>
+            </ul>
+            <div>
+              <button type="button" :class="primaryButton" :disabled="busy || pickedRoomId === null" @click="assignPickedRoom">
+                Assign room
+              </button>
+            </div>
+          </template>
         </div>
         <p v-if="hasRoom && roomNotReady" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800 ring-1 ring-amber-200">
           Room {{ current.room.number }} is {{ current.room.housekeeping }}. Mark it clean on Room Status, or change the room, before check-in.

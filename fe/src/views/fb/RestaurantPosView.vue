@@ -176,6 +176,18 @@ function settle() {
   }, `${code} settled, paid by ${payment.value}.`)
 }
 
+// Only a check with no items can be voided. Voiding is not undone, so the cashier confirms first.
+function voidCheck() {
+  if (!check.value || hasLines.value) return
+  const code = check.value.code
+  if (!window.confirm(`Void ${code}? It has no items and cannot be reopened.`)) return
+  run(async () => {
+    const { data } = await api.post<{ data: PosCheck }>(posUrl(`checks/${check.value?.id}/void`))
+    applyCheck(data.data)
+    await loadOpenChecks()
+  }, `${code} voided.`)
+}
+
 function closeCheck() {
   check.value = null
   notice.value = ''
@@ -323,7 +335,7 @@ onMounted(() => {
             >
               <span class="flex h-28 items-center justify-center bg-gray-50 text-muted">
                 <img v-if="item.image_url" :src="item.image_url" :alt="item.name" class="h-full w-full object-cover" />
-                <Icon v-else name="utensils" class="text-2xl" />
+                <Icon v-else name="utensils" class="fa-xl" />
               </span>
               <span class="flex flex-1 flex-col gap-2 p-3">
                 <span class="text-sm font-medium text-ink">{{ item.name }}</span>
@@ -358,7 +370,7 @@ onMounted(() => {
             </button>
           </div>
 
-          <p v-if="!isOpen" class="border-b border-brand-line bg-gray-50 px-4 py-2 text-sm text-muted">This check is settled.</p>
+          <p v-if="!isOpen" class="border-b border-brand-line bg-gray-50 px-4 py-2 text-sm text-muted">{{ check.status === 'Voided' ? 'This check was voided.' : 'This check is settled.' }}</p>
         </template>
 
         <template v-else>
@@ -393,7 +405,7 @@ onMounted(() => {
 
         <div class="min-h-40 flex-1 overflow-y-auto bg-gray-50 p-3">
           <div v-if="!check || !hasLines" class="flex h-full flex-col items-center justify-center gap-2 p-8 text-center text-muted">
-            <Icon name="utensils" class="text-2xl" />
+            <Icon name="utensils" class="fa-xl" />
             <p class="text-sm">{{ check ? 'No items yet' : 'Pick an item to open a check' }}</p>
           </div>
 
@@ -457,6 +469,16 @@ onMounted(() => {
               {{ method }}
             </button>
           </div>
+
+          <button
+            v-if="isOpen && !hasLines"
+            type="button"
+            class="mb-2 flex w-full items-center justify-center gap-2 rounded-xs px-3 py-2 text-sm text-red-700 ring-1 ring-red-200 hover:bg-red-50 disabled:opacity-50"
+            :disabled="busy"
+            @click="voidCheck"
+          >
+            <Icon name="xmark" /> Void empty check
+          </button>
 
           <div class="flex gap-2">
             <button

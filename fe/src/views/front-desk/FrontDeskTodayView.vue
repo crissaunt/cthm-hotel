@@ -5,9 +5,10 @@ import type { IconName } from '@fortawesome/fontawesome-svg-core'
 import { api, errorMessage } from '@/lib/api'
 import { can, session } from '@/lib/session'
 import { workingProperty } from '@/lib/properties'
+import { shortDate } from '@/lib/reservation-detail'
 import type { HotelSummary } from '@/types'
 import Icon from '@/components/Icon.vue'
-import Alert from '@/components/Alert.vue'
+import Spinner from '@/components/Spinner.vue'
 
 interface RoomRow {
   id: number
@@ -23,6 +24,9 @@ interface Stay {
   ref: string
   guest: string
   room: string
+  // Null until a room is assigned; room_type is always the booked type.
+  room_number: string | null
+  room_type: string
   status: string
   arrival: string
   departure: string
@@ -35,10 +39,33 @@ interface DayLists {
   departures: Stay[]
 }
 
+// One row of the guest list: a stay that arrives, is in the hotel or leaves on the business date.
+interface GuestRow {
+  id: number
+  guest: string
+  roomNumber: string | null
+  roomType: string
+  arrival: string
+  departure: string
+  status: string
+  kind: string
+}
+
+// Each part of the page loads from its own request, so a slow one does not hold up the rest.
+type Source = 'summary' | 'day' | 'rooms'
+type LoadState = 'loading' | 'error' | 'ready'
+
 const summary = ref<HotelSummary | null>(null)
 const day = ref<DayLists | null>(null)
 const rooms = ref<RoomRow[]>([])
-const error = ref('')
+const states = ref<Record<Source, LoadState>>({ summary: 'loading', day: 'loading', rooms: 'loading' })
+const errors = ref<Record<Source, string>>({ summary: '', day: '', rooms: '' })
+
+const anyLoading = computed(() => Object.values(states.value).includes('loading'))
+
+function stateOf(source: Source): LoadState {
+  return states.value[source]
+}
 
 const housekeepingStates = ['Clean', 'Inspected', 'Ready', 'Dirty', 'Out of Order']
 
@@ -74,18 +101,44 @@ function isLate(date: string): boolean {
   return !!day.value?.date && date < day.value.date
 }
 
-const stats = computed<{ label: string; value: number | string; icon: IconName; note: string }[]>(() => [
-  { label: 'Arrivals', value: arrivals.value.length, icon: 'right-to-bracket', note: 'Due to check in today' },
+// Each stat names the request it needs, so it only fills in once that request has come back.
+const stats = computed<{ label: string; source: Source; value: number | string; icon: IconName; note: string }[]>(() => [
+  { label: 'Arrivals', source: 'day', value: arrivals.value.length, icon: 'right-to-bracket', note: 'Due to check in today' },
   {
     label: 'Departures',
+    source: 'day',
     value: dueOut.value.length,
     icon: 'right-from-bracket',
     note: `${departures.value.length - dueOut.value.length} of ${departures.value.length} checked out`,
   },
-  { label: 'In-house', value: occupied.value, icon: 'users', note: 'Rooms occupied' },
-  { label: 'Occupancy', value: `${occupancyPct.value}%`, icon: 'key', note: `${occupied.value} of ${totalRooms.value} rooms` },
-  { label: 'Open tasks', value: openTasks.value, icon: 'broom', note: 'Dirty or out of order' },
+  { label: 'In-house', source: 'summary', value: occupied.value, icon: 'users', note: 'Rooms occupied' },
+  { label: 'Occupancy', source: 'summary', value: `${occupancyPct.value}%`, icon: 'key', note: `${occupied.value} of ${totalRooms.value} rooms` },
+  { label: 'Open tasks', source: 'summary', value: openTasks.value, icon: 'broom', note: 'Dirty or out of order' },
 ])
+
+// Arrivals first, then departures, then guests in the hotel. A stay that appears in more than one list is shown once.
+const guestRows = computed<GuestRow[]>(() => {
+  const seen = new Set<number>()
+  const rows: GuestRow[] = []
+  const add = (stay: Stay, kind: string) => {
+    if (seen.has(stay.id)) return
+    seen.add(stay.id)
+    rows.push({
+      id: stay.id,
+      guest: stay.guest,
+      roomNumber: stay.room_number,
+      roomType: stay.room_type,
+      arrival: stay.arrival,
+      departure: stay.departure,
+      status: stay.status,
+      kind,
+    })
+  }
+  arrivals.value.forEach((stay) => add(stay, 'Arriving'))
+  departures.value.forEach((stay) => add(stay, stay.status === 'Checked In' ? 'Due out' : 'Checked out'))
+  inHouse.value.forEach((stay) => add(stay, 'In house'))
+  return rows
+})
 
 const greeting = computed(() => {
   const hour = new Date().getHours()
@@ -106,83 +159,129 @@ function floorName(room: RoomRow): string {
   return room.floor || 'No floor'
 }
 
-const floors = computed(() => {
-  const map = new Map<string, RoomRow[]>()
-  for (const room of rooms.value) {
-    const name = floorName(room)
-    map.set(name, [...(map.get(name) ?? []), room])
-  }
-  return [...map.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([name, list]) => [name, [...list].sort((a, b) => a.room_number.localeCompare(b.room_number, undefined, { numeric: true }))] as const)
-})
+// Rooms in room-number order, so the room clean table reads top to bottom.
+const sortedRooms = computed(() =>
+  [...rooms.value].sort((a, b) => a.room_number.localeCompare(b.room_number, undefined, { numeric: true })),
+)
 
 function barWidth(state: string): string {
   const count = summary.value?.housekeeping[state] ?? 0
   return `${totalRooms.value ? (count / totalRooms.value) * 100 : 0}%`
 }
 
-async function load() {
+async function loadSummary() {
   if (workingProperty.id === null) return
-  error.value = ''
+  states.value.summary = 'loading'
+  errors.value.summary = ''
   try {
-    const base = `/properties/${workingProperty.id}`
-    const [summaryRes, roomsRes, dayRes] = await Promise.all([
-      api.get<{ data: HotelSummary }>(`${base}/summary`),
-      can('config.view') ? api.get<{ data: RoomRow[] }>(`${base}/config/rooms`) : Promise.resolve(null),
-      // With no date, the list is for the hotel's business date.
-      api.get<{ data: DayLists }>(`${base}/in-house`),
-    ])
-    summary.value = summaryRes.data.data
-    rooms.value = roomsRes?.data.data ?? []
-    day.value = dayRes.data.data
+    const res = await api.get<{ data: HotelSummary }>(`/properties/${workingProperty.id}/summary`)
+    summary.value = res.data.data
+    states.value.summary = 'ready'
   } catch (e) {
-    error.value = errorMessage(e)
+    errors.value.summary = errorMessage(e)
+    states.value.summary = 'error'
   }
+}
+
+async function loadDay() {
+  if (workingProperty.id === null) return
+  states.value.day = 'loading'
+  errors.value.day = ''
+  try {
+    // With no date, the list is for the hotel's business date.
+    const res = await api.get<{ data: DayLists }>(`/properties/${workingProperty.id}/in-house`)
+    day.value = res.data.data
+    states.value.day = 'ready'
+  } catch (e) {
+    errors.value.day = errorMessage(e)
+    states.value.day = 'error'
+  }
+}
+
+async function loadRooms() {
+  if (workingProperty.id === null) return
+  // Without room access there is nothing to load; the section explains that instead.
+  if (!can('config.view')) {
+    states.value.rooms = 'ready'
+    return
+  }
+  states.value.rooms = 'loading'
+  errors.value.rooms = ''
+  try {
+    const res = await api.get<{ data: RoomRow[] }>(`/properties/${workingProperty.id}/config/rooms`)
+    rooms.value = res.data.data
+    states.value.rooms = 'ready'
+  } catch (e) {
+    errors.value.rooms = errorMessage(e)
+    states.value.rooms = 'error'
+  }
+}
+
+// All three start at once. Each one fills in its own part as it arrives.
+function load() {
+  void loadSummary()
+  void loadDay()
+  void loadRooms()
 }
 
 onMounted(load)
 </script>
 
 <template>
-  <Alert :message="error" />
+  <!-- One live region for the page, so a screen reader hears that the overview is loading. -->
+  <p role="status" class="sr-only">{{ anyLoading ? 'Loading the front desk overview' : '' }}</p>
 
-  <p v-if="!summary && !error" class="text-sm text-muted">Loading…</p>
+  <section class="flex flex-wrap items-end justify-between gap-4">
+    <div>
+      <p class="text-sm text-muted">{{ greeting }}, {{ session.user?.name?.split(' ')[0] }}</p>
+      <h1 class="mt-1 font-display font-semibold tracking-tight text-ink">Front Desk Overview</h1>
+      <p class="mt-1 min-h-5 text-sm text-muted">
+        <template v-if="stateOf('summary') === 'ready'">{{ summary?.property.property_name }}</template>
+        <Spinner v-else-if="stateOf('summary') === 'loading'" size="sm" />
+        <span v-else class="text-rose-800">{{ errors.summary }}</span>
+      </p>
+    </div>
+    <div class="min-w-56 rounded-sm bg-brand-soft px-4 py-3 text-right">
+      <p class="text-xs uppercase tracking-wider text-muted">Business date</p>
+      <p class="mt-1 min-h-7 font-semibold text-brand">
+        <template v-if="stateOf('summary') === 'ready' && summary">{{ formatDate(summary.business_date, true) }}</template>
+        <Spinner v-else-if="stateOf('summary') === 'loading'" size="sm" class="ml-auto" />
+        <span v-else>—</span>
+      </p>
+    </div>
+  </section>
 
-  <template v-if="summary">
-    <section class="flex flex-wrap items-end justify-between gap-4">
-      <div>
-        <p class="text-sm text-muted">{{ greeting }}, {{ session.user?.name?.split(' ')[0] }}</p>
-        <h1 class="mt-1 font-display text-3xl font-semibold tracking-tight text-ink">Front Desk Overview</h1>
-        <p class="mt-1 text-sm text-muted">{{ summary.property.property_name }}</p>
+  <section class="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+    <div v-for="stat in stats" :key="stat.label" class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
+      <div class="flex items-center gap-2 text-sm text-muted">
+        <span class="flex h-8 w-8 items-center justify-center rounded-xs bg-brand-soft text-brand">
+          <Icon :name="stat.icon" />
+        </span>
+        {{ stat.label }}
       </div>
-      <div class="rounded-sm bg-brand-soft px-4 py-3 text-right">
-        <p class="text-xs uppercase tracking-wider text-muted">Business date</p>
-        <p class="mt-1 text-lg font-semibold text-brand">{{ formatDate(summary.business_date, true) }}</p>
-      </div>
-    </section>
-
-    <section class="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-      <div v-for="stat in stats" :key="stat.label" class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-        <div class="flex items-center gap-2 text-sm text-muted">
-          <span class="flex h-8 w-8 items-center justify-center rounded-xs bg-brand-soft text-brand">
-            <Icon :name="stat.icon" />
-          </span>
-          {{ stat.label }}
-        </div>
-        <p class="mt-3 text-3xl font-semibold text-ink">{{ stat.value }}</p>
+      <template v-if="stateOf(stat.source) === 'ready'">
+        <p class="mt-3 font-semibold text-ink">{{ stat.value }}</p>
         <p class="mt-1 text-xs text-muted">{{ stat.note }}</p>
+      </template>
+      <div v-else-if="stateOf(stat.source) === 'loading'" class="mt-4 flex h-12 items-center">
+        <Spinner size="sm" />
       </div>
-    </section>
+      <template v-else>
+        <p class="mt-3 font-semibold text-muted">—</p>
+      </template>
+    </div>
+  </section>
 
-    <section class="mt-8 grid gap-6 lg:grid-cols-3">
-      <div class="space-y-6 lg:col-span-2">
-        <div class="grid gap-6 sm:grid-cols-2">
-          <div class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-            <div class="flex items-center justify-between">
-              <h2 class="font-semibold text-ink">Arrivals</h2>
-              <RouterLink to="/front-desk/in-house" class="text-sm text-brand hover:underline">Check in</RouterLink>
-            </div>
+  <section class="mt-8 grid gap-6 lg:grid-cols-3">
+    <!-- min-w-0 lets the wide tables scroll inside their cards instead of widening the page -->
+    <div class="min-w-0 space-y-6 lg:col-span-2">
+      <div class="grid gap-6 sm:grid-cols-2">
+        <div class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
+          <div class="flex items-center justify-between">
+            <h2 class="font-semibold text-ink">Arrivals</h2>
+            <RouterLink to="/front-desk/in-house" class="text-sm text-brand hover:underline">Check in</RouterLink>
+          </div>
+          <template v-if="stateOf('day') === 'ready'">
             <p v-if="!arrivals.length" class="mt-6 text-center text-sm text-muted">No arrivals left for today.</p>
             <ul v-else class="mt-4 divide-y divide-brand-line">
               <li v-for="stay in arrivals" :key="stay.id" class="flex items-center justify-between gap-3 py-2 text-sm">
@@ -192,9 +291,16 @@ onMounted(load)
                 </span>
               </li>
             </ul>
+          </template>
+          <div v-else-if="stateOf('day') === 'loading'" class="flex justify-center py-8">
+            <Spinner />
           </div>
-          <div class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-            <h2 class="font-semibold text-ink">Departures</h2>
+          <p v-else class="mt-6 text-sm text-rose-800">{{ errors.day }}</p>
+        </div>
+
+        <div class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
+          <h2 class="font-semibold text-ink">Departures</h2>
+          <template v-if="stateOf('day') === 'ready'">
             <p v-if="!departures.length" class="mt-6 text-center text-sm text-muted">No departures today.</p>
             <ul v-else class="mt-4 divide-y divide-brand-line">
               <li v-for="stay in departures" :key="stay.id" class="flex items-center justify-between gap-3 py-2 text-sm">
@@ -204,69 +310,122 @@ onMounted(load)
                 </span>
               </li>
             </ul>
+          </template>
+          <div v-else-if="stateOf('day') === 'loading'" class="flex justify-center py-8">
+            <Spinner />
           </div>
-        </div>
-
-        <div class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-          <div class="flex items-center justify-between">
-            <h2 class="font-semibold text-ink">Room board</h2>
-            <RouterLink v-if="can('config.view')" to="/hotel/config/rooms" class="text-sm text-brand hover:underline">
-              Manage rooms
-            </RouterLink>
-          </div>
-          <p v-if="!floors.length" class="mt-6 text-center text-sm text-muted">No rooms yet.</p>
-          <div v-for="[floor, list] in floors" :key="floor" class="mt-6">
-            <p class="text-xs font-medium uppercase tracking-wider text-muted">{{ floor }}</p>
-            <div class="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div
-                v-for="room in list"
-                :key="room.id"
-                class="rounded-xs p-3 ring-1"
-                :class="room.occupancy_status === 'Occupied' ? 'bg-brand-soft ring-brand-line' : 'bg-white ring-brand-line'"
-              >
-                <p class="font-semibold text-ink">Room {{ room.room_number }}</p>
-                <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                  <span
-                    class="rounded-full px-2 py-1 ring-1"
-                    :class="statusStyle[room.housekeeping_status] ?? 'bg-gray-50 text-gray-700 ring-gray-200'"
-                  >
-                    {{ room.housekeeping_status }}
-                  </span>
-                  <span v-if="room.occupancy_status === 'Occupied'" class="text-brand">Occupied</span>
-                </div>
-              </div>
-            </div>
-          </div>
+          <p v-else class="mt-6 text-sm text-rose-800">{{ errors.day }}</p>
         </div>
       </div>
 
-      <div class="space-y-6">
-        <div class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-          <h2 class="font-semibold text-ink">In-house guests</h2>
-          <p class="mt-3 text-sm text-muted">{{ occupied }} {{ occupied === 1 ? 'room is' : 'rooms are' }} occupied.</p>
-          <ul v-if="inHouse.length" class="mt-3 divide-y divide-brand-line">
-            <li v-for="stay in inHouse" :key="stay.id" class="flex items-center justify-between gap-3 py-2 text-sm">
-              <span class="font-medium text-ink">{{ stay.guest }}</span>
-              <span class="text-muted">Room {{ stay.room }}</span>
-            </li>
-          </ul>
+      <div class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
+        <h2 class="font-semibold text-ink">Guest list</h2>
+        <template v-if="stateOf('day') === 'ready'">
+          <p v-if="!guestRows.length" class="mt-6 text-center text-sm text-muted">No guests arriving, in the hotel or leaving today.</p>
+          <div v-else class="mt-4 overflow-x-auto">
+            <table class="w-full min-w-[32rem] text-left text-sm">
+              <thead class="text-xs uppercase tracking-wider text-muted">
+                <tr class="border-b border-brand-line">
+                  <th scope="col" class="px-3 py-2 font-medium">Guest</th>
+                  <th scope="col" class="px-3 py-2 font-medium">Room</th>
+                  <th scope="col" class="px-3 py-2 font-medium">Arrival</th>
+                  <th scope="col" class="px-3 py-2 font-medium">Departure</th>
+                  <th scope="col" class="px-3 py-2 font-medium">Today</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-brand-line">
+                <tr v-for="row in guestRows" :key="row.id">
+                  <td class="px-3 py-2 font-medium text-ink">{{ row.guest }}</td>
+                  <td class="px-3 py-2">
+                    <span v-if="row.roomNumber" class="text-ink">{{ row.roomNumber }}</span>
+                    <span v-else class="text-amber-700">Not assigned</span>
+                    <span class="block text-xs text-muted">{{ row.roomType }}</span>
+                  </td>
+                  <td class="whitespace-nowrap px-3 py-2 text-muted">{{ shortDate(row.arrival) }}</td>
+                  <td class="whitespace-nowrap px-3 py-2 text-muted">{{ shortDate(row.departure) }}</td>
+                  <td class="whitespace-nowrap px-3 py-2" :class="row.kind === 'Due out' || (row.kind === 'Arriving' && isLate(row.arrival)) ? 'text-amber-700' : 'text-ink'">
+                    {{ row.kind }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+        <div v-else-if="stateOf('day') === 'loading'" class="flex justify-center py-8">
+          <Spinner />
         </div>
+        <p v-else class="mt-6 text-sm text-rose-800">{{ errors.day }}</p>
+      </div>
+    </div>
 
-        <div class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-          <h2 class="font-semibold text-ink">Housekeeping</h2>
-          <div class="mt-4 space-y-3">
-            <div v-for="state in housekeepingStates" :key="state">
-              <div class="flex justify-between text-sm">
-                <span class="text-ink/80">{{ state }}</span>
-                <span class="font-medium text-ink">{{ summary.housekeeping[state] ?? 0 }}</span>
-              </div>
-              <div class="mt-1 h-2 rounded-full bg-brand-soft">
-                <div class="h-2 rounded-full" :class="barColor[state]" :style="{ width: barWidth(state) }" />
-              </div>
+    <div class="min-w-0 space-y-6">
+      <div class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
+        <h2 class="font-semibold text-ink">Housekeeping</h2>
+        <div v-if="stateOf('summary') === 'ready'" class="mt-4 space-y-3">
+          <div v-for="state in housekeepingStates" :key="state">
+            <div class="flex justify-between text-sm">
+              <span class="text-ink/80">{{ state }}</span>
+              <span class="font-medium text-ink">{{ summary?.housekeeping[state] ?? 0 }}</span>
+            </div>
+            <div class="mt-1 h-2 rounded-full bg-brand-soft">
+              <div class="h-2 rounded-full" :class="barColor[state]" :style="{ width: barWidth(state) }" />
             </div>
           </div>
         </div>
+        <div v-else-if="stateOf('summary') === 'loading'" class="flex justify-center py-8">
+          <Spinner />
+        </div>
+        <p v-else class="mt-4 text-sm text-rose-800">{{ errors.summary }}</p>
       </div>
-    </section>
-  </template>
+
+      <div class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
+        <div class="flex items-center justify-between">
+          <h2 class="font-semibold text-ink">Room clean</h2>
+          <RouterLink v-if="can('config.view')" to="/hotel/config/rooms" class="text-sm text-brand hover:underline">
+            Manage rooms
+          </RouterLink>
+        </div>
+
+        <template v-if="!can('config.view')">
+          <p class="mt-6 text-center text-sm text-muted">You need room access to see the room list.</p>
+        </template>
+        <template v-else-if="stateOf('rooms') === 'ready'">
+          <p v-if="!sortedRooms.length" class="mt-6 text-center text-sm text-muted">No rooms yet.</p>
+          <div v-else class="mt-4 overflow-x-auto">
+            <table class="w-full min-w-[20rem] text-left text-sm">
+              <thead class="text-xs uppercase tracking-wider text-muted">
+                <tr class="border-b border-brand-line">
+                  <th scope="col" class="px-3 py-2 font-medium">Room</th>
+                  <th scope="col" class="px-3 py-2 font-medium">Floor</th>
+                  <th scope="col" class="px-3 py-2 font-medium">Clean</th>
+                  <th scope="col" class="px-3 py-2 font-medium">Occupancy</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-brand-line">
+                <tr v-for="room in sortedRooms" :key="room.id">
+                  <td class="px-3 py-2 font-medium text-ink">{{ room.room_number }}</td>
+                  <td class="px-3 py-2 text-muted">{{ floorName(room) }}</td>
+                  <td class="px-3 py-2">
+                    <span
+                      class="rounded-full px-2 py-1 text-xs ring-1"
+                      :class="statusStyle[room.housekeeping_status] ?? 'bg-gray-50 text-gray-700 ring-gray-200'"
+                    >
+                      {{ room.housekeeping_status }}
+                    </span>
+                  </td>
+                  <td class="px-3 py-2" :class="room.occupancy_status === 'Occupied' ? 'font-medium text-brand' : 'text-muted'">
+                    {{ room.occupancy_status }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+        <div v-else-if="stateOf('rooms') === 'loading'" class="flex justify-center py-10">
+          <Spinner />
+        </div>
+        <p v-else class="mt-6 text-sm text-rose-800">{{ errors.rooms }}</p>
+      </div>
+    </div>
+  </section>
 </template>
