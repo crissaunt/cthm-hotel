@@ -169,7 +169,8 @@ Table corporate_accounts {
 Table city_ledger_accounts {
   id bigint [pk, increment]
   property_id "bigint unsigned" [not null]
-  company_id "bigint unsigned" [not null]
+  company_id "bigint unsigned"
+  travel_agent_id "bigint unsigned"
   account_number varchar(255)
   billing_address text
   credit_limit decimal(18,2) [default: 0]
@@ -260,6 +261,7 @@ Table travel_agents {
   contact_phone varchar(255)
   contact_email varchar(255)
   disabled boolean [default: false]
+  credit_allowed boolean [not null, default: false, note: 'true when stays may be billed to this agent']
   created_at timestamp
   updated_at timestamp
 
@@ -742,6 +744,9 @@ Table folios {
   bill_to_name varchar(255)
   billed_to_guest boolean [default: false]
   billed_company_id "bigint unsigned"
+  billed_travel_agent_id "bigint unsigned"
+  billing_reference varchar(255) [note: 'purchase order or voucher number from the account']
+  payer_set_at datetime [note: 'when staff last chose who pays; null means never chosen']
   status varchar(140) [default: 'Open', note: 'one of: Open | Closed']
   opened_on datetime
   closed_on datetime
@@ -3134,6 +3139,8 @@ Ref: cashier_transactions.session_id > cashier_sessions.id
 Ref: cashiers.property_id > properties.id
 Ref: cashiers.user_id > users.id
 Ref: city_ledger_accounts.company_id > corporate_accounts.id
+Ref: city_ledger_accounts.travel_agent_id > travel_agents.id
+Ref: folios.billed_travel_agent_id > travel_agents.id [delete: set null]
 Ref: city_ledger_accounts.property_id > properties.id
 Ref: city_ledger_entries.account_id > city_ledger_accounts.id
 Ref: city_ledger_entries.folio_id > folios.id [delete: set null]

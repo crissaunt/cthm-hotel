@@ -36,7 +36,7 @@ const label =
 // The property name may wrap onto two lines, so it drops the single-line truncate from the shared label.
 const brandLabel = label.replace('truncate ', '')
 const link =
-  'flex h-9 shrink-0 items-center gap-3 rounded-sm pl-2 pr-3 text-sm text-ink transition-colors duration-150 hover:bg-brand-soft hover:text-brand'
+  'flex h-9 shrink-0 items-center gap-3 rounded-sm pl-2 pr-3 text-sm text-ink transition-colors duration-150 hover:bg-gray-200 hover:text-brand'
 const iconBox = 'flex h-9 w-10 shrink-0 items-center justify-center'
 
 const current = computed(() => workingProperty.list.find((p) => p.id === workingProperty.id) ?? null)
@@ -138,7 +138,7 @@ async function signOut() {
 
         <nav
           aria-label="Front desk"
-          class="flex gap-1 overflow-x-auto px-3 py-1 bg-gray-100 [scrollbar-width:none] md:flex-1 md:flex-col md:gap-1 md:overflow-x-hidden md:overflow-y-auto  md:group-hover:[scrollbar-width:thin]"
+          class="flex gap-2 overflow-x-auto px-3 py-2 bg-gray-100  md:flex-1 md:flex-col md:gap-1 md:overflow-x-hidden md:overflow-y-auto  md:group-hover:[scrollbar-width:thin]"
         >
           <RouterLink
             v-for="item in navItems"
@@ -151,7 +151,7 @@ async function signOut() {
             <span :class="iconBox">
               <Icon :name="item.icon" />
             </span>
-            <span :class="label">{{ item.label }}</span>
+            <span :class="label" class="font-semibold ">{{ item.label }}</span>
           </RouterLink>
         </nav>
 
@@ -200,7 +200,7 @@ async function signOut() {
             <li v-for="item in navMatches" :key="item.to" role="option" :aria-selected="false">
               <button
                 type="button"
-                class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm hover:bg-brand-soft"
+                class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm hover:bg-gray-200"
                 @mousedown.prevent="goTo(item.to)"
               >
                 <Icon :name="item.icon" class="w-5 text-center text-brand" />
@@ -211,7 +211,7 @@ async function signOut() {
             <li>
               <button
                 type="button"
-                class="flex w-full items-center gap-2 border-t border-brand-line px-4 py-2 text-left text-sm text-muted hover:bg-brand-soft"
+                class="flex w-full items-center gap-2 border-t border-brand-line px-4 py-2 text-left text-sm text-muted hover:bg-gray-200"
                 @mousedown.prevent="searchReservations"
               >
                 <Icon name="magnifying-glass" class="w-5 text-center" />
@@ -275,7 +275,7 @@ async function signOut() {
 
           <button
             type="button"
-            class="flex items-center gap-2 rounded-xs bg-white  px-3 py-2 text-sm font-semibold text-brand shadow-sm transition hover:bg-brand-soft"
+            class="flex items-center gap-2 rounded-xs bg-white  px-3 py-2 text-sm font-semibold text-brand shadow-sm transition hover:bg-gray-200"
             @click="openNewBooking()"
           >
             <Icon name="plus" />

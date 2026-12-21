@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api, errorMessage } from '@/lib/api'
-import { BOOKING_FILE_LABELS, formatMoney, shortDate, type Instruction, type ReservationDetail } from '@/lib/reservation-detail'
+import { BOOKING_FILE_LABELS, dateTime, formatMoney, isUnconfirmed, shortDate, type Instruction, type ReservationDetail } from '@/lib/reservation-detail'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 import CheckInSidebar from '@/components/CheckInSidebar.vue'
@@ -136,6 +136,40 @@ async function onCheckedOut() {
   }
 }
 
+// A booking that is requested, held or waiting for payment holds a room, but only a confirmed one can check in.
+const confirming = ref(false)
+async function confirmBooking() {
+  if (detail.value === null || props.propertyId === null) return
+  confirming.value = true
+  error.value = ''
+  try {
+    await api.post(`/properties/${props.propertyId}/reservations/${detail.value.id}/confirm`)
+    historyKey.value++
+    await fetchDetail()
+    emit('changed')
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    confirming.value = false
+  }
+}
+
+// Whether food, minibar and other guest spending can go on this room's bill. Set at check-in and changeable during the stay.
+const savingCharges = ref(false)
+async function setChargesAllowed(allowed: boolean) {
+  if (detail.value === null || props.propertyId === null) return
+  savingCharges.value = true
+  error.value = ''
+  try {
+    await api.patch(`/properties/${props.propertyId}/reservations/${detail.value.id}/charges-allowed`, { allowed })
+    await fetchDetail()
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    savingCharges.value = false
+  }
+}
+
 async function addInstruction() {
   if (detail.value === null || props.propertyId === null || instructionText.value.trim() === '') return
   savingInstruction.value = true
@@ -170,12 +204,13 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
 
 <template>
   <template v-if="reservationId !== null">
-    <div class="fixed inset-0 z-30 bg-ink/40" aria-hidden="true" @click="emit('close')" />
+    <!-- A click outside does not close the panel, so a stray click cannot lose what was typed. -->
+    <div class="fixed inset-0 z-30 bg-ink/40" aria-hidden="true" />
 
     <aside
       ref="panelEl"
       tabindex="-1"
-      class="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col bg-white shadow-xl outline-none"
+      class="fixed inset-y-0 right-0 z-40 flex w-full max-w-5xl flex-col bg-white shadow-xl outline-none"
       role="dialog"
       aria-modal="true"
       aria-labelledby="reservation-detail-title"
@@ -186,7 +221,7 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
         <button
           type="button"
           aria-label="Close"
-          class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+          class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
           @click="emit('close')"
         >
           <Icon name="xmark" />
@@ -203,12 +238,22 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
             <span v-if="detail.folio" class="rounded-full bg-gray-100 px-3 py-1 text-ink">
               Guest folio {{ money(detail.folio.balance) }}
             </span>
-            <span class="rounded-full bg-emerald-50 px-3 py-1 text-emerald-800 ring-1 ring-emerald-200">{{ detail.status }}</span>
+            <span
+              class="rounded-full px-3 py-1 ring-1"
+              :class="isUnconfirmed(detail.status) ? 'bg-amber-50 text-amber-900 ring-amber-300' : 'bg-emerald-50 text-emerald-800 ring-emerald-200'"
+            >
+              {{ detail.status }}
+            </span>
             <span v-if="detail.security_deposit.held > 0" class="rounded-full bg-amber-50 px-3 py-1 text-amber-800 ring-1 ring-amber-300">
               Security deposit still held - withhold or refund it
             </span>
             <span class="rounded-full bg-gray-100 px-3 py-1 text-muted ring-1 ring-brand-line">{{ detail.source }}</span>
           </div>
+
+          <p v-if="isUnconfirmed(detail.status)" class="rounded-sm bg-amber-50 p-4 text-sm text-amber-900 ring-1 ring-amber-300">
+            This booking holds a room but is not confirmed. Confirm it before giving it a room number or checking the guest in.
+            <template v-if="detail.payment.advance <= 0"> No advance payment is recorded yet.</template>
+          </p>
 
           <!-- Billing -->
           <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
@@ -239,6 +284,10 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
               </div>
             </dl>
             <p v-else class="mt-3 text-sm text-muted">No folio yet.</p>
+            <p v-if="detail.payer.kind !== 'guest'" class="mt-3 text-sm text-ink">
+              {{ detail.payer.name }} {{ detail.payer.billed ? 'was billed' : 'pays' }} {{ money(detail.payer.covered) }} for the room<template v-if="!detail.payer.billed">
+                so far. The guest {{ detail.payer.guest_owes < 0 ? 'has a credit of' : 'owes' }} {{ money(Math.abs(detail.payer.guest_owes)) }}</template>.
+            </p>
           </section>
 
           <BookingGuarantee
@@ -259,7 +308,7 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
             :reservation-id="detail.id"
             :currency="currency"
             :deposit="detail.security_deposit"
-            :folio-balance="detail.folio?.balance ?? null"
+            :folio-balance="detail.payer.guest_owes"
             :can-collect="['Confirmed', 'Checked In'].includes(detail.status)"
             @changed="onCheckedOut"
           />
@@ -352,7 +401,28 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
               </span>
             </div>
             <p v-if="!detail.id_on_file" class="mt-3 text-sm text-amber-700">No ID document on file.</p>
+            <p v-if="detail.id_waiver" class="mt-2 text-sm text-ink">
+              {{ detail.id_waiver.main_guest ? 'Checked in without ID' : 'Other guests checked in without ID' }}: {{ detail.id_waiver.reason }}
+              <span class="block text-xs text-muted">
+                {{ detail.id_waiver.by ?? 'Staff' }}, {{ dateTime(detail.id_waiver.at) }}<template v-if="detail.id_waiver.main_guest && detail.id_on_file">. The ID has been added since.</template>
+              </span>
+            </p>
             <button type="button" disabled title="Not built yet" :class="[disabledButton, 'mt-3']">Add photo</button>
+          </section>
+
+          <!-- Room charges -->
+          <section v-if="['Confirmed', 'Checked In'].includes(detail.status)" class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <h3 class="text-sm font-semibold text-ink">Charges to the room</h3>
+                <p class="mt-1 text-sm text-muted">
+                  {{ detail.room_charges_allowed ? 'Food, minibar, laundry, spa and taxi can go on the bill.' : 'Food, minibar, laundry, spa and taxi must be paid straight away.' }}
+                </p>
+              </div>
+              <button type="button" :disabled="savingCharges" :class="[disabledButton, 'shrink-0']" @click="setChargesAllowed(!detail.room_charges_allowed)">
+                {{ detail.room_charges_allowed ? 'Turn off' : 'Turn on' }}
+              </button>
+            </div>
           </section>
 
           <!-- Instructions -->
@@ -469,6 +539,15 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
           </button>
           <button type="button" :class="disabledButton" :disabled="!detail" @click="confirmationOpen = true">Booking confirmation</button>
           <button type="button" :class="disabledButton" :disabled="!detail" @click="registrationOpen = true">Registration card</button>
+          <button
+            v-if="detail && isUnconfirmed(detail.status) && can('reservations.amend')"
+            type="button"
+            :disabled="confirming"
+            class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+            @click="confirmBooking"
+          >
+            {{ confirming ? 'Confirming…' : 'Confirm booking' }}
+          </button>
           <button
             v-if="detail?.status === 'Confirmed'"
             type="button"

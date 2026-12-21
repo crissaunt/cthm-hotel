@@ -4,6 +4,7 @@ namespace App\Support\Folio;
 
 use App\Models\Property;
 use App\Support\BusinessDate;
+use App\Support\Cashbox;
 use App\Support\Money;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
@@ -32,6 +33,7 @@ final class Deposits
     public function __construct(
         private readonly BusinessDate $businessDate,
         private readonly Ledger $ledger,
+        private readonly Payers $payers,
     ) {}
 
     /**
@@ -148,7 +150,7 @@ final class Deposits
 
         $folio = $this->lockStayFolio($property, $reservation);
         $this->assertHeld($header, $amountCents);
-        $due = $this->ledger->balanceCents((int) $folio->id);
+        $due = $this->ledger->balanceCents((int) $folio->id) - $this->payers->dueFromAccount($folio);
 
         if ($amountCents > $due) {
             throw ValidationException::withMessages([
@@ -451,9 +453,35 @@ final class Deposits
             DB::table('folio_payments')->where('id', $linkedPaymentId)->update(['security_deposit_transaction_id' => $id]);
         }
 
+        $this->recordCash($property, $header, $kind, $signedCents, $columns);
         $this->syncHeader((int) $header->id);
 
         return (int) $id;
+    }
+
+    /**
+     * Tells the cashbox about deposit money that moved in cash. Applying or withholding moves no cash, and a legacy
+     * payment moved into this ledger was taken long before.
+     *
+     * @param  array<string, mixed>  $columns
+     */
+    private function recordCash(Property $property, object $header, string $kind, int $signedCents, array $columns): void
+    {
+        $mode = $kind === 'Reversal'
+            ? DB::table('security_deposit_transactions')->where('id', $columns['reverses_transaction_id'])->value('mode')
+            : ($columns['mode'] ?? null);
+
+        if ($mode !== 'Cash' || isset($columns['legacy_folio_payment_id'])) {
+            return;
+        }
+
+        $folioId = DB::table('folios')->where('reservation_id', $header->reservation_id)->value('id');
+        $what = match ($kind) {
+            'Collect' => 'Security deposit',
+            'Refund' => 'Security deposit returned',
+            default => 'Security deposit entry undone',
+        };
+        Cashbox::record((int) $property->getKey(), $signedCents, $what, $this->businessDate->current($property)->toDateString(), $folioId === null ? null : (int) $folioId, $columns['recorded_by_id'] ?? null);
     }
 
     /**

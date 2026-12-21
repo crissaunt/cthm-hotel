@@ -52,9 +52,14 @@ class Bookings
         }
 
         if ($guestId !== null) {
-            $guest = DB::table('guests')->where('id', $guestId)->first(['email', 'vip_level_id']);
+            $guest = DB::table('guests')->where('id', $guestId)->first(['email', 'vip_level_id', 'first_name', 'last_name', 'full_name']);
+            // A guest saved under one name field gets the split the desk entered, as long as the name itself is the same.
+            $split = isset($validated['last_name']) && $guest->last_name === null
+                && GuestIdentity::name($guest->full_name ?: $guest->first_name) === GuestIdentity::name($validated['guest_name']);
             DB::table('guests')->where('id', $guestId)->update(array_filter(array_merge([
                 'email' => $guest->email === null && isset($validated['email']) ? mb_strtolower($validated['email']) : null,
+                'first_name' => $split ? $validated['first_name'] : null,
+                'last_name' => $split ? $validated['last_name'] : null,
                 'vip' => $vipLevelId !== null ? true : null,
                 'vip_level_id' => $vipLevelId,
                 'updated_at' => now(),
@@ -65,7 +70,8 @@ class Bookings
 
         $guestId = DB::table('guests')->insertGetId(array_merge([
             'code' => 'pending-'.Str::uuid(),
-            'first_name' => $validated['guest_name'],
+            'first_name' => $validated['first_name'] ?? $validated['guest_name'],
+            'last_name' => $validated['last_name'] ?? null,
             'full_name' => $validated['guest_name'],
             'phone' => $validated['phone'] ?? null,
             'email' => isset($validated['email']) ? mb_strtolower($validated['email']) : null,

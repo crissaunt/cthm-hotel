@@ -7,6 +7,7 @@ use App\Models\Property;
 use App\Support\ArrivalQueue;
 use App\Support\Audit\AuditLogger;
 use App\Support\BusinessDate;
+use App\Support\Reservations\IdWaiver;
 use App\Support\RoomAvailability;
 use App\Support\RoomOccupancy;
 use App\Support\RoomReadiness;
@@ -401,7 +402,7 @@ class GroupBookingController extends Controller
                 DB::table('reservations')->where('id', $stay->id)->update(['guest_name' => $name, 'updated_at' => now()]);
 
                 if ($stay->guest_id !== null) {
-                    DB::table('guests')->where('id', $stay->guest_id)->update(['first_name' => $name, 'full_name' => $name, 'updated_at' => now()]);
+                    DB::table('guests')->where('id', $stay->guest_id)->update(['first_name' => $name, 'last_name' => null, 'full_name' => $name, 'updated_at' => now()]);
                 }
             }
         });
@@ -415,17 +416,18 @@ class GroupBookingController extends Controller
      * Checks in the group's rooms whose arrival is on or before the business date. A list of reservation ids
      * checks in only those rooms. Each room needs a room assigned first.
      */
-    public function checkIn(Request $request, Property $property, int $group): JsonResponse
+    public function checkIn(Request $request, Property $property, int $group, IdWaiver $idWaiver): JsonResponse
     {
         $record = $this->findGroup($property, $group);
 
         $validated = $request->validate([
             'reservation_ids' => ['nullable', 'array', 'max:'.self::MAX_ROOMS],
             'reservation_ids.*' => ['integer'],
+            'id_waiver_reason' => ['nullable', 'string', 'max:255'],
         ]);
         $reservationIds = isset($validated['reservation_ids']) ? array_map('intval', $validated['reservation_ids']) : null;
 
-        $checkedIn = DB::transaction(function () use ($property, $record, $request, $reservationIds): int {
+        $checkedIn = DB::transaction(function () use ($property, $record, $request, $reservationIds, $validated, $idWaiver): int {
             $this->businessDate->lockForClose($property);
 
             $businessDate = $this->businessDate->current($property)->toDateString();
@@ -435,7 +437,7 @@ class GroupBookingController extends Controller
                 ->where('status', 'Confirmed')
                 ->where('check_in_date', '<=', $businessDate)
                 ->when($reservationIds !== null, fn (Builder $query) => $query->whereIn('id', $reservationIds))
-                ->get(['id', 'code', 'room_id']);
+                ->get(['id', 'code', 'room_id', 'guest_id', 'guest_name']);
 
             if ($due->isEmpty()) {
                 throw ValidationException::withMessages(['status' => 'No rooms in this group are ready to check in.']);
@@ -455,7 +457,7 @@ class GroupBookingController extends Controller
 
             if ($notReady->isNotEmpty()) {
                 throw ValidationException::withMessages([
-                    'room_id' => 'Room(s) '.$notReady->implode(', ').' are not clean yet. Mark them clean on Room Status or move those guests before check-in.',
+                    'room_id' => 'Room(s) '.$notReady->implode(', ').' are not clean yet. Ask housekeeping to clean them, or move those guests before check-in.',
                 ]);
             }
 
@@ -466,6 +468,8 @@ class GroupBookingController extends Controller
                     'room_id' => 'Room(s) '.$occupied->implode(', ').' still have a guest checked in. Check those guests out or move this group to other rooms first.',
                 ]);
             }
+
+            $idWaiver->check($property, $due, $validated['id_waiver_reason'] ?? null, $request->user()?->getKey());
 
             foreach ($due as $stay) {
                 DB::table('reservations')->where('id', $stay->id)->update([

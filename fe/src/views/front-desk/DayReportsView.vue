@@ -95,7 +95,7 @@ onMounted(load)
         :key="item.key"
         type="button"
         class="rounded-xs px-3 py-2 text-sm ring-1 ring-brand-line"
-        :class="tab === item.key ? 'bg-brand text-white ring-brand' : 'bg-white text-ink hover:bg-brand-soft'"
+        :class="tab === item.key ? 'bg-brand text-white ring-brand' : 'bg-white text-ink hover:bg-gray-200'"
         :aria-current="tab === item.key ? 'page' : undefined"
         @click="tab = item.key"
       >

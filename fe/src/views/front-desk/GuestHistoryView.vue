@@ -4,9 +4,12 @@ import { useRoute, useRouter } from 'vue-router'
 import { api, errorMessage } from '@/lib/api'
 import { openNewBooking } from '@/lib/booking-form'
 import { workingProperty } from '@/lib/properties'
+import { isUnconfirmed } from '@/lib/reservation-detail'
 import type { HotelSummary } from '@/types'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
+import Spinner from '@/components/Spinner.vue'
+import TablePager from '@/components/TablePager.vue'
 import ReservationDetailPanel from '@/components/ReservationDetailPanel.vue'
 
 interface Reservation {
@@ -14,6 +17,7 @@ interface Reservation {
   ref: string
   guest: string
   room: string
+  room_number: string | null
   arrival: string
   departure: string
   status: string
@@ -32,29 +36,35 @@ interface Guest {
   reservations: Reservation[]
 }
 
-interface JourneyEvent {
-  key: string
-  reservationId: number
-  date: string
-  title: string
-  detail: string
-  tone: Tone
+// What a booking says about the guest. Each one is drawn as a small key tag.
+type Kind = 'stayed' | 'inhouse' | 'upcoming' | 'enquiry' | 'lost'
+
+const keyStyles: Record<Kind, string> = {
+  stayed: 'border-brand bg-brand',
+  inhouse: 'border-emerald-700 bg-emerald-700',
+  upcoming: 'border-brand bg-white',
+  enquiry: 'border-gray-300 bg-gray-100',
+  lost: 'border-dashed border-gray-500 bg-white',
 }
 
-type Tone = 'stayed' | 'inhouse' | 'upcoming' | 'cancelled'
+const keyLegend: { kind: Kind; label: string }[] = [
+  { kind: 'stayed', label: 'Stayed' },
+  { kind: 'inhouse', label: 'In the hotel' },
+  { kind: 'upcoming', label: 'Upcoming' },
+  { kind: 'lost', label: 'Cancelled or no-show' },
+  { kind: 'enquiry', label: 'Waitlist or quote' },
+]
 
-const toneDot: Record<Tone, string> = {
-  stayed: 'bg-emerald-900',
-  inhouse: 'bg-emerald-500',
-  upcoming: 'bg-sky-500',
-  cancelled: 'bg-rose-400',
+function kindOf(reservation: Reservation): Kind {
+  if (reservation.status === 'Checked In') return 'inhouse'
+  if (reservation.status === 'Checked Out') return 'stayed'
+  if (['Cancelled', 'No Show'].includes(reservation.status)) return 'lost'
+  if (reservation.status === 'Confirmed' || isUnconfirmed(reservation.status)) return 'upcoming'
+  return 'enquiry'
 }
 
-const toneLabel: Record<Tone, string> = {
-  stayed: 'stayed',
-  inhouse: 'in-house',
-  upcoming: 'upcoming',
-  cancelled: 'cancelled',
+function guestCameFor(reservation: Reservation): boolean {
+  return ['stayed', 'inhouse'].includes(kindOf(reservation))
 }
 
 const route = useRoute()
@@ -67,54 +77,121 @@ const loading = ref(false)
 const error = ref('')
 const search = ref('')
 
-function dayDifference(from: string, to: string): number {
-  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000)
+function nightsOf(reservation: Reservation): number {
+  return Math.round((Date.parse(`${reservation.departure}T00:00:00Z`) - Date.parse(`${reservation.arrival}T00:00:00Z`)) / 86_400_000)
 }
 
 function shortDate(iso: string): string {
   return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 }
 
+function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? '' : 's'}`
+}
+
 function money(amount: number): string {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: currency.value }).format(amount)
 }
 
-// Guests come from the server, already grouped by name plus email or phone, so people sharing a phone stay apart. Biggest lifetime value first.
-const guests = computed<Guest[]>(() => [...guestList.value].sort((a, b) => lifetime(b) - lifetime(a)))
-
-function activeStays(guest: Guest): Reservation[] {
-  return guest.reservations.filter((reservation) => reservation.status !== 'Cancelled')
-}
-
-function stayCount(guest: Guest): number {
-  return guest.reservations.filter((reservation) => ['Checked In', 'Checked Out'].includes(reservation.status)).length
+// The figures count real stays only: the guest checked in. A future, cancelled or no-show booking adds nothing.
+function staysOf(guest: Guest): Reservation[] {
+  return guest.reservations.filter(guestCameFor)
 }
 
 function nightCount(guest: Guest): number {
-  return activeStays(guest).reduce((sum, reservation) => sum + dayDifference(reservation.arrival, reservation.departure), 0)
+  return staysOf(guest).reduce((sum, reservation) => sum + nightsOf(reservation), 0)
 }
 
 function lifetime(guest: Guest): number {
-  return activeStays(guest).reduce((sum, reservation) => sum + reservation.total, 0)
+  return staysOf(guest).reduce((sum, reservation) => sum + reservation.total, 0)
 }
 
-function lastStay(guest: Guest): string | null {
-  const departures = activeStays(guest).map((reservation) => reservation.departure).sort()
-  return departures[departures.length - 1] ?? null
+function currentStay(guest: Guest): Reservation | null {
+  return guest.reservations.find((reservation) => kindOf(reservation) === 'inhouse') ?? null
 }
 
-const filteredGuests = computed(() => {
+// The server sends bookings oldest first, so the first upcoming one is the next.
+function nextStay(guest: Guest): Reservation | null {
+  return guest.reservations.find((reservation) => kindOf(reservation) === 'upcoming') ?? null
+}
+
+function lastDeparture(guest: Guest): string | null {
+  const departures = guest.reservations.filter((reservation) => kindOf(reservation) === 'stayed').map((reservation) => reservation.departure)
+  return departures.sort().at(-1) ?? null
+}
+
+function lastArrival(guest: Guest): string {
+  return staysOf(guest).at(-1)?.arrival ?? ''
+}
+
+// The last few bookings as keys, oldest first; the count says how many earlier ones are left out.
+const KEYS_SHOWN = 8
+function keysOf(guest: Guest): { shown: Reservation[]; earlier: number } {
+  const shown = guest.reservations.slice(-KEYS_SHOWN)
+  return { shown, earlier: guest.reservations.length - shown.length }
+}
+
+// Guest list ----------------------------------------------------------------
+
+type Tab = 'all' | 'inhouse' | 'upcoming' | 'returning' | 'vip'
+const tab = ref<Tab>('all')
+
+const TABS: { key: Tab; label: string; match: (guest: Guest) => boolean }[] = [
+  { key: 'all', label: 'All guests', match: () => true },
+  { key: 'inhouse', label: 'In the hotel', match: (guest) => currentStay(guest) !== null },
+  { key: 'upcoming', label: 'Upcoming', match: (guest) => nextStay(guest) !== null },
+  { key: 'returning', label: 'Returning', match: (guest) => staysOf(guest).length > 1 },
+  { key: 'vip', label: 'VIP', match: (guest) => guest.vip || guest.vip_level !== null },
+]
+
+type Sort = 'value' | 'recent' | 'name'
+const sort = ref<Sort>('value')
+
+const sorters: Record<Sort, (a: Guest, b: Guest) => number> = {
+  value: (a, b) => lifetime(b) - lifetime(a),
+  recent: (a, b) => lastArrival(b).localeCompare(lastArrival(a)),
+  name: (a, b) => a.name.localeCompare(b.name),
+}
+
+const found = computed(() => {
   const term = search.value.trim().toLowerCase()
-  return term
-    ? guests.value.filter((guest) => [guest.name, guest.phone ?? '', guest.email ?? ''].some((field) => field.toLowerCase().includes(term)))
-    : guests.value
+  if (!term) return guestList.value
+  return guestList.value.filter((guest) => [guest.name, guest.phone ?? '', guest.email ?? ''].some((field) => field.toLowerCase().includes(term)))
 })
 
-// The reservation whose sidebar is open, picked from a Journey row.
-const selectedReservationId = ref<number | null>(null)
+const tabs = computed(() => TABS.map((item) => ({ ...item, count: found.value.filter(item.match).length })))
+
+const rows = computed(() => {
+  const match = TABS.find((item) => item.key === tab.value)?.match ?? (() => true)
+  return found.value.filter(match).sort(sorters[sort.value])
+})
+
+const PAGE_SIZE = 10
+const page = ref(1)
+const pageRows = computed(() => rows.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE))
+watch([search, tab, sort, () => workingProperty.id], () => {
+  page.value = 1
+})
+// A reload that returns fewer guests must not leave the table on a page that is gone.
+watch(
+  () => rows.value.length,
+  (count) => {
+    page.value = Math.min(page.value, Math.max(1, Math.ceil(count / PAGE_SIZE)))
+  },
+)
+
+const emptyText = computed(() => {
+  if (search.value.trim()) return 'No guest matches this search. Try part of the name, the phone number or the email.'
+  if (tab.value !== 'all') return 'No guests in this group.'
+  return 'No guests yet. A guest appears here after their first booking.'
+})
+
+// One guest -----------------------------------------------------------------
 
 const selectedKey = computed(() => (typeof route.query.guest === 'string' ? route.query.guest : null))
-const selectedGuest = computed(() => guests.value.find((guest) => guest.key === selectedKey.value) ?? null)
+const selectedGuest = computed(() => guestList.value.find((guest) => guest.key === selectedKey.value) ?? null)
+// The booking whose sidebar is open.
+const selectedReservationId = ref<number | null>(null)
 
 function openGuest(guest: Guest) {
   router.push({ query: { guest: guest.key } })
@@ -124,43 +201,21 @@ function closeGuest() {
   router.push({ query: {} })
 }
 
-function toneOf(reservation: Reservation): Tone {
-  if (reservation.status === 'Cancelled') return 'cancelled'
-  if (reservation.status === 'Checked In') return 'inhouse'
-  if (reservation.status === 'Checked Out') return 'stayed'
-  return 'upcoming'
-}
+// The guest's bookings in the order the desk needs them: now, next, then past stays year by year.
+const bookingGroups = computed(() => {
+  const bookings = selectedGuest.value?.reservations ?? []
+  const of = (kind: Kind) => bookings.filter((reservation) => kindOf(reservation) === kind)
+  const past = of('stayed').reverse()
+  const years = [...new Set(past.map((reservation) => reservation.arrival.slice(0, 4)))]
 
-function journey(guest: Guest): JourneyEvent[] {
-  return guest.reservations
-    .flatMap((reservation): JourneyEvent[] => {
-      const stay = `${reservation.ref} · ${shortDate(reservation.arrival)} → ${shortDate(reservation.departure)}`
-      if (reservation.status === 'Checked Out') {
-        return [
-          { key: `${reservation.id}-in`, date: reservation.arrival, title: `Checked in · ${reservation.room}`, detail: stay, reservationId: reservation.id, tone: 'stayed' },
-          { key: `${reservation.id}-out`, date: reservation.departure, title: `Checked out · ${reservation.room}`, detail: stay, reservationId: reservation.id, tone: 'stayed' },
-        ]
-      }
-      if (reservation.status === 'Checked In') {
-        return [{ key: `${reservation.id}-in`, date: reservation.arrival, title: `Checked in · ${reservation.room}`, detail: stay, reservationId: reservation.id, tone: 'inhouse' }]
-      }
-      if (reservation.status === 'Cancelled') {
-        return [{ key: `${reservation.id}-cancel`, date: reservation.arrival, title: 'Booking cancelled', detail: stay, reservationId: reservation.id, tone: 'cancelled' }]
-      }
-      return [{ key: `${reservation.id}-upcoming`, date: reservation.arrival, title: `Upcoming stay · ${reservation.room}`, detail: stay, reservationId: reservation.id, tone: 'upcoming' }]
-    })
-    .sort((a, b) => b.date.localeCompare(a.date))
-}
-
-// Share of each status across this guest's bookings, for the progress bar.
-function statusMix(guest: Guest): { tone: Tone; percent: number }[] {
-  const total = guest.reservations.length
-  const tones: Tone[] = ['stayed', 'inhouse', 'upcoming', 'cancelled']
-  return tones
-    .map((tone) => ({ tone, count: guest.reservations.filter((reservation) => toneOf(reservation) === tone).length }))
-    .filter((segment) => segment.count > 0)
-    .map((segment) => ({ tone: segment.tone, percent: (segment.count / total) * 100 }))
-}
+  return [
+    { title: 'In the hotel now', bookings: of('inhouse') },
+    { title: 'Upcoming', bookings: of('upcoming') },
+    { title: 'Waitlist and quotes', bookings: of('enquiry') },
+    ...years.map((year) => ({ title: `Stayed in ${year}`, bookings: past.filter((reservation) => reservation.arrival.startsWith(year)) })),
+    { title: 'Did not stay', bookings: of('lost').reverse() },
+  ].filter((group) => group.bookings.length > 0)
+})
 
 async function load() {
   if (workingProperty.id === null) return
@@ -175,254 +230,279 @@ async function load() {
     ])
     guestList.value = guestRes.data.data
     currency.value = summaryRes.data.data.property.currency
+    loaded.value = true
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
     loading.value = false
-    loaded.value = true
   }
 }
 
-watch(() => workingProperty.id, load)
+watch(
+  () => workingProperty.id,
+  () => {
+    loaded.value = false
+    guestList.value = []
+    void load()
+  },
+)
 onMounted(load)
 </script>
 
 <template>
   <Alert :message="error" />
 
-  <!-- Guest profile -->
+  <!-- One guest -->
   <template v-if="selectedKey">
-    <button type="button" class="mb-4 inline-flex items-center gap-2 text-sm text-muted hover:text-ink" @click="closeGuest">
+    <button type="button" class="mb-3 inline-flex items-center gap-2 rounded-xs text-sm text-muted hover:text-brand" @click="closeGuest">
       <Icon name="chevron-left" /> All guests
     </button>
 
-    <p v-if="!selectedGuest" class="rounded-sm bg-white p-10 text-center text-sm text-muted ring-1 ring-brand-line">
-      {{ loaded ? 'This guest was not found.' : 'Loading guest…' }}
-    </p>
+    <div v-if="!selectedGuest" class="rounded-sm bg-white p-14 text-center text-sm text-muted ring-1 ring-brand-line">
+      <div v-if="loading" class="flex justify-center"><Spinner /></div>
+      <template v-else-if="loaded">This guest was not found. They may have no bookings left at this hotel.</template>
+      <template v-else>The guest could not be loaded.</template>
+    </div>
 
-    <template v-else>
-      <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-        <div class="flex flex-wrap items-start justify-between gap-6">
-          <div class="flex items-center gap-4">
-            <span class="flex h-14 w-14 items-center justify-center rounded-sm bg-brand-soft text-lg font-semibold text-brand">
-              {{ selectedGuest.name.charAt(0).toUpperCase() }}
-            </span>
+    <div v-else class="grid items-start gap-4 lg:grid-cols-[20rem_minmax(0,1fr)]">
+      <section class="min-w-0 rounded-sm bg-white ring-1 ring-brand-line" aria-labelledby="guest-name">
+        <div class="p-5">
+          <h1 id="guest-name" class="break-words font-bold text-ink">{{ selectedGuest.name }}</h1>
+          <p v-if="selectedGuest.vip || selectedGuest.vip_level" class="mt-1 text-sm text-ink">
+            <Icon name="crown" class="mr-1 text-amber-600" />
+            {{ selectedGuest.vip_level ? `VIP, ${selectedGuest.vip_level}` : 'VIP' }}
+          </p>
+
+          <dl class="mt-4 space-y-2 text-sm">
             <div>
-              <h1 class="text-lg font-semibold text-ink">{{ selectedGuest.name }}</h1>
-              <p class="mt-1 text-sm text-muted">
-                {{ selectedGuest.phone || 'Phone not recorded' }}
-                <template v-if="selectedGuest.email"> · {{ selectedGuest.email }}</template>
-              </p>
-              <p class="mt-1 text-xs text-muted">
-                {{ selectedGuest.code }}
-                <template v-if="selectedGuest.vip_level"> · VIP: {{ selectedGuest.vip_level }}</template>
-              </p>
+              <dt class="text-xs text-muted">Phone</dt>
+              <dd class="text-ink">{{ selectedGuest.phone || 'Not recorded' }}</dd>
             </div>
-          </div>
-          <div class="flex flex-col items-end gap-3">
-            <button
-              type="button"
-              class="inline-flex items-center gap-2 rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark"
-              @click="
-                openNewBooking({
-                  guestName: selectedGuest.name,
-                  phone: selectedGuest.phone ?? undefined,
-                  email: selectedGuest.email ?? undefined,
-                })
-              "
-            >
-              <Icon name="calendar-days" /> Book a stay
-            </button>
-            <dl class="flex gap-6 text-right text-sm">
-              <div>
-                <dt class="text-xs text-muted">Stays</dt>
-                <dd class="text-base font-semibold text-ink">{{ stayCount(selectedGuest) }}</dd>
-              </div>
-              <div>
-                <dt class="text-xs text-muted">Nights</dt>
-                <dd class="text-base font-semibold text-ink">{{ nightCount(selectedGuest) }}</dd>
-              </div>
-              <div>
-                <dt class="text-xs text-muted">Lifetime</dt>
-                <dd class="text-base font-semibold text-ink">{{ money(lifetime(selectedGuest)) }}</dd>
-              </div>
-              <div>
-                <dt class="text-xs text-muted">Per night</dt>
-                <dd class="text-base font-semibold text-ink">
-                  {{ nightCount(selectedGuest) ? money(lifetime(selectedGuest) / nightCount(selectedGuest)) : '—' }}
-                </dd>
-              </div>
-            </dl>
-          </div>
+            <div>
+              <dt class="text-xs text-muted">Email</dt>
+              <dd class="break-words text-ink">{{ selectedGuest.email || 'Not recorded' }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-muted">Guest number</dt>
+              <dd class="text-ink">{{ selectedGuest.code }}</dd>
+            </div>
+          </dl>
+
+          <button
+            type="button"
+            class="mt-5 w-full rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark"
+            @click="
+              openNewBooking({
+                guestName: selectedGuest.name,
+                phone: selectedGuest.phone ?? undefined,
+                email: selectedGuest.email ?? undefined,
+              })
+            "
+          >
+            Book a stay
+          </button>
         </div>
 
-        <div class="mt-6">
-          <div class="flex h-2 overflow-hidden rounded-full bg-gray-100">
-            <span v-for="segment in statusMix(selectedGuest)" :key="segment.tone" :class="toneDot[segment.tone]" :style="{ width: `${segment.percent}%` }" />
-          </div>
-          <div class="mt-2 flex flex-wrap gap-4 text-xs text-muted">
-            <span v-for="tone in ['stayed', 'inhouse', 'upcoming', 'cancelled'] as Tone[]" :key="tone" class="inline-flex items-center gap-2">
-              <span class="h-2 w-2 rounded-full" :class="toneDot[tone]" /> {{ toneLabel[tone] }}
-            </span>
-          </div>
+        <div class="border-t border-brand-line p-5">
+          <dl class="space-y-2 text-sm">
+            <div class="flex justify-between gap-4">
+              <dt class="text-muted">Stays</dt>
+              <dd class="font-semibold tabular-nums text-ink">{{ staysOf(selectedGuest).length }}</dd>
+            </div>
+            <div class="flex justify-between gap-4">
+              <dt class="text-muted">Nights</dt>
+              <dd class="font-semibold tabular-nums text-ink">{{ nightCount(selectedGuest) }}</dd>
+            </div>
+            <div class="flex justify-between gap-4">
+              <dt class="text-muted">Average per night</dt>
+              <dd class="font-semibold tabular-nums text-ink">
+                {{ nightCount(selectedGuest) ? money(lifetime(selectedGuest) / nightCount(selectedGuest)) : '—' }}
+              </dd>
+            </div>
+            <div class="flex justify-between gap-4">
+              <dt class="text-muted">Lifetime value</dt>
+              <dd class="font-semibold tabular-nums text-ink">{{ money(lifetime(selectedGuest)) }}</dd>
+            </div>
+          </dl>
+          <p class="mt-3 text-xs text-muted">Room price with tax, for stays where the guest checked in. Food and other extras are not included.</p>
         </div>
+
+        <p class="border-t border-brand-line p-5 text-xs text-muted">
+          Not built yet: ID documents, notes and preferences, merging duplicates, anonymizing, and exporting guest data.
+        </p>
       </section>
 
-      <div class="mt-6 grid gap-6 lg:grid-cols-[1fr_22rem]">
-        <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-          <div class="flex items-baseline justify-between">
-            <h2 class="text-sm font-semibold text-ink">Journey</h2>
-            <span class="text-xs text-muted">{{ journey(selectedGuest).length }} events · newest first</span>
-          </div>
+      <section class="min-w-0 rounded-sm bg-white ring-1 ring-brand-line" aria-labelledby="bookings-title">
+        <header class="border-b border-brand-line px-5 py-4">
+          <h2 id="bookings-title" class="font-semibold text-ink">
+            Bookings <span class="ml-1 font-normal tabular-nums text-muted">{{ selectedGuest.reservations.length }}</span>
+          </h2>
+        </header>
 
-          <ol v-if="journey(selectedGuest).length" class="mt-6 space-y-6">
-            <li v-for="event in journey(selectedGuest)" :key="event.key">
+        <div v-for="group in bookingGroups" :key="group.title" class="border-b border-brand-line last:border-0">
+          <h3 class="px-5 pb-1 pt-4 text-sm font-semibold text-ink">{{ group.title }}</h3>
+          <ul class="divide-y divide-gray-100 pb-1">
+            <li v-for="booking in group.bookings" :key="booking.id">
               <button
                 type="button"
-                class="-mx-2 cursor-pointer flex w-[calc(100%+1rem)] gap-4 rounded-xs px-2 py-1 text-left hover:bg-brand-soft/50"
-                :aria-label="`Open ${event.title}`"
-                @click="selectedReservationId = event.reservationId"
+                class="flex w-full items-center gap-3 px-5 py-3 text-left hover:bg-gray-200 focus-visible:-outline-offset-2 sm:gap-5"
+                @click="selectedReservationId = booking.id"
               >
-                <span class="mt-2 h-2.5 w-2.5 shrink-0 rounded-full" :class="toneDot[event.tone]" />
-                <div class="min-w-0 flex-1">
-                  <p class="text-sm font-semibold text-ink">{{ event.title }}</p>
-                  <p class="mt-1 text-sm text-muted">{{ event.detail }}</p>
-                </div>
-                <span class="shrink-0 text-xs text-muted">{{ shortDate(event.date) }}</span>
+                <span
+                  class="inline-flex h-7 w-24 shrink-0 items-center gap-2 rounded-l-full rounded-r-xs border pl-2.5 pr-2 font-semibold tabular-nums"
+                  :class="[keyStyles[kindOf(booking)], guestCameFor(booking) ? 'text-white' : 'text-ink', booking.room_number ? 'text-sm' : 'text-xs']"
+                >
+                  <!-- The hole the key ring goes through. -->
+                  <span class="size-2 shrink-0 rounded-full" :class="guestCameFor(booking) ? 'bg-white' : 'border border-current'" aria-hidden="true" />
+                  <span class="truncate">{{ booking.room_number ?? 'No room' }}</span>
+                </span>
+                <span class="min-w-0 flex-1">
+                  <span class="block text-sm text-ink">{{ shortDate(booking.arrival) }} to {{ shortDate(booking.departure) }}</span>
+                  <span class="block text-xs text-muted">{{ plural(nightsOf(booking), 'night') }}, {{ booking.ref }}</span>
+                </span>
+                <span class="shrink-0 text-right">
+                  <span class="block text-sm font-semibold tabular-nums" :class="kindOf(booking) === 'lost' ? 'text-muted' : 'text-ink'">
+                    {{ money(booking.total) }}
+                  </span>
+                  <span class="block text-xs" :class="isUnconfirmed(booking.status) ? 'font-semibold text-amber-800' : 'text-muted'">{{ booking.status }}</span>
+                </span>
+                <Icon name="chevron-right" class="hidden text-muted sm:block" />
               </button>
             </li>
-          </ol>
-          <p v-else class="mt-6 text-sm text-muted">No stays yet.</p>
-        </section>
-
-        <div class="space-y-6">
-          <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-            <div class="flex items-center justify-between">
-              <h2 class="text-sm font-semibold text-ink">Documents</h2>
-              <span class="rounded-full bg-gray-100 px-2 py-1 text-xs text-muted ring-1 ring-brand-line">Not built yet</span>
-            </div>
-            <div class="mt-4 grid gap-3 text-sm">
-              <label class="block text-muted">
-                Document type
-                <select disabled class="mt-1 w-full rounded-xs bg-gray-50 px-3 py-2 text-ink ring-1 ring-brand-line"><option>Select</option></select>
-              </label>
-              <label class="block text-muted">
-                ID number
-                <input disabled class="mt-1 w-full rounded-xs bg-gray-50 px-3 py-2 text-ink ring-1 ring-brand-line" />
-              </label>
-            </div>
-            <button type="button" disabled title="Saving documents is not built yet" class="mt-4 rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50">
-              Save documents
-            </button>
-          </section>
-
-          <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-            <h2 class="text-sm font-semibold text-ink">Notes &amp; preferences</h2>
-            <textarea
-              disabled
-              rows="3"
-              placeholder="Allergies, room preferences, how they take their chai…"
-              class="mt-3 w-full rounded-xs bg-gray-50 px-3 py-2 text-sm text-ink ring-1 ring-brand-line"
-            />
-            <div class="mt-3 flex items-center gap-3">
-              <button type="button" disabled title="Saving notes is not built yet" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50">
-                Save notes
-              </button>
-              <label class="flex items-center gap-2 text-sm text-muted">
-                <input type="checkbox" disabled class="h-4 w-4 rounded border-brand-line" /> VIP
-              </label>
-            </div>
-          </section>
-
-          <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-            <h2 class="text-sm font-semibold text-ink">Profile actions</h2>
-            <div class="mt-4 space-y-3">
-              <button type="button" disabled title="Merging profiles is not built yet" class="w-full rounded-xs bg-white px-4 py-2 text-left text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50">
-                Merge a duplicate
-              </button>
-              <button type="button" disabled title="Anonymizing profiles is not built yet" class="w-full rounded-xs bg-white px-4 py-2 text-left text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50">
-                Anonymize profile
-              </button>
-              <button type="button" disabled title="Exporting guest data is not built yet" class="w-full rounded-xs bg-white px-4 py-2 text-left text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50">
-                Export guest data
-              </button>
-            </div>
-          </section>
+          </ul>
         </div>
-      </div>
-    </template>
+      </section>
+    </div>
   </template>
 
   <!-- Guest list -->
-  <section v-else class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-    <div class="flex flex-wrap items-start justify-between gap-4">
-      <div>
-        <h1 class="text-lg font-semibold text-ink">Guest History</h1>
-        <p class="mt-1 text-sm text-muted">Every guest, their stays and lifetime value. Click for the full journey.</p>
-      </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <button type="button" disabled title="Export is not built yet" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink/80 ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-60">
-          <Icon name="download" /> Export
-        </button>
-        <button type="button" disabled title="Choosing columns is not built yet" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink/80 ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-60">
-          <Icon name="table-columns" /> Columns
-        </button>
-        <div class="relative w-64">
+  <section v-else class="flex flex-col overflow-hidden rounded-sm border border-brand-line bg-white md:min-h-[calc(100dvh-6rem)]" :aria-busy="loading">
+    <div class="flex flex-wrap items-center justify-between gap-3 px-6 pb-3 pt-5">
+      <h1 class="font-semibold text-ink">Guests</h1>
+      <div class="flex w-full flex-wrap items-center gap-3 sm:w-auto">
+        <div class="relative w-full sm:w-80">
           <Icon name="magnifying-glass" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
           <input
             v-model="search"
             type="search"
-            placeholder="Name..."
+            placeholder="Name, phone or email"
             aria-label="Search guests"
             class="w-full rounded-xs bg-white py-2 pl-10 pr-3 text-sm text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand/30"
           />
         </div>
+        <label class="flex items-center gap-2 text-sm text-muted">
+          Sort by
+          <select v-model="sort" class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30">
+            <option value="value">Lifetime value</option>
+            <option value="recent">Latest stay</option>
+            <option value="name">Name</option>
+          </select>
+        </label>
       </div>
     </div>
 
-    <div class="mt-6 overflow-x-auto">
-      <table class="w-full min-w-[56rem] text-left text-sm">
-        <thead class="text-xs uppercase tracking-wider text-muted">
-          <tr class="border-b border-brand-line">
-            <th scope="col" class="px-3 py-3 font-medium">Guest</th>
-            <th scope="col" class="px-3 py-3 font-medium">Phone</th>
-            <th scope="col" class="px-3 py-3 font-medium">Bookings</th>
-            <th scope="col" class="px-3 py-3 font-medium">Stays</th>
-            <th scope="col" class="px-3 py-3 font-medium">Nights</th>
-            <th scope="col" class="px-3 py-3 text-right font-medium">Lifetime</th>
-            <th scope="col" class="px-3 py-3 font-medium">Last stay</th>
+    <div class="flex shrink-0 overflow-x-auto border-b border-brand-line px-2" role="group" aria-label="Guest groups">
+      <button
+        v-for="item in tabs"
+        :key="item.key"
+        type="button"
+        class="flex h-12 shrink-0 items-center gap-2.5 border-b-2 px-4 text-sm transition-colors focus-visible:-outline-offset-2"
+        :class="item.key === tab ? 'border-brand font-semibold text-brand' : 'border-transparent text-muted hover:border-brand/30 hover:text-brand'"
+        :aria-pressed="item.key === tab"
+        @click="tab = item.key"
+      >
+        {{ item.label }}
+        <span
+          v-if="loaded"
+          class="min-w-6 rounded-xs px-1.5 py-0.5 text-center text-xs font-semibold tabular-nums"
+          :class="item.key === tab ? 'bg-brand-soft text-brand' : 'bg-gray-100 text-muted'"
+        >
+          {{ item.count }}
+        </span>
+      </button>
+    </div>
+
+    <div class="overflow-x-auto transition-opacity" :class="{ 'opacity-60': loading && loaded }">
+      <table class="w-full min-w-[62rem] table-fixed text-left text-sm">
+        <thead class="text-xs text-muted">
+          <tr class="h-10 border-b border-brand-line">
+            <th scope="col" class="pl-6 pr-4 font-semibold">Guest</th>
+            <th scope="col" class="px-4 font-semibold">Contact</th>
+            <th scope="col" class="w-72 px-4 font-semibold">Bookings, oldest to newest</th>
+            <th scope="col" class="w-44 px-4 font-semibold">Last here</th>
+            <th scope="col" class="w-40 pl-4 pr-6 text-right font-semibold">Lifetime value</th>
           </tr>
         </thead>
         <tbody>
           <tr
-            v-for="guest in filteredGuests"
+            v-for="guest in pageRows"
             :key="guest.key"
-            tabindex="0"
-            class="cursor-pointer border-b border-brand-line last:border-0 hover:bg-brand-soft/50 focus:bg-brand-soft/50 focus:outline-none"
+            class="h-16 cursor-pointer border-b border-gray-100 transition-colors hover:bg-gray-200"
             @click="openGuest(guest)"
-            @keydown.enter="openGuest(guest)"
           >
-            <td class="px-3 py-3 font-semibold text-ink">{{ guest.name }}</td>
-            <td class="px-3 py-3 text-muted">{{ guest.phone || '—' }}</td>
-            <td class="px-3 py-3 text-ink">{{ guest.reservations.length }}</td>
-            <td class="px-3 py-3 text-ink">{{ stayCount(guest) }}</td>
-            <td class="px-3 py-3 text-ink">{{ nightCount(guest) }}</td>
-            <td class="px-3 py-3 text-right font-semibold text-ink">{{ money(lifetime(guest)) }}</td>
-            <td class="px-3 py-3 text-muted">{{ lastStay(guest) ? shortDate(lastStay(guest) as string) : '—' }}</td>
+            <td class="py-2 pl-6 pr-4">
+              <button
+                type="button"
+                class="block max-w-full truncate text-left font-semibold text-ink underline-offset-4 hover:text-brand hover:underline focus-visible:-outline-offset-2"
+                @click.stop="openGuest(guest)"
+              >
+                {{ guest.name }}
+              </button>
+              <p v-if="guest.vip || guest.vip_level" class="truncate text-xs text-muted">
+                <Icon name="crown" class="mr-1 text-amber-600" />{{ guest.vip_level ? `VIP, ${guest.vip_level}` : 'VIP' }}
+              </p>
+            </td>
+            <td class="px-4 py-2">
+              <p class="truncate" :class="guest.phone ? 'text-ink' : 'text-muted'">{{ guest.phone || 'No phone' }}</p>
+              <p v-if="guest.email" class="truncate text-xs text-muted" :title="guest.email">{{ guest.email }}</p>
+            </td>
+            <td class="px-4 py-2">
+              <!-- One key tag for each booking, so a regular and a first-time guest look different at a glance. -->
+              <div class="flex items-center gap-1" aria-hidden="true">
+                <span v-if="keysOf(guest).earlier" class="mr-1 text-xs tabular-nums text-muted">+{{ keysOf(guest).earlier }}</span>
+                <span
+                  v-for="booking in keysOf(guest).shown"
+                  :key="booking.id"
+                  class="h-3 w-5 rounded-l-full rounded-r-xs border"
+                  :class="keyStyles[kindOf(booking)]"
+                  :title="`${booking.status}, ${shortDate(booking.arrival)} to ${shortDate(booking.departure)}`"
+                />
+              </div>
+              <p class="mt-1 text-xs text-muted">
+                {{ staysOf(guest).length ? `${plural(staysOf(guest).length, 'stay')}, ${plural(nightCount(guest), 'night')}` : 'Has not stayed yet' }}
+              </p>
+            </td>
+            <td class="px-4 py-2">
+              <template v-if="currentStay(guest)">
+                <p class="font-semibold text-emerald-700">In the hotel</p>
+                <p class="text-xs text-muted">Room {{ currentStay(guest)?.room_number ?? 'not recorded' }}</p>
+              </template>
+              <template v-else>
+                <p :class="lastDeparture(guest) ? 'text-ink' : 'text-muted'">{{ lastDeparture(guest) ? shortDate(lastDeparture(guest)!) : 'Never' }}</p>
+                <p v-if="nextStay(guest)" class="text-xs text-muted">Next: {{ shortDate(nextStay(guest)!.arrival) }}</p>
+              </template>
+            </td>
+            <td class="py-2 pl-4 pr-6 text-right tabular-nums" :class="lifetime(guest) ? 'font-semibold text-ink' : 'text-muted'">
+              {{ lifetime(guest) ? money(lifetime(guest)) : '—' }}
+            </td>
           </tr>
-          <tr v-if="!filteredGuests.length">
-            <td colspan="7" class="px-3 py-12 text-center text-sm text-muted">
-              {{
-                !loaded || loading
-                  ? 'Loading guests…'
-                  : search.trim()
-                    ? 'No guests match this search.'
-                    : 'No guests yet. Guests appear here after their first booking.'
-              }}
+          <tr v-if="!pageRows.length">
+            <td colspan="5" class="h-80 px-6 text-center text-muted">
+              <div v-if="loading" class="flex justify-center"><Spinner /></div>
+              <template v-else-if="loaded">{{ emptyText }}</template>
             </td>
           </tr>
         </tbody>
       </table>
+    </div>
+
+    <div v-if="rows.length" class="mt-auto">
+      <ul class="flex flex-wrap gap-x-5 gap-y-1 px-6 py-3 text-xs text-muted" aria-label="What the keys mean">
+        <li v-for="item in keyLegend" :key="item.kind" class="inline-flex items-center gap-2">
+          <span class="h-3 w-5 rounded-l-full rounded-r-xs border" :class="keyStyles[item.kind]" aria-hidden="true" /> {{ item.label }}
+        </li>
+      </ul>
+      <TablePager v-model:page="page" class="px-6 py-2" label="Guest pages" :page-size="PAGE_SIZE" :total="rows.length" />
     </div>
   </section>
 

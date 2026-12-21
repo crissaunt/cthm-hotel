@@ -56,7 +56,8 @@ class RoomTransferController extends Controller
     }
 
     /**
-     * Moves an in-house guest to the chosen room and frees the old one.
+     * Moves a guest to the chosen room. When the guest is in house, the old room is freed and needs cleaning. A guest who
+     * has not arrived has used neither room, so their state is left alone: someone else may still be staying in the old one.
      */
     public function transfer(Request $request, Property $property, int $reservation): JsonResponse
     {
@@ -107,7 +108,9 @@ class RoomTransferController extends Controller
 
             DB::table('reservations')->where('id', $record->id)->update(['room_id' => $room->id, 'updated_at' => now()]);
 
-            if ($record->room_id !== null) {
+            $inHouse = $record->status === 'Checked In';
+
+            if ($inHouse && $record->room_id !== null) {
                 DB::table('rooms')->where('id', $record->room_id)->update([
                     'occupancy_status' => 'Vacant',
                     'housekeeping_status' => 'Dirty',
@@ -115,7 +118,9 @@ class RoomTransferController extends Controller
                 ]);
             }
 
-            DB::table('rooms')->where('id', $room->id)->update(['occupancy_status' => 'Occupied', 'updated_at' => now()]);
+            if ($inHouse) {
+                DB::table('rooms')->where('id', $room->id)->update(['occupancy_status' => 'Occupied', 'updated_at' => now()]);
+            }
 
             return (object) [
                 'id' => (int) $record->id,

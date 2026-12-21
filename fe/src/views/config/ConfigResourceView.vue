@@ -311,7 +311,7 @@ function toggleMulti(name: string, value: string | number) {
 
     <!-- Slide-over form -->
     <div v-if="panelOpen && schema" class="fixed inset-0 z-40 flex justify-end">
-      <div class="absolute inset-0 bg-black/30" @click="closePanel" />
+      <div class="absolute inset-0 bg-black/30" />
       <form class="relative flex h-full w-full max-w-lg flex-col bg-white shadow-2xl" @submit.prevent="save">
         <header class="flex items-center justify-between border-b border-gray-200 bg-brand px-6 py-4 text-white">
           <h2 class="font-semibold">{{ editingId === null ? 'New' : 'Edit' }} {{ schema.label.toLowerCase() }}</h2>

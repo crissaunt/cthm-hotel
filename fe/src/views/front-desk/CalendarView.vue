@@ -1,252 +1,343 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { api, errorMessage } from '@/lib/api'
-import { openNewBooking } from '@/lib/booking-form'
+import { RouterLink } from 'vue-router'
+import { errorMessage } from '@/lib/api'
+import { bookingsChanged, openNewBooking } from '@/lib/booking-form'
 import { workingProperty } from '@/lib/properties'
-import type { HotelSummary } from '@/types'
+import { addDays, fetchInventory, isWeekend, type InventoryGrid, type InventoryNight } from '@/lib/inventory'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
+import Spinner from '@/components/Spinner.vue'
 
-const DAYS = 14
+// The inventory view of the hotel: how many rooms of each type are left to sell, night by night, and at what price.
+// Room Plan is the room-by-room view of the same stays. Every figure comes from the server, which counts the way the
+// booking check does: out-of-order rooms and active room blocks are not for sale.
 
-// Mirrors RoomAvailability::NOT_HOLDING on the server: these rows do not take a room.
-const NOT_HOLDING_ROOMS = ['Cancelled', 'Checked Out', 'No Show', 'Waitlist', 'Inquiry', 'Quoted']
+const VIEWS = [7, 14, 30] as const
 
-interface Room {
-  id: number
-  room_number: string
-  room_type_id: number
-  housekeeping_status: string | null
-}
-
-interface RoomType {
-  id: number
-  room_type_name: string
-  base_price: number
-}
-
-interface Reservation {
-  id: number
-  guest: string
-  room: string
-  status: string
-  arrival: string
-  departure: string
-}
-
-
-const rooms = ref<Room[]>([])
-const roomTypes = ref<RoomType[]>([])
-const reservations = ref<Reservation[]>([])
-const currency = ref('PHP')
-const loaded = ref(false)
+const grid = ref<InventoryGrid | null>(null)
 const loading = ref(false)
 const error = ref('')
+// Empty until the first answer, which opens the calendar on the hotel's business date.
+const start = ref('')
+const days = ref<number>(14)
+const roomTypeFilter = ref('all')
 
-function isoDate(date: Date): string {
-  const offset = date.getTimezoneOffset() * 60000
-  return new Date(date.getTime() - offset).toISOString().slice(0, 10)
-}
-
-function addDays(iso: string, days: number): string {
-  const date = new Date(`${iso}T00:00:00Z`)
-  date.setUTCDate(date.getUTCDate() + days)
-  return date.toISOString().slice(0, 10)
-}
-
-const today = isoDate(new Date())
-const start = ref(today)
-watch(start, (value) => {
-  if (!value) start.value = today
-})
-
-const days = computed(() => Array.from({ length: DAYS }, (_, index) => addDays(start.value, index)))
+const dates = computed(() => grid.value?.dates ?? [])
+const businessDate = computed(() => grid.value?.business_date ?? '')
+const roomTypes = computed(() =>
+  (grid.value?.room_types ?? []).filter((type) => roomTypeFilter.value === 'all' || String(type.id) === roomTypeFilter.value),
+)
+const columns = computed(() => ({ gridTemplateColumns: `14rem repeat(${dates.value.length || days.value}, minmax(4.25rem, 1fr))` }))
 
 function longDate(date: string): string {
   return new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 }
 
-const rangeLabel = computed(() => `Availability · ${longDate(days.value[0] ?? start.value)} – ${longDate(days.value[DAYS - 1] ?? start.value)}`)
+const rangeLabel = computed(() => {
+  const first = dates.value[0]
+  const last = dates.value.at(-1)
+  return first && last ? `${longDate(first)} – ${longDate(last)}` : ''
+})
 
 function dayParts(date: string) {
   const parsed = new Date(`${date}T00:00:00Z`)
   return {
     weekday: parsed.toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' }),
     day: parsed.getUTCDate(),
-    weekend: parsed.getUTCDay() === 0 || parsed.getUTCDay() === 6,
+    month: parsed.toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' }),
   }
 }
 
 function money(amount: number): string {
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency: currency.value, maximumFractionDigits: 0 }).format(amount)
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency: grid.value?.currency ?? 'PHP', maximumFractionDigits: 0 }).format(amount)
 }
 
-// Reservations list rows name the room they are in, or the room type while unassigned. Work out the type from either.
-const reservationTypes = computed(() =>
-  reservations.value
-    .filter((reservation) => !NOT_HOLDING_ROOMS.includes(reservation.status))
-    .map((reservation) => {
-      const room = rooms.value.find((candidate) => candidate.room_number === reservation.room)
-      const typeId = room?.room_type_id ?? roomTypes.value.find((roomType) => roomType.room_type_name === reservation.room)?.id ?? null
-      return { typeId, arrival: reservation.arrival, departure: reservation.departure }
-    }),
-)
-
-const rows = computed(() =>
-  roomTypes.value.map((roomType) => {
-    const physicalRooms = rooms.value.filter(
-      (room) => room.room_type_id === roomType.id && room.housekeeping_status !== 'Out of Order',
-    ).length
-
-    const cells = days.value.map((day) => {
-      const taken = reservationTypes.value.filter(
-        (stay) => stay.typeId === roomType.id && stay.arrival <= day && stay.departure > day,
-      ).length
-      return { day, available: Math.max(physicalRooms - taken, 0) }
-    })
-
-    return { id: roomType.id, name: roomType.room_type_name, price: roomType.base_price, rooms: physicalRooms, cells }
-  }),
-)
-
-function cellClass(available: number): string {
-  if (available === 0) return 'bg-rose-50 text-rose-700 ring-rose-200'
-  if (available === 1) return 'bg-amber-50 text-ink ring-amber-200'
-  return 'bg-white text-ink ring-brand-line'
+function freeClass(free: number): string {
+  if (free < 0) return 'bg-rose-600 text-white'
+  if (free === 0) return 'bg-rose-50 text-rose-700'
+  if (free === 1) return 'bg-amber-50 text-amber-900'
+  return 'bg-emerald-50 text-emerald-900'
 }
 
-// A free cell starts a booking for that room type, one night from that day.
-function bookCell(roomTypeId: number, day: string, available: number) {
-  if (available === 0) return
-  openNewBooking({ roomTypeId: String(roomTypeId), checkIn: day })
+function freeTitle(night: InventoryNight, typeName: string): string {
+  const parts = [`${night.sold} sold`]
+  if (night.blocked) parts.push(`${night.blocked} blocked`)
+  if (night.unassigned) parts.push(`${night.unassigned} with no room number yet`)
+  const head = night.free < 0 ? `${typeName}: overbooked by ${-night.free}` : `${typeName}: ${night.free} left to sell`
+  return `${head} (${parts.join(', ')}).${night.free > 0 ? ' Click to start a booking for this night.' : ''}`
 }
 
+function occupancyClass(pct: number | null): string {
+  if (pct === null) return 'text-muted'
+  if (pct >= 100) return 'font-semibold text-rose-700'
+  if (pct >= 85) return 'font-semibold text-amber-800'
+  return 'text-ink'
+}
+
+function hasAny(nights: InventoryNight[], key: 'blocked' | 'unassigned'): boolean {
+  return nights.some((night) => night[key] > 0)
+}
+
+// A free night starts a booking for that room type, one night from that day.
+function book(roomTypeId: number, date: string, free: number) {
+  if (free <= 0 || (businessDate.value && date < businessDate.value)) return
+  openNewBooking({ roomTypeId: String(roomTypeId), checkIn: date })
+}
+
+let requestId = 0
+
+// Each call gets an id, so an older answer that arrives late cannot overwrite a newer one.
 async function load() {
   if (workingProperty.id === null) return
+  const id = ++requestId
   loading.value = true
   error.value = ''
-
   try {
-    const base = `/properties/${workingProperty.id}`
-    const [roomRes, typeRes, reservationRes, summaryRes] = await Promise.all([
-      api.get<{ data: Room[] }>(`${base}/config/rooms`),
-      api.get<{ data: RoomType[] }>(`${base}/config/room_types`),
-      api.get<{ data: Reservation[] }>(`${base}/reservations`),
-      api.get<{ data: HotelSummary }>(`${base}/summary`),
-    ])
-    rooms.value = roomRes.data.data
-    roomTypes.value = typeRes.data.data
-    reservations.value = reservationRes.data.data
-    currency.value = summaryRes.data.data.property.currency
+    const next = await fetchInventory(workingProperty.id, start.value || null, days.value)
+    if (id !== requestId) return
+    grid.value = next
+    start.value = next.from
   } catch (e) {
+    if (id !== requestId) return
     error.value = errorMessage(e)
   } finally {
-    loading.value = false
-    loaded.value = true
+    if (id === requestId) loading.value = false
   }
 }
 
-function shiftWindow(days: number) {
-  start.value = addDays(start.value, days)
+function shift(by: number) {
+  start.value = addDays(start.value || businessDate.value, by)
 }
 
-watch(() => workingProperty.id, load)
+function goToBusinessDate() {
+  start.value = businessDate.value
+}
+
+watch([start, days], ([value], [previous]) => {
+  // A cleared date picker goes back to the business date; the first answer only fills the date in.
+  if (!value) {
+    start.value = businessDate.value
+    return
+  }
+  if (previous === '' && grid.value?.from === value) return
+  void load()
+})
+watch(bookingsChanged, () => void load())
+watch(
+  () => workingProperty.id,
+  () => {
+    start.value = ''
+    grid.value = null
+    void load()
+  },
+)
 onMounted(load)
 </script>
 
 <template>
-  <Alert :message="error" />
+  <Alert :message="grid ? error : ''" />
+  <p role="status" class="sr-only">{{ loading ? 'Loading the booking calendar' : '' }}</p>
 
   <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
     <div class="flex flex-wrap items-start justify-between gap-4">
       <div>
-        <h1 class="text-lg font-semibold text-ink">{{ rangeLabel }}</h1>
-        <p class="mt-1 text-sm text-muted">Click a free cell to start a booking.</p>
+        <h1 class="text-lg font-semibold text-ink">Booking Calendar</h1>
+        <p class="mt-1 text-sm text-muted">
+          Rooms left to sell and the price of each rate plan, per room type and night. To see who is in which room, use
+          <RouterLink to="/front-desk/tape-chart" class="text-brand underline-offset-2 hover:underline">Room Plan</RouterLink>.
+        </p>
       </div>
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          aria-label="Previous week"
-          class="flex h-9 w-9 items-center justify-center rounded-xs bg-white text-ink ring-1 ring-brand-line hover:bg-brand-soft"
-          @click="shiftWindow(-7)"
+          :aria-label="`Previous ${days} days`"
+          class="flex h-9 w-9 items-center justify-center rounded-xs bg-white text-ink ring-1 ring-brand-line hover:bg-gray-200"
+          @click="shift(-days)"
         >
           <Icon name="chevron-left" />
         </button>
         <button
           type="button"
-          class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft"
-          @click="start = today"
+          :disabled="!businessDate"
+          class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:opacity-50"
+          @click="goToBusinessDate"
         >
           <Icon name="calendar-day" /> Today
         </button>
         <input
           v-model="start"
           type="date"
-          aria-label="Start date"
+          aria-label="First night shown"
           class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
         />
         <button
           type="button"
-          aria-label="Next week"
-          class="flex h-9 w-9 items-center justify-center rounded-xs bg-white text-ink ring-1 ring-brand-line hover:bg-brand-soft"
-          @click="shiftWindow(7)"
+          :aria-label="`Next ${days} days`"
+          class="flex h-9 w-9 items-center justify-center rounded-xs bg-white text-ink ring-1 ring-brand-line hover:bg-gray-200"
+          @click="shift(days)"
         >
           <Icon name="chevron-right" />
         </button>
-      </div>
-    </div>
-
-    <div class="mt-6 overflow-x-auto">
-      <div class="min-w-[60rem]">
-        <div class="grid grid-cols-[13rem_repeat(14,minmax(4.5rem,1fr))] gap-px text-center text-xs">
-          <div class="px-3 py-2 text-left text-muted">Room type</div>
-          <div
-            v-for="day in days"
-            :key="day"
-            class="rounded-xs px-1 py-2"
-            :class="[day === today ? 'bg-emerald-50' : '', dayParts(day).weekend ? 'text-emerald-800' : 'text-muted']"
-          >
-            <p class="font-medium">{{ dayParts(day).weekday }}</p>
-            <p class="text-sm font-semibold">{{ dayParts(day).day }}</p>
-          </div>
-        </div>
-
-        <div
-          v-for="row in rows"
-          :key="row.id"
-          class="mt-1 grid grid-cols-[13rem_repeat(14,minmax(4.5rem,1fr))] gap-px"
-        >
-          <div class="flex flex-col justify-center px-3 py-2">
-            <span class="text-sm font-semibold text-ink">{{ row.name }}</span>
-            <span class="text-xs text-muted">×{{ row.rooms }}</span>
-          </div>
+        <div class="inline-flex rounded-xs bg-gray-100 p-1 text-sm" role="group" aria-label="Nights shown">
           <button
-            v-for="cell in row.cells"
-            :key="cell.day"
+            v-for="view in VIEWS"
+            :key="view"
             type="button"
-            :disabled="cell.available === 0"
-            :title="cell.available === 0 ? 'No rooms free' : 'Start a booking for this night'"
-            class="flex flex-col items-center justify-center rounded-xs px-1 py-2 ring-1 transition enabled:hover:brightness-95 disabled:cursor-not-allowed"
-            :class="cellClass(cell.available)"
-            @click="bookCell(row.id, cell.day, cell.available)"
+            :aria-pressed="days === view"
+            class="rounded-xs px-3 py-1.5"
+            :class="days === view ? 'bg-white font-medium text-brand shadow-sm' : 'text-muted hover:text-ink'"
+            @click="days = view"
           >
-            <span class="text-base font-semibold">{{ cell.available }}</span>
-            <span class="text-xs text-muted">{{ money(row.price) }}</span>
+            {{ view }} days
           </button>
         </div>
-
-        <p v-if="!rows.length" class="py-12 text-center text-sm text-muted">
-          {{
-            !loaded || loading
-              ? 'Loading availability…'
-              : 'No room types yet. Add them under Hotel configuration → Rooms.'
-          }}
-        </p>
       </div>
     </div>
 
-    <p class="mt-4 text-xs text-muted">
-      Number = rooms available · price = base nightly rate. Season and rate plan prices are not applied here yet.
-    </p>
+    <div class="mt-4 flex flex-wrap items-center gap-3">
+      <select
+        v-model="roomTypeFilter"
+        aria-label="Room type"
+        class="min-w-56 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+      >
+        <option value="all">All room types</option>
+        <option v-for="type in grid?.room_types ?? []" :key="type.id" :value="String(type.id)">{{ type.name }}</option>
+      </select>
+      <p class="text-sm font-medium text-ink">{{ rangeLabel }}</p>
+      <Spinner v-if="loading && grid" size="sm" />
+    </div>
+
+    <div v-if="!grid" class="py-14 text-center text-sm">
+      <Spinner v-if="!error" />
+      <p v-else class="text-rose-800">{{ error }}</p>
+    </div>
+
+    <div v-else class="mt-5 overflow-x-auto rounded-sm ring-1 ring-brand-line" :aria-busy="loading">
+      <div class="min-w-max text-xs" role="table" aria-label="Rooms left to sell by room type and night">
+        <!-- Dates -->
+        <div class="grid border-b border-brand-line bg-gray-50" :style="columns" role="row">
+          <div class="sticky left-0 z-10 bg-gray-50 px-3 py-2 font-medium text-muted" role="columnheader">Night of</div>
+          <div
+            v-for="date in dates"
+            :key="date"
+            role="columnheader"
+            class="border-l border-brand-line px-1 py-1.5 text-center"
+            :class="[date === businessDate ? 'bg-emerald-100 text-emerald-900' : isWeekend(date) ? 'bg-brand-soft/60 text-brand' : 'text-muted']"
+          >
+            <p class="font-medium">{{ dayParts(date).weekday }}</p>
+            <p class="text-sm font-semibold text-ink">{{ dayParts(date).day }}</p>
+            <p>{{ dayParts(date).month }}</p>
+          </div>
+        </div>
+
+        <!-- Whole hotel -->
+        <div class="grid border-b border-brand-line bg-white" :style="columns" role="row">
+          <div class="sticky left-0 z-10 bg-white px-3 py-2 font-semibold text-ink" role="rowheader">Occupancy</div>
+          <div
+            v-for="total in grid.totals"
+            :key="total.date"
+            role="cell"
+            class="border-l border-brand-line px-1 py-2 text-center text-sm"
+            :class="occupancyClass(total.occupancy_pct)"
+            :title="`${total.sold} of ${total.rooms} rooms sold`"
+          >
+            {{ total.occupancy_pct === null ? '—' : `${Math.round(total.occupancy_pct)}%` }}
+          </div>
+        </div>
+        <div class="grid border-b-4 border-brand-line bg-white" :style="columns" role="row">
+          <div class="sticky left-0 z-10 bg-white px-3 py-2 text-muted" role="rowheader">Rooms left, all types</div>
+          <div
+            v-for="total in grid.totals"
+            :key="total.date"
+            role="cell"
+            class="border-l border-brand-line px-1 py-2 text-center text-sm"
+            :class="total.free < 0 ? 'font-semibold text-rose-700' : 'text-ink'"
+          >
+            {{ total.free }}
+          </div>
+        </div>
+
+        <!-- One block per room type -->
+        <template v-for="type in roomTypes" :key="type.id">
+          <div class="grid border-b border-brand-line bg-gray-50" :style="columns" role="row">
+            <div class="sticky left-0 z-10 bg-gray-50 px-3 py-2" role="rowheader">
+              <p class="text-sm font-semibold text-ink">{{ type.name }}</p>
+              <p class="text-muted">
+                {{ type.rooms }} room{{ type.rooms === 1 ? '' : 's' }} to sell<template v-if="type.out_of_order"> · {{ type.out_of_order }} out of order</template>
+              </p>
+            </div>
+            <button
+              v-for="night in type.nights"
+              :key="night.date"
+              type="button"
+              role="cell"
+              class="m-0.5 flex flex-col items-center justify-center rounded-xs text-base font-semibold enabled:hover:ring-2 enabled:hover:ring-brand/40 disabled:cursor-default"
+              :class="freeClass(night.free)"
+              :disabled="night.free <= 0 || night.date < businessDate"
+              :title="freeTitle(night, type.name)"
+              @click="book(type.id, night.date, night.free)"
+            >
+              {{ night.free }}
+              <span class="text-[0.65rem] font-medium uppercase tracking-wide opacity-70">{{ night.free < 0 ? 'over' : 'left' }}</span>
+            </button>
+          </div>
+
+          <div class="grid border-b border-brand-line" :style="columns" role="row">
+            <div class="sticky left-0 z-10 bg-white py-1.5 pl-6 pr-3 text-muted" role="rowheader">Sold</div>
+            <div v-for="night in type.nights" :key="night.date" role="cell" class="border-l border-brand-line px-1 py-1.5 text-center text-ink">
+              {{ night.sold }}
+            </div>
+          </div>
+          <div v-if="hasAny(type.nights, 'blocked')" class="grid border-b border-brand-line" :style="columns" role="row">
+            <div class="sticky left-0 z-10 bg-white py-1.5 pl-6 pr-3 text-muted" role="rowheader">Blocked</div>
+            <div v-for="night in type.nights" :key="night.date" role="cell" class="border-l border-brand-line px-1 py-1.5 text-center text-ink">
+              {{ night.blocked || '' }}
+            </div>
+          </div>
+          <div v-if="hasAny(type.nights, 'unassigned')" class="grid border-b border-brand-line" :style="columns" role="row">
+            <div class="sticky left-0 z-10 bg-white py-1.5 pl-6 pr-3 text-muted" role="rowheader" title="Sold, but no room number given yet. Assign rooms on Room Plan.">
+              No room number yet
+            </div>
+            <div
+              v-for="night in type.nights"
+              :key="night.date"
+              role="cell"
+              class="border-l border-brand-line px-1 py-1.5 text-center"
+              :class="night.unassigned ? 'font-semibold text-amber-800' : 'text-muted'"
+            >
+              {{ night.unassigned || '' }}
+            </div>
+          </div>
+
+          <div v-for="rate in type.rates" :key="rate.plan_id ?? 'base'" class="grid border-b border-brand-line bg-sky-50/40" :style="columns" role="row">
+            <div class="sticky left-0 z-10 flex items-center gap-2 truncate bg-sky-50 py-1.5 pl-6 pr-3 text-ink" role="rowheader" :title="rate.name">
+              <span class="truncate">{{ rate.name }}</span>
+              <span v-if="rate.is_default && rate.plan_id !== null" class="rounded-full bg-white px-1.5 text-[0.65rem] text-brand ring-1 ring-brand-line">Default</span>
+            </div>
+            <div
+              v-for="night in rate.nights"
+              :key="night.date"
+              role="cell"
+              class="border-l border-brand-line px-1 py-1.5 text-center text-ink"
+              :class="night.season ? 'font-semibold text-brand' : ''"
+              :title="night.season ? `${rate.name} · ${night.season}` : rate.name"
+            >
+              {{ money(night.rate) }}
+            </div>
+          </div>
+        </template>
+
+        <p v-if="!roomTypes.length" class="px-6 py-12 text-center text-sm text-muted">No room types yet. Add them under Hotel configuration → Rooms.</p>
+      </div>
+    </div>
+
+    <div class="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted">
+      <span class="inline-flex items-center gap-2"><span class="h-3 w-3 rounded bg-emerald-100 ring-1 ring-emerald-300" /> Rooms left</span>
+      <span class="inline-flex items-center gap-2"><span class="h-3 w-3 rounded bg-amber-100 ring-1 ring-amber-300" /> Last room</span>
+      <span class="inline-flex items-center gap-2"><span class="h-3 w-3 rounded bg-rose-100 ring-1 ring-rose-300" /> Sold out</span>
+      <span class="inline-flex items-center gap-2"><span class="h-3 w-3 rounded bg-rose-600" /> Overbooked</span>
+      <span>Prices are per night before tax, for a one-night stay at the room's standard number of guests. A price in colour has a season applied.</span>
+    </div>
   </section>
 </template>

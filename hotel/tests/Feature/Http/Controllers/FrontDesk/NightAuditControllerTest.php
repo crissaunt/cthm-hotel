@@ -31,7 +31,7 @@ beforeEach(function () {
  */
 function auditStay(array $attributes = []): int
 {
-    $guestId = DB::table('guests')->insertGetId(['code' => 'G-'.str()->random(8), 'first_name' => 'Maria', 'full_name' => 'Maria Santos', 'created_at' => now(), 'updated_at' => now()]);
+    $guestId = DB::table('guests')->insertGetId(['code' => 'G-'.str()->random(8), 'first_name' => 'Maria', 'full_name' => 'Maria Santos', 'id_number' => 'P1234567', 'created_at' => now(), 'updated_at' => now()]);
 
     // Check-in marks the room occupied, so a checked-in fixture does the same.
     if (($attributes['status'] ?? 'Checked In') === 'Checked In') {

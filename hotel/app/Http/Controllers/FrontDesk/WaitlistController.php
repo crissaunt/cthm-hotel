@@ -7,6 +7,7 @@ use App\Models\Property;
 use App\Support\Audit\AuditLogger;
 use App\Support\Bookings\Bookings;
 use App\Support\BusinessDate;
+use App\Support\GuestIdentity;
 use App\Support\Pricing\RateEngine;
 use App\Support\RoomAvailability;
 use Illuminate\Http\JsonResponse;
@@ -93,8 +94,13 @@ class WaitlistController extends Controller
      */
     public function store(Request $request, Property $property): JsonResponse
     {
+        $request->merge(GuestIdentity::nameFields($request));
+
         $validated = $request->validate([
             'guest_name' => ['required', 'string', 'max:255'],
+            'first_name' => ['nullable', 'string', 'max:255'],
+            // Empty for a guest with only one name.
+            'last_name' => ['nullable', 'string', 'max:255'],
             'phone' => ['required_without:email', 'nullable', 'string', 'max:50'],
             'email' => ['required_without:phone', 'nullable', 'email', 'max:255'],
             'room_type_id' => ['required', 'integer'],

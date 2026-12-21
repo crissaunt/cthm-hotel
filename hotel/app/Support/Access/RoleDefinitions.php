@@ -29,7 +29,7 @@ final class RoleDefinitions
                     'audit.view', 'config.view', 'config.manage', 'front_desk.view', 'hotel_portal.view',
                     'housekeeping.view', 'housekeeping.update', 'housekeeping.supervise',
                     'fb.view',
-                    'folio.post', 'folio.refund', 'folio.adjust', 'deposits.collect', 'deposits.settle', 'deposits.withhold',
+                    'folio.post', 'folio.refund', 'folio.adjust', 'folio.waive_room_charge', 'deposits.collect', 'deposits.settle', 'deposits.withhold',
                     'reservations.cancel', 'reservations.amend', 'reservations.override_fee',
                 ],
             ],
@@ -39,7 +39,7 @@ final class RoleDefinitions
             ],
             'Night Auditor' => [
                 'description' => 'Runs the night audit.',
-                'permissions' => ['business_date.view', 'night_audit.close', 'audit.view', 'config.view', 'folio.adjust', 'deposits.withhold'],
+                'permissions' => ['business_date.view', 'night_audit.close', 'audit.view', 'config.view', 'folio.adjust', 'folio.waive_room_charge', 'deposits.withhold'],
             ],
             'Finance' => [
                 'description' => 'Finance staff. May post to earlier dates.',

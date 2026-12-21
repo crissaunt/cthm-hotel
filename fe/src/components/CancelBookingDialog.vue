@@ -135,7 +135,7 @@ const inputClass =
         <button
           type="button"
           aria-label="Close"
-          class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+          class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
           @click="emit('close')"
         >
           <Icon name="xmark" />

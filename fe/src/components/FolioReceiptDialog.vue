@@ -91,7 +91,7 @@ onMounted(() => {
         <button
           type="button"
           aria-label="Close"
-          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
           @click="emit('close')"
         >
           <Icon name="xmark" />
@@ -152,7 +152,7 @@ onMounted(() => {
                 <tr v-for="payment in payments" :key="payment.id" class="border-b border-brand-line last:border-0">
                   <td class="py-2 text-ink/80">{{ shortDate(payment.date) }}</td>
                   <td class="py-2 text-ink">
-                    {{ payment.mode }}
+                    {{ payment.kind === 'Billed to Account' ? `Billed to ${payment.mode}` : payment.mode }}
                     <span v-if="payment.undone" class="ml-2 text-xs text-muted">(reversed)</span>
                   </td>
                   <td class="py-2 text-muted">{{ payment.reference || '—' }}</td>
@@ -188,7 +188,7 @@ onMounted(() => {
         <button
           type="button"
           :disabled="!folio"
-          class="inline-flex items-center gap-2 rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+          class="inline-flex items-center gap-2 rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
           @click="printReceipt"
         >
           <Icon name="print" /> Print

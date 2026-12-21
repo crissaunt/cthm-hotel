@@ -51,7 +51,7 @@ beforeEach(function () {
  */
 function raceStay(array $stay = []): array
 {
-    $guestId = DB::table('guests')->insertGetId(['code' => 'G-'.str()->random(8), 'first_name' => 'Ria', 'full_name' => 'Ria Lim', 'created_at' => now(), 'updated_at' => now()]);
+    $guestId = DB::table('guests')->insertGetId(['code' => 'G-'.str()->random(8), 'first_name' => 'Ria', 'full_name' => 'Ria Lim', 'id_number' => 'P1234567', 'created_at' => now(), 'updated_at' => now()]);
     $roomId = DB::table('rooms')->insertGetId(['property_id' => test()->hotel->id, 'room_type_id' => test()->type->id, 'room_number' => (string) random_int(100, 999), 'floor' => '1', 'occupancy_status' => 'Occupied', 'housekeeping_status' => 'Clean', 'created_at' => now(), 'updated_at' => now()]);
     $id = DB::table('reservations')->insertGetId(array_merge([
         'code' => 'RES-'.str()->random(8), 'property_id' => test()->hotel->id, 'guest_id' => $guestId, 'guest_name' => 'Ria Lim',
@@ -156,7 +156,8 @@ it('lets simultaneous deposit applications and refunds spend no more than is hel
 });
 
 it('never checks a guest out while a deposit refund races it: either the refund lands first or check-out is refused', function () {
-    [$stay] = raceStay();
+    // Complimentary, so check-out does not also wait for a room night.
+    [$stay] = raceStay(['amount_before_tax' => 0, 'tax_amount' => 0, 'amount_after_tax' => 0]);
     DB::transaction(function () use ($stay) {
         app(BusinessDate::class)->lockForPosting($this->hotel);
         app(Deposits::class)->collect($this->hotel, DB::table('reservations')->find($stay), 100000, ['mode' => 'Cash']);
@@ -228,7 +229,7 @@ function raceBooking(): array
 {
     DB::table('transaction_codes')->insert(['code' => 'T-CXL', 'description' => 'Cancellation', 'property_id' => test()->hotel->id, 'txn_type' => 'Revenue', 'charge_type' => 'Cancellation Fee', 'default_tax_rate' => 12, 'tax_inclusive' => false, 'is_alcohol' => false, 'disabled' => false, 'created_at' => now(), 'updated_at' => now()]);
     DB::table('properties')->where('id', test()->hotel->id)->update(['free_cancel_days' => 2, 'cancellation_fee' => 'First Night']);
-    $guestId = DB::table('guests')->insertGetId(['code' => 'G-'.str()->random(8), 'first_name' => 'Ria', 'full_name' => 'Ria Lim', 'created_at' => now(), 'updated_at' => now()]);
+    $guestId = DB::table('guests')->insertGetId(['code' => 'G-'.str()->random(8), 'first_name' => 'Ria', 'full_name' => 'Ria Lim', 'id_number' => 'P1234567', 'created_at' => now(), 'updated_at' => now()]);
     $roomId = DB::table('rooms')->insertGetId(['property_id' => test()->hotel->id, 'room_type_id' => test()->type->id, 'room_number' => (string) random_int(100, 999), 'floor' => '1', 'occupancy_status' => 'Vacant', 'housekeeping_status' => 'Clean', 'created_at' => now(), 'updated_at' => now()]);
     $id = DB::table('reservations')->insertGetId([
         'code' => 'RES-'.str()->random(8), 'property_id' => test()->hotel->id, 'guest_id' => $guestId, 'guest_name' => 'Ria Lim',

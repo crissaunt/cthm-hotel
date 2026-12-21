@@ -6,9 +6,20 @@ import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 import Spinner from '@/components/Spinner.vue'
 import RoomTransferDialog from '@/components/RoomTransferDialog.vue'
+import { isUnconfirmed, UNCONFIRMED_STATUSES } from '@/lib/reservation-detail'
+import { fetchInventory, type InventoryGrid } from '@/lib/inventory'
 
-const DAYS = 14
-const SHOWN_STATUSES = ['Confirmed', 'Checked In', 'Checked Out']
+// Placeholders shown while the plan loads. Two shapes of bar a room, so the rows do not look like a pattern of real stays.
+const LOADING_ROWS = 9
+function loadingBar(index: number) {
+  const from = (index * 17) % 45
+  return { left: `${from + 2}%`, width: `${18 + ((index * 11) % 24)}%` }
+}
+
+// How many days the plan shows. The arrows move the window by the same number of days.
+const VIEW_SIZES = [1, 3, 7, 15, 30] as const
+const dayCount = ref<number>(15)
+const SHOWN_STATUSES = [...UNCONFIRMED_STATUSES, 'Confirmed', 'Checked In', 'Checked Out']
 
 interface Room {
   id: number
@@ -35,7 +46,19 @@ interface Booking {
   planned_check_out: string | null
 }
 
+// A room taken out of sale from its first night to its last, both included.
+interface RoomBlock {
+  id: number
+  room_id: number
+  reason: string
+  from: string
+  to: string
+  status: string
+  note: string | null
+}
+
 const rooms = ref<Room[]>([])
+const blocks = ref<RoomBlock[]>([])
 const roomTypes = ref<RoomType[]>([])
 const bookings = ref<Booking[]>([])
 // Rooms and bookings load from separate requests, so each part shows as soon as its own data is in.
@@ -45,6 +68,9 @@ const roomsError = ref('')
 const bookingsState = ref<LoadState>('loading')
 const bookingsError = ref('')
 const anyLoading = computed(() => roomsState.value === 'loading' || bookingsState.value === 'loading')
+// The plan opens on the hotel's business date, so the days are not drawn until it is known (or has failed to load).
+const datesReady = ref(false)
+const planReady = computed(() => datesReady.value && roomsState.value === 'ready')
 const error = ref('')
 const roomTypeFilter = ref('all')
 const selected = ref<Booking | null>(null)
@@ -83,12 +109,26 @@ watch(start, (value) => {
 })
 
 // A guest still checked in after their departure date keeps the room until checked out, so their stay runs to the business date at least.
+// A guest due out on the business date itself leaves that day, so the bar ends there and the next arrival's bar can start.
 function stayEnd(booking: Booking): string {
-  if (booking.status === 'Checked In' && businessDate.value && booking.departure <= businessDate.value) return addDays(businessDate.value, 1)
+  if (booking.status === 'Checked In' && businessDate.value && booking.departure < businessDate.value) return addDays(businessDate.value, 1)
   return booking.departure
 }
 
-const days = computed(() => Array.from({ length: DAYS }, (_, index) => addDays(start.value, index)))
+const days = computed(() => Array.from({ length: dayCount.value }, (_, index) => addDays(start.value, index)))
+
+// The room column, then one column per day. Narrower day columns for the month view keep it readable.
+const gridStyle = computed(() => {
+  const minimum = dayCount.value >= 30 ? '2.75rem' : dayCount.value >= 15 ? '3.5rem' : '4rem'
+  return { gridTemplateColumns: `11rem repeat(${dayCount.value}, minmax(${minimum}, 1fr))` }
+})
+
+function dayHeading(date: string): string {
+  if (dayCount.value === 1) {
+    return new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })
+  }
+  return dayLabel(date)
+}
 
 function dayLabel(date: string): string {
   return new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', timeZone: 'UTC' })
@@ -105,7 +145,7 @@ function shiftWindow(days: number) {
 
 // Bookings that overlap the visible window, keyed by room number (the reservations list identifies rooms by number).
 const bookingsByRoom = computed(() => {
-  const end = addDays(start.value, DAYS)
+  const end = addDays(start.value, dayCount.value)
   const map = new Map<string, Booking[]>()
   for (const booking of bookings.value) {
     if (!SHOWN_STATUSES.includes(booking.status)) continue
@@ -121,14 +161,24 @@ function bookingsFor(room: Room): Booking[] {
   return bookingsByRoom.value.get(room.room_number) ?? []
 }
 
-function barStyle(booking: Booking) {
-  const from = Math.max(dayDifference(start.value, booking.arrival), 0)
-  const to = Math.min(dayDifference(start.value, stayEnd(booking)), DAYS)
-  const slot = 100 / DAYS
+function blocksFor(room: Room): RoomBlock[] {
+  const end = addDays(start.value, dayCount.value)
+  return blocks.value.filter((block) => block.room_id === room.id && block.from < end && block.to >= start.value)
+}
+
+function blockTitle(block: RoomBlock): string {
+  return `Blocked: ${block.reason}, ${block.from} to ${block.to}${block.note ? ` · ${block.note}` : ''}`
+}
+
+// Where a bar sits, from its first night to the day after its last night.
+function barStyle(first: string, end: string) {
+  const from = Math.max(dayDifference(start.value, first), 0)
+  const to = Math.min(dayDifference(start.value, end), dayCount.value)
+  const slot = 100 / dayCount.value
   return { left: `${from * slot}%`, width: `${(to - from) * slot}%` }
 }
 
-// Moving a room is offered for a guest who is in house, as the stay panel and the room board both do.
+// Moving a room is offered for a guest who is in house, as the stay panel does.
 const moveOpen = ref(false)
 
 // The moved stay's room changed, so reload the chart and close the stay panel, which still shows the old room.
@@ -141,17 +191,23 @@ async function onRoomMoved() {
 function barClass(status: string): string {
   if (status === 'Checked In') return 'bg-emerald-700 text-white'
   if (status === 'Checked Out') return 'bg-gray-200 text-ink'
+  if (isUnconfirmed(status)) return 'bg-amber-100 text-amber-900'
   return 'bg-brand text-white'
 }
 
-// A room is busy on a day when a confirmed or checked-in stay covers that night, counting a guest who has not left yet.
-function roomIsBusyOn(roomNumber: string, day: string): boolean {
-  return bookings.value.some(
+// Whether a room can take a stay for all its nights, by the rule the server applies: no active block and no other booking
+// on those nights, and no guest still checked in when the stay starts by the business date.
+function roomIsFreeFor(room: Room, stay: Booking): boolean {
+  const blocked = blocks.value.some((block) => block.room_id === room.id && block.from < stay.departure && block.to >= stay.arrival)
+  if (blocked) return false
+
+  return !bookings.value.some(
     (booking) =>
-      booking.room === roomNumber &&
-      ['Confirmed', 'Checked In'].includes(booking.status) &&
-      booking.arrival <= day &&
-      stayEnd(booking) > day,
+      booking.id !== stay.id &&
+      booking.room === room.room_number &&
+      (isUnconfirmed(booking.status) || ['Confirmed', 'Checked In'].includes(booking.status)) &&
+      booking.arrival < stay.departure &&
+      (booking.departure > stay.arrival || (booking.status === 'Checked In' && stay.arrival <= businessDate.value)),
   )
 }
 
@@ -171,13 +227,19 @@ const arrivalPlan = computed(() => {
           candidate.room_type_id === typeId &&
           candidate.housekeeping_status !== 'Out of Order' &&
           !planned.has(candidate.id) &&
-          !roomIsBusyOn(candidate.room_number, day),
+          roomIsFreeFor(candidate, booking),
       )
       // A clean room first. A dirty one is only a fallback, flagged for review, since the guest cannot move in until it is cleaned.
       const room = free.find((candidate) => candidate.housekeeping_status !== 'Dirty') ?? free[0] ?? null
       if (room) planned.add(room.id)
       return { booking, typeName: booking.room, room, review: room?.housekeeping_status === 'Dirty' }
     })
+})
+
+// Arrivals for that day with no room that are not confirmed: they cannot be given a room yet, so the list says so.
+const unconfirmedArrivals = computed(() => {
+  const roomNumbers = new Set(rooms.value.map((room) => room.room_number))
+  return bookings.value.filter((booking) => isUnconfirmed(booking.status) && booking.arrival === start.value && !roomNumbers.has(booking.room))
 })
 
 const groups = computed(() => {
@@ -241,67 +303,140 @@ async function saveTimes() {
 
 // A refresh after a change keeps what is on screen; only the first load shows the spinner.
 async function loadRooms() {
-  if (workingProperty.id === null) return
+  const propertyId = workingProperty.id
+  if (propertyId === null) return
   if (roomsState.value !== 'ready') roomsState.value = 'loading'
   roomsError.value = ''
   try {
-    const base = `/properties/${workingProperty.id}`
-    const [roomRes, typeRes] = await Promise.all([
+    const base = `/properties/${propertyId}`
+    const [roomRes, typeRes, blockRes] = await Promise.all([
       api.get<{ data: Room[] }>(`${base}/config/rooms`),
       api.get<{ data: RoomType[] }>(`${base}/config/room_types`),
+      api.get<{ data: RoomBlock[] }>(`${base}/room-blocks`),
     ])
+    // The user may have switched hotel while this was loading.
+    if (propertyId !== workingProperty.id) return
     rooms.value = roomRes.data.data
     roomTypes.value = typeRes.data.data
+    blocks.value = blockRes.data.data.filter((block) => block.status === 'Active')
     roomsState.value = 'ready'
   } catch (e) {
+    if (propertyId !== workingProperty.id) return
     roomsError.value = errorMessage(e)
     roomsState.value = 'error'
   }
 }
 
 async function loadBookings() {
-  if (workingProperty.id === null) return
+  const propertyId = workingProperty.id
+  if (propertyId === null) return
   if (bookingsState.value !== 'ready') bookingsState.value = 'loading'
   bookingsError.value = ''
   try {
-    const res = await api.get<{ data: Booking[] }>(`/properties/${workingProperty.id}/reservations`)
+    const res = await api.get<{ data: Booking[] }>(`/properties/${propertyId}/reservations`)
+    if (propertyId !== workingProperty.id) return
     bookings.value = res.data.data
     bookingsState.value = 'ready'
   } catch (e) {
+    if (propertyId !== workingProperty.id) return
     bookingsError.value = errorMessage(e)
     bookingsState.value = 'error'
   }
 }
 
+// The price and unassigned rows come from the server's inventory grid, the same counts the Booking Calendar shows.
+const inventory = ref<InventoryGrid | null>(null)
+const inventoryError = ref('')
+const inventoryLoading = ref(true)
+let inventoryRequest = 0
+
+async function loadInventory() {
+  if (workingProperty.id === null || !start.value) return
+  const request = ++inventoryRequest
+  inventoryLoading.value = true
+  inventoryError.value = ''
+  try {
+    const grid = await fetchInventory(workingProperty.id, start.value, dayCount.value)
+    if (request === inventoryRequest) inventory.value = grid
+  } catch (e) {
+    if (request === inventoryRequest) inventoryError.value = errorMessage(e)
+  } finally {
+    if (request === inventoryRequest) inventoryLoading.value = false
+  }
+}
+
+watch([start, dayCount], () => void loadInventory())
+
+// The default plan's nightly price and the stays with no room number yet, per room type and date.
+const inventoryByType = computed(() => {
+  const map = new Map<number, { plan: string; rates: Map<string, { rate: number; season: string | null }>; unassigned: Map<string, number> }>()
+  for (const type of inventory.value?.room_types ?? []) {
+    const row = type.rates[0]
+    map.set(type.id, {
+      plan: row?.name ?? 'Rate',
+      rates: new Map((row?.nights ?? []).map((night) => [night.date, { rate: night.rate, season: night.season }])),
+      unassigned: new Map(type.nights.map((night) => [night.date, night.unassigned])),
+    })
+  }
+  return map
+})
+
+function formatRate(amount: number): string {
+  return new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(amount)
+}
+
 // The business date sets the day the plan opens on, the first time it loads.
 async function loadBusinessDate() {
-  if (workingProperty.id === null) return
+  const propertyId = workingProperty.id
+  if (propertyId === null) return
   try {
-    const res = await api.get<{ data: { business_date: string } }>(`/properties/${workingProperty.id}/business-date`)
+    const res = await api.get<{ data: { business_date: string } }>(`/properties/${propertyId}/business-date`)
+    if (propertyId !== workingProperty.id) return
     const firstLoad = !businessDate.value
     businessDate.value = res.data.data.business_date
     if (firstLoad) start.value = businessDate.value
   } catch (e) {
+    if (propertyId !== workingProperty.id) return
     error.value = errorMessage(e)
   }
+  datesReady.value = true
 }
 
-function load() {
-  void loadBusinessDate()
+async function load() {
   void loadRooms()
   void loadBookings()
+  // The prices are for the days on screen, so they wait for the date. A changed date loads them by itself.
+  const shown = start.value
+  await loadBusinessDate()
+  if (start.value === shown) void loadInventory()
 }
 
-watch(() => workingProperty.id, load)
+// Another hotel: nothing of the last one may stay on screen while the new one loads.
+watch(
+  () => workingProperty.id,
+  () => {
+    datesReady.value = false
+    businessDate.value = ''
+    roomsState.value = 'loading'
+    bookingsState.value = 'loading'
+    rooms.value = []
+    bookings.value = []
+    blocks.value = []
+    inventory.value = null
+    inventoryLoading.value = true
+    selected.value = null
+    void load()
+  },
+)
 onMounted(load)
 </script>
 
 <template>
   <Alert :message="error" />
-  <p role="status" class="sr-only">{{ anyLoading ? 'Loading the tape chart' : '' }}</p>
+  <p role="status" class="sr-only">{{ anyLoading ? 'Loading the room plan' : '' }}</p>
 
   <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-    <h1 class="text-lg font-semibold text-ink">Tape chart</h1>
+    <h1 class="text-lg font-semibold text-ink">Room Plan</h1>
 
     <div class="mt-4 flex flex-wrap items-center gap-3">
       <select
@@ -315,18 +450,23 @@ onMounted(load)
         </option>
       </select>
 
-      <div class="inline-flex rounded-xs bg-gray-100 p-1 text-sm">
-        <button type="button" aria-pressed="true" class="rounded-xs bg-white px-3 py-2 font-medium text-brand shadow-sm">
-          Days
-        </button>
-        <button type="button" disabled title="Hourly view is not built yet" class="rounded-xs px-3 py-2 text-muted disabled:cursor-not-allowed">
-          Hourly
+      <div class="inline-flex rounded-xs bg-gray-100 p-1 text-sm" role="group" aria-label="Days shown">
+        <button
+          v-for="size in VIEW_SIZES"
+          :key="size"
+          type="button"
+          :aria-pressed="dayCount === size"
+          class="rounded-xs px-3 py-2"
+          :class="dayCount === size ? 'bg-white font-medium text-brand shadow-sm' : 'text-ink hover:text-brand'"
+          @click="dayCount = size"
+        >
+          {{ size === 1 ? '1 day' : `${size} days` }}
         </button>
       </div>
 
       <button
         type="button"
-        class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft"
+        class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200"
         @click="showAutoAssign = true"
       >
         Auto-assign arrivals
@@ -335,9 +475,9 @@ onMounted(load)
       <div class="ml-auto flex items-center gap-2">
         <button
           type="button"
-          aria-label="Previous week"
-          class="flex h-9 w-9 items-center justify-center rounded-xs bg-white text-ink ring-1 ring-brand-line hover:bg-brand-soft"
-          @click="shiftWindow(-7)"
+          :aria-label="`Back ${dayCount} ${dayCount === 1 ? 'day' : 'days'}`"
+          class="flex h-9 w-9 items-center justify-center rounded-xs bg-white text-ink ring-1 ring-brand-line hover:bg-gray-200"
+          @click="shiftWindow(-dayCount)"
         >
           <Icon name="chevron-left" />
         </button>
@@ -349,39 +489,87 @@ onMounted(load)
         />
         <button
           type="button"
-          aria-label="Next week"
-          class="flex h-9 w-9 items-center justify-center rounded-xs bg-white text-ink ring-1 ring-brand-line hover:bg-brand-soft"
-          @click="shiftWindow(7)"
+          :aria-label="`Forward ${dayCount} ${dayCount === 1 ? 'day' : 'days'}`"
+          class="flex h-9 w-9 items-center justify-center rounded-xs bg-white text-ink ring-1 ring-brand-line hover:bg-gray-200"
+          @click="shiftWindow(dayCount)"
         >
           <Icon name="chevron-right" />
         </button>
       </div>
     </div>
 
-    <div class="mt-6 overflow-x-auto rounded-sm ring-1 ring-brand-line">
-      <div class="min-w-[60rem]">
-        <div class="grid grid-cols-[11rem_repeat(14,minmax(4rem,1fr))] border-b border-brand-line bg-gray-50 text-xs text-muted">
+    <!-- Without its bookings every room looks free, so say so above the plan. -->
+    <div v-if="bookingsState === 'error'" class="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-sm bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">
+      <p><span class="font-semibold">The bookings did not load, so rooms may look free when they are not.</span> {{ bookingsError }}</p>
+      <button type="button" class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="loadBookings">Try again</button>
+    </div>
+
+    <div class="mt-6 overflow-x-auto rounded-sm ring-1 ring-brand-line" :aria-busy="!planReady || bookingsState === 'loading'">
+      <div class="w-max min-w-full">
+        <div class="grid border-b border-brand-line bg-gray-50 text-xs text-muted" :style="gridStyle">
           <div class="px-3 py-2 font-medium">Room</div>
           <div
             v-for="day in days"
             :key="day"
             class="border-l border-brand-line px-2 py-2 text-center"
-            :class="isWeekend(day) ? 'font-semibold text-brand' : 'font-medium'"
+            :class="datesReady && isWeekend(day) ? 'font-semibold text-brand' : 'font-medium'"
           >
-            {{ dayLabel(day) }}
+            <span v-if="datesReady">{{ dayHeading(day) }}</span>
+            <span v-else class="loading mx-auto block h-3 w-10 max-w-full" aria-hidden="true" />
           </div>
         </div>
 
-        <template v-for="group in groups" :key="group.id">
+        <!-- The shape of the plan while it loads: the same rows and heights, so nothing jumps when the rooms arrive. -->
+        <div v-if="!planReady && roomsState !== 'error'" aria-hidden="true">
+          <div class="flex h-8 items-center border-b border-brand-line bg-gray-50 px-3"><span class="loading h-3 w-40" /></div>
+          <div v-for="row in LOADING_ROWS" :key="row" class="relative grid border-b border-brand-line last:border-0" :style="gridStyle">
+            <div class="flex items-center gap-2 px-3 py-3"><span class="loading h-4 w-16" /><span class="loading h-3 w-10" /></div>
+            <div v-for="day in days" :key="day" class="h-14 border-l border-brand-line" />
+            <div class="absolute inset-y-0 left-[11rem] right-0"><span class="loading absolute top-1/2 h-8 -translate-y-1/2" :style="loadingBar(row)" /></div>
+          </div>
+        </div>
+
+        <template v-for="group in planReady ? groups : []" :key="group.id">
           <div class="flex items-center gap-2 border-b border-brand-line bg-gray-50 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-ink/80">
             {{ group.name }}
-            <span class="font-normal normal-case tracking-normal text-muted">{{ group.rooms.length }} rooms · {{ group.inUse }} in use</span>
+            <span class="font-normal normal-case tracking-normal text-muted">{{ group.rooms.length }} rooms<template v-if="bookingsState === 'ready'"> · {{ group.inUse }} in use</template></span>
           </div>
 
+          <template v-if="inventoryByType.get(group.id) || inventoryLoading">
+            <div class="grid border-b border-brand-line bg-white text-xs" :style="gridStyle">
+              <div class="truncate px-3 py-2 text-muted" :title="`Nightly price before tax${inventoryByType.get(group.id) ? `, ${inventoryByType.get(group.id)!.plan}` : ''}`">
+                Rate<template v-if="inventoryByType.get(group.id)"> · {{ inventoryByType.get(group.id)!.plan }}</template>
+              </div>
+              <div
+                v-for="day in days"
+                :key="day"
+                class="border-l border-brand-line px-1 py-2 text-center tabular-nums"
+                :class="inventoryByType.get(group.id)?.rates.get(day)?.season ? 'font-semibold text-brand' : 'text-ink'"
+                :title="inventoryByType.get(group.id)?.rates.get(day)?.season ?? undefined"
+              >
+                <template v-if="inventoryByType.get(group.id)?.rates.has(day)">{{ formatRate(inventoryByType.get(group.id)!.rates.get(day)!.rate) }}</template>
+                <!-- Days the prices are still coming for, on the first load and after a move to other dates. -->
+                <span v-else-if="inventoryLoading" class="loading mx-auto my-0.5 block h-3 w-8 max-w-full" aria-hidden="true" />
+              </div>
+            </div>
+            <div class="grid border-b border-brand-line bg-amber-50/40 text-xs" :style="gridStyle">
+              <div class="px-3 py-2 text-muted" title="Bookings of this type that still need a room number">Unassigned</div>
+              <div v-for="day in days" :key="day" class="min-h-8 border-l border-brand-line px-1 py-1.5 text-center">
+                <span
+                  v-if="(inventoryByType.get(group.id)?.unassigned.get(day) ?? 0) > 0"
+                  class="inline-block min-w-6 rounded-full bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-900 ring-1 ring-amber-300"
+                >
+                  {{ inventoryByType.get(group.id)!.unassigned.get(day) }}
+                </span>
+              </div>
+            </div>
+          </template>
+
           <div
-            v-for="room in group.rooms"
+            v-for="(room, index) in group.rooms"
             :key="room.id"
-            class="relative grid grid-cols-[11rem_repeat(14,minmax(4rem,1fr))] border-b border-brand-line last:border-0"
+            class="relative grid border-b border-brand-line last:border-0"
+            :style="gridStyle"
           >
             <div class="flex items-center gap-2 px-3 py-3">
               <span class="font-semibold text-ink">Room {{ room.room_number }}</span>
@@ -395,14 +583,25 @@ onMounted(load)
             />
 
             <div class="pointer-events-none absolute inset-y-0 left-[11rem] right-0">
+              <div
+                v-for="block in blocksFor(room)"
+                :key="`block-${block.id}`"
+                class="blocked pointer-events-auto absolute top-1/2 flex h-8 -translate-y-1/2 items-center overflow-hidden rounded-xs px-2 text-xs font-medium text-ink ring-1 ring-gray-400"
+                :style="barStyle(block.from, addDays(block.to, 1))"
+                :title="blockTitle(block)"
+              >
+                <span class="truncate">Blocked: {{ block.reason }}</span>
+              </div>
+              <!-- Until the bookings are in, a room must not look free. -->
+              <span v-if="bookingsState === 'loading' && !blocksFor(room).length" class="loading absolute top-1/2 h-8 -translate-y-1/2" :style="loadingBar(index + 1)" aria-hidden="true" />
               <button
                 v-for="booking in bookingsFor(room)"
                 :key="booking.id"
                 type="button"
                 class="pointer-events-auto absolute top-1/2 flex h-8 -translate-y-1/2 items-center overflow-hidden rounded-xs px-2 text-left text-xs font-medium shadow-sm ring-1 ring-black/5 hover:brightness-110"
                 :class="barClass(booking.status)"
-                :style="barStyle(booking)"
-                :title="`${booking.guest} · ${booking.ref}`"
+                :style="barStyle(booking.arrival, stayEnd(booking))"
+                :title="`${booking.guest} · ${booking.ref}${isUnconfirmed(booking.status) ? ` · ${booking.status}` : ''}`"
                 @click="selected = booking"
               >
                 <span class="truncate">{{ booking.guest }}</span>
@@ -411,25 +610,28 @@ onMounted(load)
           </div>
         </template>
 
-        <div v-if="roomsState === 'loading' && !rooms.length" class="flex justify-center py-14">
-          <Spinner />
+        <div v-if="roomsState === 'error'" class="px-6 py-14 text-center text-sm" role="alert">
+          <p class="font-semibold text-rose-800">The rooms did not load.</p>
+          <p class="mt-1 text-muted">{{ roomsError }}</p>
+          <button type="button" class="mt-4 rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="loadRooms">Try again</button>
         </div>
-        <p v-else-if="roomsState === 'error'" class="px-6 py-12 text-center text-sm text-rose-800">{{ roomsError }}</p>
-        <p v-else-if="!rooms.length" class="px-6 py-12 text-center text-sm text-muted">No rooms yet. Add them under Hotel configuration → Rooms.</p>
+        <p v-else-if="planReady && !rooms.length" class="px-6 py-12 text-center text-sm text-muted">No rooms yet. Add them under Hotel configuration → Rooms.</p>
       </div>
     </div>
 
     <div class="mt-4 flex flex-wrap items-center gap-4 text-xs text-muted">
       <span class="inline-flex items-center gap-2"><span class="h-3 w-3 rounded bg-brand" /> Confirmed</span>
+      <span class="inline-flex items-center gap-2"><span class="h-3 w-3 rounded bg-amber-100 ring-1 ring-amber-300" /> Not confirmed</span>
       <span class="inline-flex items-center gap-2"><span class="h-3 w-3 rounded bg-emerald-700" /> Checked in</span>
       <span class="inline-flex items-center gap-2"><span class="h-3 w-3 rounded bg-gray-200" /> Checked out</span>
-      <span v-if="bookingsState === 'loading'" class="inline-flex items-center gap-2"><Spinner size="sm" /> Loading bookings…</span>
-      <span v-else-if="bookingsState === 'error'" class="text-rose-800">{{ bookingsError }}</span>
+      <span class="inline-flex items-center gap-2"><span class="blocked h-3 w-3 rounded ring-1 ring-gray-400" /> Blocked</span>
+      <span v-if="inventoryError" class="text-rose-800">Prices and unassigned counts did not load: {{ inventoryError }}</span>
+      <span class="inline-flex items-center gap-2"><span class="font-semibold text-brand">1,200</span> Season price</span>
       <span class="ml-auto">Click a booking to see its details.</span>
     </div>
   </section>
 
-  <div v-if="showAutoAssign" class="fixed inset-0 z-30 bg-ink/40" aria-hidden="true" @click="showAutoAssign = false" />
+  <div v-if="showAutoAssign" class="fixed inset-0 z-30 bg-ink/40" aria-hidden="true" />
   <aside
     v-if="showAutoAssign"
     class="fixed inset-y-0 right-0 z-40 flex w-full max-w-sm flex-col bg-white shadow-2xl ring-1 ring-brand-line"
@@ -445,7 +647,7 @@ onMounted(load)
       <button
         type="button"
         aria-label="Close"
-        class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+        class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
         @click="showAutoAssign = false"
       >
         <Icon name="xmark" />
@@ -475,12 +677,23 @@ onMounted(load)
         </p>
       </template>
 
-      <template v-else>
+      <template v-else-if="!unconfirmedArrivals.length">
         <p class="text-sm text-ink">Every arrival for this day already has a room.</p>
         <p class="mt-3 text-xs text-muted">
           Rooms are matched to each guest's type and preferences. Assigning places them now; "Review" flags a choice worth a second look.
         </p>
       </template>
+
+      <section v-if="!anyLoading && unconfirmedArrivals.length" :class="{ 'mt-6': arrivalPlan.length }">
+        <h3 class="text-sm font-semibold text-ink">Not confirmed yet</h3>
+        <p class="mt-1 text-sm text-muted">Confirm these in Bookings before giving them a room.</p>
+        <ul class="mt-2 divide-y divide-brand-line">
+          <li v-for="booking in unconfirmedArrivals" :key="booking.id" class="py-3 text-sm">
+            <p class="font-semibold text-ink">{{ booking.guest }}</p>
+            <p class="mt-1 text-muted">{{ booking.ref }} · {{ booking.room }} · {{ booking.status }}</p>
+          </li>
+        </ul>
+      </section>
     </div>
 
     <footer class="flex items-center justify-end gap-2 border-t border-brand-line bg-gray-50 px-6 py-4">
@@ -494,13 +707,13 @@ onMounted(load)
       >
         {{ assigning ? 'Assigning…' : 'Assign suggested rooms' }}
       </button>
-      <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="showAutoAssign = false">
+      <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="showAutoAssign = false">
         Close
       </button>
     </footer>
   </aside>
 
-  <div v-if="selected" class="fixed inset-0 z-30 bg-ink/40" aria-hidden="true" @click="selected = null" />
+  <div v-if="selected" class="fixed inset-0 z-30 bg-ink/40" aria-hidden="true" />
   <aside
     v-if="selected"
     class="fixed inset-y-0 right-0 z-40 flex w-full max-w-sm flex-col bg-white shadow-2xl ring-1 ring-brand-line"
@@ -516,7 +729,7 @@ onMounted(load)
       <button
         type="button"
         aria-label="Close"
-        class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+        class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
         @click="selected = null"
       >
         <Icon name="xmark" />
@@ -540,12 +753,16 @@ onMounted(load)
         </div>
       </dl>
 
+      <p v-if="isUnconfirmed(selected.status)" class="rounded-sm bg-amber-50 p-4 text-sm text-amber-900 ring-1 ring-amber-300">
+        This booking is not confirmed yet. Open it in Bookings to confirm it.
+      </p>
+
       <div class="grid grid-cols-2 gap-2">
         <button
           type="button"
           :disabled="selected.status !== 'Checked In'"
           :title="selected.status !== 'Checked In' ? 'Only a guest who is in house can move rooms' : undefined"
-          class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+          class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
           @click="moveOpen = true"
         >
           Move room
@@ -573,7 +790,7 @@ onMounted(load)
           <button
             type="button"
             :disabled="timesSaving"
-            class="rounded-xs bg-white px-3 py-2 text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+            class="rounded-xs bg-white px-3 py-2 text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
             @click="saveTimes"
           >
             {{ timesSaving ? 'Saving…' : 'Set' }}
@@ -587,7 +804,7 @@ onMounted(load)
       <button type="button" disabled title="Opening reservations is not built yet" class="inline-flex items-center gap-2 text-sm text-brand disabled:cursor-not-allowed disabled:opacity-50">
         Open reservation
       </button>
-      <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="selected = null">
+      <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="selected = null">
         Close
       </button>
     </footer>
@@ -602,3 +819,29 @@ onMounted(load)
     @transferred="onRoomMoved"
   />
 </template>
+
+<style scoped>
+/* Stripes set a blocked room apart from a booking without relying on colour. */
+.blocked {
+  background-image: repeating-linear-gradient(45deg, #e5e7eb 0 6px, #f9fafb 6px 12px);
+}
+
+/* A placeholder for something still loading. Pale purple, since grey bars mean checked out. */
+.loading {
+  border-radius: 2px;
+  background-color: var(--color-brand-line);
+  animation: loading 1.4s ease-in-out infinite;
+}
+
+@keyframes loading {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loading {
+    animation: none;
+  }
+}
+</style>

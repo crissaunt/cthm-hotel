@@ -56,7 +56,7 @@ onMounted(() => dialogEl.value?.focus())
           <button
             type="button"
             aria-label="Close"
-            class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+            class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
             @click="emit('close')"
           >
             <Icon name="xmark" />
@@ -172,8 +172,11 @@ onMounted(() => dialogEl.value?.focus())
           I certify the details above are correct and agree to the hotel's policies on check-out time, damage to property and applicable taxes.
         </p>
         <div class="mt-8 grid grid-cols-2 gap-8 text-center text-xs text-muted">
-          <div class="border-t border-ink/40 pt-2">Guest signature</div>
-          <div class="border-t border-ink/40 pt-2">Front desk (name and sign)</div>
+          <div class="flex flex-col justify-end">
+            <img v-if="detail.card_signature?.image" :src="detail.card_signature.image" alt="The guest's signature" class="mx-auto h-16 max-w-full object-contain" />
+            <div class="border-t border-ink/40 pt-2">Guest signature</div>
+          </div>
+          <div class="flex flex-col justify-end"><div class="border-t border-ink/40 pt-2">Front desk (name and sign)</div></div>
         </div>
       </div>
     </div>

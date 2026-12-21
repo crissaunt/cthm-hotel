@@ -58,6 +58,9 @@ function detailStay(int $propertyId, int $typeId, bool $withDeposit = true): int
         'updated_at' => now(),
     ]);
 
+    // The room night the audit posted, which the folio total already includes.
+    DB::table('folio_charges')->insert(['folio_id' => $folioId, 'reservation_id' => $reservationId, 'posting_date' => '2026-12-11', 'stay_date' => '2026-12-11', 'charge_type' => 'Room', 'entry_kind' => 'Charge', 'amount' => 2700, 'gst_amount' => 135, 'total' => 2835, 'created_at' => now(), 'updated_at' => now()]);
+
     if ($withDeposit) {
         DB::table('folio_payments')->insert([
             'folio_id' => $folioId,

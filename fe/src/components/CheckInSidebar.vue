@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { api, errorMessage } from '@/lib/api'
+import { api, errorMessage, fieldErrors } from '@/lib/api'
+import { can } from '@/lib/session'
 import {
   GENDERS,
   ID_TYPES,
@@ -10,17 +11,21 @@ import {
   formatMoney,
   requestKey,
   shortDate,
+  type MoneyDraft,
   type ReservationDetail,
+  type SignatureDraft,
 } from '@/lib/reservation-detail'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
+import CardSignature from '@/components/CardSignature.vue'
+import MoneyFields from '@/components/MoneyFields.vue'
+import PayerForm from '@/components/PayerForm.vue'
 import RegistrationCardDialog from '@/components/RegistrationCardDialog.vue'
-import RoomTransferDialog from '@/components/RoomTransferDialog.vue'
 
 const props = defineProps<{ propertyId: number; detail: ReservationDetail; currency: string }>()
 const emit = defineEmits<{ close: []; changed: []; 'checked-in': [] }>()
 
-/** Keep in step with CheckInDetailsController::syncOccupants (max 19 extra guests). */
+/** Keep in step with CheckInDetailsController::syncOccupants: used when the room type has no limit set. */
 const MAX_OCCUPANTS = 19
 
 interface OccupantRow {
@@ -46,34 +51,35 @@ const steps: { key: StepKey; label: string }[] = [
 
 const current = ref<ReservationDetail>(props.detail)
 const stepIndex = ref(0)
+const furthest = ref(0)
+watch(stepIndex, (index) => {
+  furthest.value = Math.max(furthest.value, index)
+})
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 const cardOpen = ref(false)
-const cardViewed = ref(false)
-const transferOpen = ref(false)
+const signature = ref<SignatureDraft | null>(null)
+// Set when the guests or the room changed after signing, so the signature no longer covers what the card says.
+const signatureDropped = ref(false)
+const signed = computed(() => signature.value !== null || current.value.card_signature !== null)
 
 // Focus stays in the sidebar, also after a dialog on top of it closes, so Esc keeps working.
 const panelEl = ref<HTMLElement | null>(null)
 onMounted(() => panelEl.value?.focus())
-watch([cardOpen, transferOpen], ([card, transfer]) => {
-  if (!card && !transfer) nextTick(() => panelEl.value?.focus())
+watch(cardOpen, (open) => {
+  if (!open) nextTick(() => panelEl.value?.focus())
 })
 
 const identity = ref({ phone: '', email: '', nationality: '', id_type: '', id_number: '' })
 const rows = ref<OccupantRow[]>([])
 const chargesAllowed = ref(true)
-const depositAmount = ref(0)
-const depositMode = ref<string>(PAYMENT_MODES[0] ?? 'Cash')
-const depositReference = ref('')
-const depositNeedsReference = computed(() => MODES_NEEDING_REFERENCE.includes(depositMode.value))
 
 const base = () => `/properties/${props.propertyId}/reservations/${current.value.id}`
 const money = (amount: number) => formatMoney(amount, props.currency)
 const currentKey = computed<StepKey>(() => steps[stepIndex.value]?.key ?? 'guest')
 const isLast = computed(() => stepIndex.value === steps.length - 1)
-const hasRoom = computed(() => Boolean(current.value.room.number))
-const balance = computed(() => current.value.folio?.balance ?? 0)
+const hasRoom = computed(() => chosenRoom.value !== null)
 
 const inputClass = 'w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line'
 const primaryButton =
@@ -85,7 +91,9 @@ function ageOrNull(value: number | null): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
-function syncForms() {
+// The guests are kept here while the check-in is filled in, and saved with it at the end. They are read from the booking
+// once, so saving another step never clears what has been typed.
+function syncGuests() {
   const detail = current.value
   identity.value = {
     phone: detail.guest.phone ?? '',
@@ -102,17 +110,27 @@ function syncForms() {
     id_type: occupant.id_type ?? '',
     id_number: occupant.id_number ?? '',
   }))
+  savedGuests = JSON.stringify([identity.value, rows.value])
+}
+
+let savedGuests = ''
+const guestsChanged = () => JSON.stringify([identity.value, rows.value]) !== savedGuests
+
+function syncForms() {
+  const detail = current.value
   chargesAllowed.value = detail.room_charges_allowed
-  depositAmount.value = Math.max(detail.required_deposit - detail.security_deposit.held, 0)
 }
 
 watch(
   () => props.detail,
   (value) => {
+    const sameStay = value.id === current.value.id
     current.value = value
+    if (!sameStay) syncGuests()
     syncForms()
   },
 )
+syncGuests()
 syncForms()
 
 async function reload() {
@@ -138,7 +156,8 @@ async function save(action: () => Promise<unknown>, done: string) {
   }
 }
 
-// Free rooms of the booked type for the whole stay, offered on the Room step while no room is assigned.
+// The room is picked from a list and saved with the check-in at the end. The list is the room already assigned, if there is
+// one, then every other free room of the booked type for the whole stay.
 interface FreeRoom {
   id: number
   number: string
@@ -146,13 +165,24 @@ interface FreeRoom {
 }
 const freeRooms = ref<FreeRoom[]>([])
 const freeRoomsLoading = ref(false)
-const pickedRoomId = ref<number | null>(null)
+const pickedRoom = ref<number | 'assigned' | null>(props.detail.room.number ? 'assigned' : null)
 
-async function loadFreeRooms() {
+const chosenRoom = computed<{ id: number | null; number: string; housekeeping: string | null } | null>(() => {
+  const assigned = current.value.room
+  if (pickedRoom.value === 'assigned') return assigned.number ? { id: null, number: assigned.number, housekeeping: assigned.housekeeping } : null
+  return freeRooms.value.find((room) => room.id === pickedRoom.value) ?? null
+})
+
+/** Dirty rooms are listed so staff can see them, but a guest cannot move in. Keep in step with App\Support\RoomReadiness. */
+const notReady = (housekeeping: string | null) => ['Dirty', 'Out of Order'].includes(housekeeping ?? '')
+
+async function loadRooms() {
   freeRoomsLoading.value = true
   try {
-    const res = await api.get<{ data: FreeRoom[] }>(`${base()}/room-transfer-options`)
-    freeRooms.value = res.data.data
+    const [rooms] = await Promise.all([api.get<{ data: FreeRoom[] }>(`${base()}/room-transfer-options`), reload()])
+    freeRooms.value = rooms.data.data
+    // The picked room may have been taken by someone else since.
+    if (chosenRoom.value === null) pickedRoom.value = current.value.room.number ? 'assigned' : null
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
@@ -160,32 +190,32 @@ async function loadFreeRooms() {
   }
 }
 
-watch(
-  [currentKey, hasRoom],
-  ([key, room]) => {
-    if (key === 'room' && !room) void loadFreeRooms()
-  },
-  { immediate: true },
-)
-
-async function assignPickedRoom() {
-  const roomId = pickedRoomId.value
-  if (roomId === null) return
-  const room = freeRooms.value.find((option) => option.id === roomId)
-  await save(
-    () =>
-      api.post(`/properties/${props.propertyId}/reservations/room-assignments`, {
-        assignments: [{ reservation_id: current.value.id, room_id: roomId }],
-      }),
-    `Room ${room?.number ?? ''} assigned`,
-  )
-  pickedRoomId.value = null
-}
+watch(currentKey, (key) => {
+  if (key === 'room') void loadRooms()
+})
 
 function next() {
   error.value = ''
   notice.value = ''
   if (stepIndex.value < steps.length - 1) stepIndex.value++
+}
+
+// Continue saves what the step holds, then opens the next one.
+const payerForm = ref<InstanceType<typeof PayerForm> | null>(null)
+
+async function continueStep() {
+  if (currentKey.value === 'pays' && payerForm.value?.dirty) {
+    if (!(await payerForm.value.save())) return
+    try {
+      // The next steps and the summary show the saved payer, so wait for it.
+      await reload()
+    } catch (e) {
+      error.value = errorMessage(e)
+      return
+    }
+  }
+  if (currentKey.value === 'deposit' && !(await recordMoney())) return
+  next()
 }
 
 function back() {
@@ -194,20 +224,34 @@ function back() {
   if (stepIndex.value > 0) stepIndex.value--
 }
 
+/** Every step up to the first unfinished one can be opened, and only once the steps before it have been seen. */
+function canOpen(index: number): boolean {
+  return index <= stepIndex.value || (index <= furthest.value && steps.slice(0, index).every((step) => missing.value[step.key].length === 0))
+}
+
 function goTo(index: number) {
+  if (!canOpen(index)) return
   error.value = ''
   notice.value = ''
   stepIndex.value = index
 }
 
 // Guest and IDs
+// The main guest takes one of the room's places.
+const maxOccupants = computed(() =>
+  current.value.room.capacity === null ? MAX_OCCUPANTS : Math.max(Math.min(current.value.room.capacity - 1, MAX_OCCUPANTS), 0),
+)
 const listedPeople = computed(() => 1 + rows.value.length)
 const unlistedAdults = computed(() => Math.max(current.value.stay.adults - listedPeople.value, 0))
+const hasId = computed(() => identity.value.id_number.trim() !== '')
+const ADULT_AGE = 18
 const missingIdNames = computed(() => {
   const names: string[] = []
-  if (!current.value.id_on_file) names.push(current.value.guest.name)
+  if (!hasId.value) names.push(current.value.guest.name)
   for (const row of rows.value) {
-    if (row.full_name.trim() !== '' && row.id_number.trim() === '') names.push(row.full_name.trim())
+    // Children are not asked for an ID.
+    const child = ageOrNull(row.age) !== null && Number(row.age) < ADULT_AGE
+    if (!child && row.full_name.trim() !== '' && row.id_number.trim() === '') names.push(row.full_name.trim())
   }
   return names
 })
@@ -220,22 +264,49 @@ const idWarning = computed(() => {
 })
 const idsDone = computed(() => idWarning.value === '')
 
-function saveIdentity() {
-  return save(
-    () =>
-      api.patch(`${base()}/identity`, {
-        phone: identity.value.phone || null,
-        email: identity.value.email || null,
-        nationality: identity.value.nationality || null,
-        id_type: identity.value.id_type || null,
-        id_number: identity.value.id_number || null,
-      }),
-    'Guest details saved.',
-  )
+// The card shows the guests and the room, so a change to either needs a new signature.
+watch([identity, rows, () => chosenRoom.value?.number], () => {
+  if (signature.value === null) return
+  signature.value = null
+  signatureDropped.value = true
+}, { deep: true })
+watch(signature, (value) => {
+  if (value !== null) signatureDropped.value = false
+})
+
+// What the registration card shows: the booking with the guests as typed, before they are saved.
+const cardDetail = computed<ReservationDetail>(() => ({
+  ...current.value,
+  guest: { ...current.value.guest, phone: identity.value.phone || null, email: identity.value.email || null },
+  id_on_file: hasId.value,
+  occupants: typedOccupants(),
+  room: { ...current.value.room, number: chosenRoom.value?.number ?? null, housekeeping: chosenRoom.value?.housekeeping ?? null },
+  card_signature: signature.value ? { ...signature.value, by: null, at: '' } : current.value.card_signature,
+}))
+
+function typedOccupants() {
+  return rows.value.map((row) => ({
+    full_name: row.full_name.trim(),
+    age: ageOrNull(row.age),
+    gender: row.gender || null,
+    nationality: row.nationality || null,
+    id_type: row.id_type || null,
+    id_number: row.id_number.trim() || null,
+  }))
+}
+
+function typedIdentity() {
+  return {
+    phone: identity.value.phone.trim() || null,
+    email: identity.value.email.trim() || null,
+    nationality: identity.value.nationality.trim() || null,
+    id_type: identity.value.id_type || null,
+    id_number: identity.value.id_number.trim() || null,
+  }
 }
 
 function addOccupant() {
-  if (rows.value.length >= MAX_OCCUPANTS) return
+  if (rows.value.length >= maxOccupants.value) return
   rows.value.push({ full_name: '', age: null, gender: '', nationality: '', id_type: '', id_number: '' })
 }
 
@@ -243,69 +314,68 @@ function removeOccupant(index: number) {
   rows.value.splice(index, 1)
 }
 
-function saveOccupants() {
-  if (rows.value.some((row) => row.full_name.trim() === '')) {
-    error.value = 'Enter a name for every guest you added, or remove the empty row.'
-    return
-  }
-  return save(
-    () =>
-      api.put(`${base()}/occupants`, {
-        occupants: rows.value.map((row) => ({
-          full_name: row.full_name.trim(),
-          age: ageOrNull(row.age),
-          gender: row.gender || null,
-          nationality: row.nationality || null,
-          id_type: row.id_type || null,
-          id_number: row.id_number || null,
-        })),
-      }),
-    'Guests saved.',
-  )
-}
 
 // Room
-const housekeepingLabel = computed(() => current.value.room.housekeeping ?? 'Status unknown')
-const housekeepingClean = computed(() => current.value.room.housekeeping === 'Clean')
-// Keep in step with App\Support\RoomReadiness: a guest cannot move into a dirty or out-of-order room.
-const roomNotReady = computed(() => ['Dirty', 'Out of Order'].includes(current.value.room.housekeeping ?? ''))
+const roomNotReady = computed(() => notReady(chosenRoom.value?.housekeeping ?? null))
 
 // Deposit and advance
 const requiredDeposit = computed(() => current.value.required_deposit)
 const heldDeposit = computed(() => current.value.security_deposit.held)
+// Cash stays in the cashbox at the desk until the deposit is settled.
+const cashTaken = computed(() =>
+  current.value.security_deposit.transactions.some((entry) => entry.kind === 'Collect' && entry.mode === 'Cash' && !entry.reversed),
+)
 const depositMet = computed(() => heldDeposit.value >= requiredDeposit.value)
 
-// A retry of the same deposit reuses its key, so a double click or a lost reply cannot take the money twice.
-// Changing the amount, mode or reference starts a new deposit with a new key.
-let depositAttempt: { key: string; signature: string } | null = null
+// The deposit and the advance are typed here and recorded together when staff press Continue.
+const blankMoney = (amount: number | '' = ''): MoneyDraft => ({ amount, mode: PAYMENT_MODES[0] ?? 'Cash', reference: '' })
+const deposit = ref<MoneyDraft>(blankMoney(can('deposits.collect') && !depositMet.value ? requiredDeposit.value - heldDeposit.value : ''))
+const advance = ref<MoneyDraft>(blankMoney())
 
-function collectDeposit() {
-  const signature = [depositMode.value, depositAmount.value, depositReference.value.trim()].join('|')
-  if (depositAttempt === null || depositAttempt.signature !== signature) {
-    depositAttempt = { key: requestKey(), signature }
+const typed = (draft: MoneyDraft) => Math.max(Number(draft.amount) || 0, 0)
+const complete = (draft: MoneyDraft) => typed(draft) === 0 || !MODES_NEEDING_REFERENCE.includes(draft.mode) || draft.reference.trim() !== ''
+const takingNow = computed(() => typed(deposit.value) + typed(advance.value))
+/** Typed by staff and not recorded: the amount suggested for a missing deposit does not count. */
+const moneyPending = computed(() => typed(advance.value) + (depositMet.value ? typed(deposit.value) : 0))
+const stillToPay = computed(() => current.value.payer.expected.guest)
+
+// A retry of the same amount reuses its key, so a double click or a lost reply cannot take the money twice.
+const attempts: Record<string, { key: string; signature: string }> = {}
+
+async function post(path: 'security-deposit' | 'advance', draft: MoneyDraft) {
+  const body = { mode: draft.mode, amount: typed(draft), reference: draft.reference.trim() || null }
+  const signature = JSON.stringify(body)
+  const attempt = attempts[path]?.signature === signature ? attempts[path] : { key: requestKey(), signature }
+  attempts[path] = attempt
+  await api.post(`${base()}/${path}`, body, { headers: { 'Idempotency-Key': attempt.key } })
+  delete attempts[path]
+}
+
+/** Records what was typed on the deposit step. Each amount is cleared once it is in, so a retry sends only the rest. */
+async function recordMoney(): Promise<boolean> {
+  if (takingNow.value === 0) return true
+  busy.value = true
+  error.value = ''
+  try {
+    if (typed(deposit.value) > 0) {
+      await post('security-deposit', deposit.value)
+      deposit.value = blankMoney()
+    }
+    if (typed(advance.value) > 0) {
+      await post('advance', advance.value)
+      advance.value = blankMoney()
+    }
+    await reload()
+    if (depositMet.value) return true
+    deposit.value = blankMoney(requiredDeposit.value - heldDeposit.value)
+    notice.value = 'Recorded. The deposit is not complete yet: take the rest to go on.'
+    return false
+  } catch (e) {
+    error.value = errorMessage(e)
+    return false
+  } finally {
+    busy.value = false
   }
-  const key = depositAttempt.key
-
-  return save(
-    () =>
-      api
-        .post(
-          `${base()}/security-deposit`,
-          {
-            mode: depositMode.value,
-            amount: depositAmount.value,
-            reference: depositReference.value.trim() || null,
-          },
-          { headers: { 'Idempotency-Key': key } },
-        )
-        .then((res) => {
-          // Taken: the next deposit, even with the same figures, is a new one.
-          depositAttempt = null
-          depositReference.value = ''
-          return res
-        }),
-    'Security deposit recorded.',
-  )
 }
 
 // Charges to the room
@@ -331,29 +401,51 @@ const summary = computed<SummaryItem[]>(() => [
     key: 'guest',
     label: 'Guest and IDs',
     done: idsDone.value,
-    note: idsDone.value ? 'IDs recorded' : `ID still needed for ${idWarning.value}`,
+    note: idsDone.value ? 'IDs entered' : `No ID for ${idWarning.value}. Reason: ${idWaiverReason.value.trim() || 'none given'}`,
     blocking: false,
   },
-  { key: 'pays', label: 'Who pays', done: true, note: 'Guest pays', blocking: false },
+  {
+    key: 'pays',
+    label: 'Who pays',
+    done: current.value.payer.suggested === null,
+    note:
+      current.value.payer.suggested !== null
+        ? `Booking names ${current.value.payer.suggested.name}, not confirmed yet`
+        : current.value.payer.kind === 'guest'
+          ? 'Guest pays'
+          : `${current.value.payer.name} pays for the room`,
+    blocking: false,
+  },
   {
     key: 'room',
     label: 'Room',
     done: hasRoom.value,
-    note: hasRoom.value ? `Room ${current.value.room.number}` : 'No room assigned',
+    note: chosenRoom.value ? `Room ${chosenRoom.value.number}` : 'No room assigned',
     blocking: true,
   },
   {
     key: 'deposit',
     label: 'Deposit and advance',
-    done: depositMet.value,
-    note: depositMet.value ? `Held ${money(heldDeposit.value)}` : 'Security deposit not collected',
+    done: depositMet.value && moneyPending.value === 0,
+    note:
+      moneyPending.value > 0
+        ? `${money(moneyPending.value)} typed but not recorded. Go to the step and press Continue`
+        : depositMet.value
+          ? `Held ${money(heldDeposit.value)}, advance ${money(current.value.payment.advance)}`
+          : 'Security deposit not collected',
     blocking: false,
   },
   {
     key: 'card',
     label: 'Registration card',
-    done: cardViewed.value,
-    note: cardViewed.value ? 'Card opened' : 'Card not opened yet',
+    done: signed.value,
+    note: signatureDropped.value
+      ? 'Details changed after signing. Ask the guest to sign again'
+      : !signed.value
+        ? 'Not signed yet'
+        : (signature.value ?? current.value.card_signature)?.method === 'screen'
+          ? 'Signed on screen'
+          : 'Signed on the printed card',
     blocking: false,
   },
   {
@@ -365,22 +457,84 @@ const summary = computed<SummaryItem[]>(() => [
   },
 ])
 
-const itemsLeftForLater = computed(() => summary.value.filter((item) => !item.done && !item.blocking).length)
+// A missing ID, or an adult who is not listed yet, needs a reason that stays on the booking.
+const idWaiverReason = ref('')
+const idReasonNeeded = computed(() => !idsDone.value && idWaiverReason.value.trim() === '')
 
-const checkInLabel = computed(() => {
-  if (!hasRoom.value) return 'Assign a room to check in'
-  if (roomNotReady.value) return `Room ${current.value.room.number} is not clean yet`
-  const room = `Room ${current.value.room.number}`
-  return itemsLeftForLater.value > 0 ? `Check in to ${room}, finish later` : `Check in to ${room}`
+/** What each step still needs before the next one opens, in the words shown to staff. */
+const missing = computed<Record<StepKey, string[]>>(() => {
+  const guest: string[] = []
+  const email = identity.value.email.trim()
+  if (identity.value.phone.trim() === '' && email === '') guest.push('phone or email')
+  if (email !== '' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) guest.push('a valid email')
+  if (identity.value.nationality.trim() === '') guest.push('nationality')
+  if (hasId.value && identity.value.id_type === '') guest.push('ID type')
+  rows.value.forEach((row, index) => {
+    const who = `Guest ${index + 2}`
+    if (row.full_name.trim() === '') guest.push(`${who}'s name`)
+    if (ageOrNull(row.age) === null) guest.push(`${who}'s age`)
+    if (row.id_number.trim() !== '' && row.id_type === '') guest.push(`${who}'s ID type`)
+  })
+  if (idReasonNeeded.value) guest.push(`ID for ${idWarning.value}, or a reason`)
+
+  const room: string[] = []
+  if (!hasRoom.value) room.push('a room')
+  else if (roomNotReady.value) room.push('a clean room')
+
+  // Staff who may not take deposits are not held up by one.
+  const money: string[] = []
+  if (!depositMet.value && can('deposits.collect')) money.push('the security deposit')
+  if (moneyPending.value > 0) money.push('Continue pressed, to record the amount typed')
+
+  return { guest, pays: [], room, deposit: money, card: signed.value ? [] : ['the guest\'s signature'], charges: [], summary: [] }
 })
 
+/** What stops the Continue button. The deposit step finishes by pressing it, so an amount typed there is enough. */
+const neededNow = computed(() => {
+  if (currentKey.value !== 'deposit') return missing.value[currentKey.value]
+  const needed: string[] = []
+  if (!depositMet.value && can('deposits.collect') && typed(deposit.value) === 0) needed.push('the security deposit')
+  if (!complete(deposit.value) || !complete(advance.value)) needed.push('a reference number')
+  return needed
+})
+const unfinished = computed(() => steps.find((step) => missing.value[step.key].length > 0) ?? null)
+
+const checkInLabel = computed(() => {
+  if (!hasRoom.value) return 'Choose a room to check in'
+  if (roomNotReady.value) return `Room ${chosenRoom.value?.number} is not clean yet`
+  if (unfinished.value) return `Finish "${unfinished.value.label}" first`
+  const room = `Room ${chosenRoom.value?.number}`
+  return `Check in to ${room}`
+})
+
+// Closing drops the guests typed so far, so the first try only warns.
+const closeWarning = ref(false)
+function requestClose() {
+  if (guestsChanged() || moneyPending.value > 0 || signature.value !== null || typeof pickedRoom.value === 'number') {
+    closeWarning.value = true
+    return
+  }
+  emit('close')
+}
+
 async function checkIn() {
+  if (unfinished.value) return
   busy.value = true
   error.value = ''
   try {
-    await api.post(`${base()}/check-in`)
+    await api.post(`${base()}/check-in`, {
+      room_id: chosenRoom.value?.id ?? null,
+      id_waiver_reason: idsDone.value ? null : idWaiverReason.value.trim(),
+      identity: typedIdentity(),
+      occupants: typedOccupants(),
+      signature: signature.value,
+    })
     emit('checked-in')
   } catch (e) {
+    // A problem with the guests is fixed on their step.
+    if (Object.keys(fieldErrors(e)).some((field) => /^(identity|occupants|guest$)/.test(field))) goTo(0)
+    else if (fieldErrors(e).room_id) goTo(steps.findIndex((step) => step.key === 'room'))
+    else if (fieldErrors(e)['signature.image']) goTo(steps.findIndex((step) => step.key === 'card'))
     error.value = errorMessage(e)
   } finally {
     busy.value = false
@@ -388,33 +542,29 @@ async function checkIn() {
 }
 
 function openCard() {
-  cardViewed.value = true
   cardOpen.value = true
 }
 
-function onTransferred() {
-  transferOpen.value = false
-  void reload()
-}
 </script>
 
 <template>
-  <div class="fixed inset-0 z-40 bg-ink/40" aria-hidden="true" @click="emit('close')" />
+  <!-- A click outside does not close the check-in, so a stray click cannot lose what was typed. -->
+  <div class="fixed inset-0 z-40 bg-ink/40" aria-hidden="true" />
 
   <aside
     ref="panelEl"
     tabindex="-1"
-    class="fixed inset-y-0 right-0 z-50 flex w-full max-w-2xl flex-col bg-white shadow-xl outline-none"
+    class="fixed inset-y-0 right-0 z-50 flex w-full max-w-6xl flex-col bg-white shadow-xl outline-none"
     role="dialog"
     aria-modal="true"
     aria-labelledby="check-in-title"
-    @keydown.esc="!cardOpen && !transferOpen && emit('close')"
+    @keydown.esc="!cardOpen && requestClose()"
   >
     <header class="flex items-start justify-between gap-4 border-b border-brand-line px-6 py-4">
       <div class="min-w-0">
         <h2 id="check-in-title" class="text-lg font-semibold text-ink">Check in {{ current.guest.name }}</h2>
         <p class="text-sm text-muted">
-          {{ current.room.type }}{{ current.room.number ? ` · Room ${current.room.number}` : ' · no room yet' }} ·
+          {{ current.room.type }}{{ chosenRoom ? ` · Room ${chosenRoom.number}` : ' · no room yet' }} ·
           {{ shortDate(current.stay.arrival) }} → {{ shortDate(current.stay.departure) }} ·
           {{ current.stay.adults }} adult{{ current.stay.adults === 1 ? '' : 's' }}
         </p>
@@ -422,8 +572,8 @@ function onTransferred() {
       <button
         type="button"
         aria-label="Close"
-        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
-        @click="emit('close')"
+        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xs text-muted hover:bg-gray-200 cursor-pointer hover:text-ink"
+        @click="requestClose"
       >
         <Icon name="xmark" />
       </button>
@@ -433,7 +583,7 @@ function onTransferred() {
       <li v-for="(item, index) in steps" :key="item.key">
         <button
           type="button"
-          class="flex items-center gap-2 rounded-full px-3 py-1 ring-1"
+          class="flex items-center gap-2 rounded-full px-3 py-1 ring-1 disabled:cursor-not-allowed disabled:opacity-60"
           :class="
             index === stepIndex
               ? 'bg-brand text-white ring-brand'
@@ -441,6 +591,7 @@ function onTransferred() {
                 ? 'bg-brand-soft text-brand ring-brand-line'
                 : 'text-muted ring-brand-line'
           "
+          :disabled="!canOpen(index)"
           :aria-current="index === stepIndex ? 'step' : undefined"
           @click="goTo(index)"
         >
@@ -457,16 +608,16 @@ function onTransferred() {
       <!-- 1. Guest and IDs -->
       <template v-if="currentKey === 'guest'">
         <h3 class="text-base font-semibold text-ink">Guest and IDs</h3>
-        <p class="text-sm text-muted">Record the guest's details and ID, then everyone else staying in the room.</p>
+        <p class="text-sm text-muted">Record the guest's details and ID, then everyone else staying in the room. They are saved when you finish the check-in.</p>
 
         <section class="space-y-3 rounded-sm bg-white p-4 ring-1 ring-brand-line">
           <div class="flex items-center justify-between gap-3">
             <p class="font-semibold text-ink">{{ current.guest.name }}</p>
             <span
               class="rounded-full px-2 py-0.5 text-xs font-semibold"
-              :class="current.id_on_file ? 'bg-brand-soft text-brand' : 'bg-red-50 text-red-700'"
+              :class="hasId ? 'bg-brand-soft text-brand' : 'bg-red-50 text-red-700'"
             >
-              {{ current.id_on_file ? 'ID on file' : 'ID missing' }}
+              {{ hasId ? (current.id_on_file ? 'ID on file' : 'ID entered') : 'ID missing' }}
             </span>
           </div>
           <div class="grid gap-3 sm:grid-cols-2">
@@ -495,7 +646,6 @@ function onTransferred() {
             </label>
           </div>
           <div class="flex flex-wrap gap-2">
-            <button type="button" :class="primaryButton" :disabled="busy" @click="saveIdentity">Save guest details</button>
             <button type="button" disabled :class="secondaryButton">Add photo of ID (not built yet)</button>
           </div>
         </section>
@@ -506,12 +656,15 @@ function onTransferred() {
             <button
               type="button"
               :class="secondaryButton"
-              :disabled="rows.length >= MAX_OCCUPANTS"
+              :disabled="rows.length >= maxOccupants"
               @click="addOccupant"
             >
               Add a guest
             </button>
           </div>
+          <p v-if="current.room.capacity !== null" class="text-xs text-muted">
+            This room type holds up to {{ current.room.capacity }} {{ current.room.capacity === 1 ? 'person' : 'people' }}.
+          </p>
 
           <div
             v-for="(row, index) in rows"
@@ -557,101 +710,72 @@ function onTransferred() {
               </label>
             </div>
           </div>
-
-          <button type="button" :class="primaryButton" :disabled="busy" @click="saveOccupants">Save guests</button>
         </section>
 
-        <p v-if="!idsDone" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
-          ID still needed for: {{ idWarning }}.
-        </p>
+        <section v-if="!idsDone" class="space-y-2 rounded-sm bg-amber-50 p-4 ring-1 ring-amber-200">
+          <p class="text-sm font-semibold text-amber-900">ID still needed for: {{ idWarning }}</p>
+          <p class="text-sm text-amber-800">Enter it above, or say why the check-in goes ahead without it.</p>
+          <label class="block text-sm">
+            <span class="text-amber-900">Reason</span>
+            <input v-model="idWaiverReason" type="text" maxlength="255" placeholder="Passport is with the embassy" :class="inputClass" />
+          </label>
+          <p class="text-xs text-amber-800">The reason is kept on the booking with your name and the time.</p>
+        </section>
       </template>
 
       <!-- 2. Who pays -->
       <template v-else-if="currentKey === 'pays'">
         <h3 class="text-base font-semibold text-ink">Who pays</h3>
-        <div class="space-y-2 text-sm">
-          <label class="flex items-center gap-3 rounded-sm bg-white p-3 ring-1 ring-brand-line">
-            <input type="radio" name="payer" value="guest" checked class="accent-brand" />
-            <span class="text-ink">Guest pays</span>
-          </label>
-          <label class="flex items-center gap-3 rounded-sm bg-white p-3 text-muted ring-1 ring-brand-line">
-            <input type="radio" name="payer" value="company" disabled />
-            <span>Company pays (not built yet)</span>
-          </label>
-          <label class="flex items-center gap-3 rounded-sm bg-white p-3 text-muted ring-1 ring-brand-line">
-            <input type="radio" name="payer" value="ota" disabled />
-            <span>Travel agent or OTA pays (not built yet)</span>
-          </label>
-        </div>
-        <dl class="grid grid-cols-1 gap-4 rounded-sm bg-white p-4 text-sm ring-1 ring-brand-line sm:grid-cols-3">
-          <div>
-            <dt class="text-xs text-muted">Stay total</dt>
-            <dd class="font-semibold text-ink">{{ money(current.folio?.total ?? 0) }}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-muted">Paid so far</dt>
-            <dd class="font-semibold text-ink">{{ money(current.folio?.paid ?? 0) }}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-muted">Left to pay</dt>
-            <dd class="font-semibold text-red-700">{{ money(Math.max(balance, 0)) }}</dd>
-          </div>
-        </dl>
+        <PayerForm
+          ref="payerForm"
+          :property-id="propertyId"
+          :reservation-id="current.id"
+          :payer="current.payer"
+          :currency="currency"
+          @saved="reload"
+        />
       </template>
 
       <!-- 3. Room -->
       <template v-else-if="currentKey === 'room'">
         <h3 class="text-base font-semibold text-ink">Room</h3>
-        <div v-if="hasRoom" class="flex flex-wrap items-center justify-between gap-3 rounded-sm bg-white p-4 ring-1 ring-brand-line">
-          <div>
-            <p class="text-sm text-muted">Assigned room</p>
-            <p class="mt-1 text-base font-semibold text-ink">Room {{ current.room.number }}</p>
-            <p class="text-sm text-muted">{{ current.room.type }}</p>
-          </div>
-          <span
-            class="rounded-full px-2 py-0.5 text-xs font-semibold"
-            :class="housekeepingClean ? 'bg-brand-soft text-brand' : 'bg-amber-50 text-amber-800'"
-          >
-            {{ housekeepingLabel }}
-          </span>
-        </div>
-        <div v-else class="space-y-3">
-          <p class="rounded-sm bg-red-50 p-4 text-sm text-red-700 ring-1 ring-red-200">
-            No room is assigned yet. Check-in needs a room. Choose a free room of the booked type below.
-          </p>
-          <p v-if="freeRoomsLoading" class="text-sm text-muted">Loading free rooms…</p>
-          <p v-else-if="!freeRooms.length" class="text-sm text-muted">
-            No free room of this type for the whole stay.
-            <RouterLink to="/front-desk/tape-chart" class="font-semibold text-brand underline">Open the tape chart</RouterLink>
-          </p>
-          <template v-else>
-            <ul class="divide-y divide-brand-line rounded-sm bg-white ring-1 ring-brand-line">
-              <li v-for="room in freeRooms" :key="room.id">
-                <label class="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 text-sm">
-                  <span class="flex items-center gap-3">
-                    <input v-model="pickedRoomId" type="radio" name="checkin-room" :value="room.id" class="h-4 w-4 text-brand focus:ring-brand/30" />
-                    <span class="font-semibold text-ink">Room {{ room.number }}</span>
-                  </span>
-                  <span class="text-xs text-muted">{{ room.housekeeping ?? 'No status' }}</span>
-                </label>
-              </li>
-            </ul>
-            <div>
-              <button type="button" :class="primaryButton" :disabled="busy || pickedRoomId === null" @click="assignPickedRoom">
-                Assign room
-              </button>
-            </div>
-          </template>
-        </div>
-        <p v-if="hasRoom && roomNotReady" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800 ring-1 ring-amber-200">
-          Room {{ current.room.number }} is {{ current.room.housekeeping }}. Mark it clean on Room Status, or change the room, before check-in.
+        <p class="text-sm text-muted">Choose a {{ current.room.type }} room. It is saved when you finish the check-in.</p>
+        <ul v-if="current.room.number || freeRooms.length" class="divide-y divide-brand-line rounded-sm bg-white ring-1 ring-brand-line">
+          <li v-if="current.room.number">
+            <label class="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 text-sm" :class="{ 'bg-brand-soft': pickedRoom === 'assigned' }">
+              <span class="flex items-center gap-3">
+                <input v-model="pickedRoom" type="radio" name="checkin-room" value="assigned" class="h-4 w-4 accent-brand" />
+                <span class="font-semibold text-ink">Room {{ current.room.number }}</span>
+                <span class="text-xs text-muted">Already assigned</span>
+              </span>
+              <span class="text-xs" :class="notReady(current.room.housekeeping) ? 'font-semibold text-amber-800' : 'text-muted'">{{ current.room.housekeeping ?? 'No status' }}</span>
+            </label>
+          </li>
+          <li v-for="room in freeRooms" :key="room.id">
+            <label
+              class="flex items-center justify-between gap-4 px-4 py-3 text-sm"
+              :class="[notReady(room.housekeeping) ? 'cursor-not-allowed opacity-70' : 'cursor-pointer', { 'bg-brand-soft': pickedRoom === room.id }]"
+            >
+              <span class="flex items-center gap-3">
+                <input v-model="pickedRoom" type="radio" name="checkin-room" :value="room.id" :disabled="notReady(room.housekeeping)" class="h-4 w-4 accent-brand" />
+                <span class="font-semibold text-ink">Room {{ room.number }}</span>
+              </span>
+              <span class="text-xs" :class="notReady(room.housekeeping) ? 'font-semibold text-amber-800' : 'text-muted'">{{ room.housekeeping ?? 'No status' }}</span>
+            </label>
+          </li>
+        </ul>
+        <p v-else-if="!freeRoomsLoading" class="rounded-sm bg-red-50 p-4 text-sm text-red-700 ring-1 ring-red-200">
+          No {{ current.room.type }} room is free for the whole stay.
+          <!-- A new tab, so the guests typed so far are kept. -->
+          <RouterLink to="/front-desk/tape-chart" target="_blank" class="font-semibold underline">Open the Room Plan in a new tab</RouterLink>
         </p>
-        <div class="flex flex-wrap gap-2">
-          <button type="button" :class="secondaryButton" :disabled="!hasRoom" @click="transferOpen = true">
-            Change room or upgrade
-          </button>
-        </div>
-        <p class="text-sm text-muted">Changes are limited to a room of the same type. Upgrades need a rate change, which is not built yet.</p>
+        <p v-if="chosenRoom && roomNotReady" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800 ring-1 ring-amber-200">
+          Room {{ chosenRoom.number }} is {{ chosenRoom.housekeeping }}. Choose another room, or ask housekeeping to clean it and refresh the list.
+        </p>
+        <p class="text-sm text-muted">
+          {{ freeRoomsLoading ? 'Loading free rooms…' : 'Only rooms of the booked type are listed.' }}
+          <button v-if="!freeRoomsLoading" type="button" class="font-semibold text-brand hover:underline" @click="loadRooms">Refresh the list</button>
+        </p>
       </template>
 
       <!-- 4. Deposit and advance -->
@@ -668,47 +792,59 @@ function onTransferred() {
           </div>
           <div>
             <dt class="text-xs text-muted">Withheld</dt>
-            <dd class="text-muted">Not built yet</dd>
+            <dd class="font-semibold text-ink">{{ money(current.security_deposit.withheld) }}</dd>
           </div>
           <div>
             <dt class="text-xs text-muted">Refunded</dt>
-            <dd class="text-muted">Not built yet</dd>
+            <dd class="font-semibold text-ink">{{ money(current.security_deposit.refunded) }}</dd>
           </div>
         </dl>
 
-        <section v-if="!depositMet" class="space-y-3 rounded-sm bg-white p-4 ring-1 ring-brand-line">
-          <div class="grid gap-3 sm:grid-cols-3">
-            <label class="block text-sm">
-              <span class="text-muted">Amount</span>
-              <input v-model.number="depositAmount" type="number" min="0" step="0.01" :class="inputClass" />
-            </label>
-            <label class="block text-sm">
-              <span class="text-muted">Paid by</span>
-              <select v-model="depositMode" :class="inputClass">
-                <option v-for="mode in PAYMENT_MODES" :key="mode" :value="mode">{{ mode }}</option>
-              </select>
-            </label>
-            <label class="block text-sm">
-              <span class="text-muted">Reference<span v-if="depositNeedsReference" class="text-red-700"> (required for {{ depositMode }})</span></span>
-              <input v-model="depositReference" type="text" :class="inputClass" />
-            </label>
+        <section class="space-y-3 rounded-sm bg-white p-4 ring-1 ring-brand-line">
+          <div>
+            <h4 class="text-sm font-semibold text-ink">Security deposit</h4>
+            <p class="text-sm text-muted">Held in case of damage or unpaid extras. It is kept apart from the bill and does not count as payment.</p>
           </div>
-          <div class="flex flex-wrap gap-2">
-            <button type="button" :class="primaryButton" :disabled="busy || depositAmount <= 0 || (depositNeedsReference && depositReference.trim() === '')" @click="collectDeposit">
-              Collect deposit
-            </button>
-            <button type="button" disabled :class="secondaryButton">Waive (not built yet)</button>
-          </div>
+          <p v-if="depositMet" class="rounded-xs bg-brand-soft p-3 text-sm text-brand">
+            {{ heldDeposit > 0 ? 'The security deposit is held.' : 'No security deposit is required.' }}<template v-if="cashTaken"> Keep the cash in the cashbox until check-out.</template>
+          </p>
+          <MoneyFields
+            v-if="can('deposits.collect')"
+            v-model="deposit"
+            :property-id="propertyId"
+            :amount-label="depositMet ? 'Extra deposit (optional)' : 'Deposit amount'"
+          />
+          <p v-else class="text-sm text-muted">Your account cannot take a deposit.</p>
+          <p v-if="!depositMet" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+            Continue records the deposit and opens the next step.
+          </p>
         </section>
-        <p v-else class="rounded-xs bg-brand-soft p-3 text-sm text-brand">The security deposit is held.</p>
 
-        <p class="text-sm text-muted">
-          The cashier till is not built yet, so the deposit is recorded in the deposit ledger without a till. It is kept
-          apart from the bill and does not count as payment. Advance paid so far: {{ money(current.folio?.paid ?? 0) }}.
-        </p>
-        <p v-if="!depositMet" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
-          Take the security deposit to continue, or use Skip to move on.
-        </p>
+        <section class="space-y-3 rounded-sm bg-white p-4 ring-1 ring-brand-line">
+          <div>
+            <h4 class="text-sm font-semibold text-ink">Advance payment (optional)</h4>
+            <p class="text-sm text-muted">Money toward the bill, paid before check-out.</p>
+          </div>
+          <dl class="grid grid-cols-3 gap-4 text-sm">
+            <div>
+              <dt class="text-xs text-muted">Stay total</dt>
+              <dd class="font-semibold text-ink">{{ money(current.payer.expected.stay) }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-muted">Advance paid</dt>
+              <dd class="font-semibold text-ink">{{ money(current.payment.advance) }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-muted">{{ stillToPay < 0 ? 'Paid too much' : 'Guest still to pay' }}</dt>
+              <dd class="font-semibold" :class="stillToPay < 0 ? 'text-amber-800' : 'text-ink'">{{ money(Math.abs(stillToPay)) }}</dd>
+            </div>
+          </dl>
+          <MoneyFields v-if="can('folio.post')" v-model="advance" :property-id="propertyId" amount-label="Advance amount" />
+          <p v-else class="text-sm text-muted">Your account cannot record payments.</p>
+          <p v-if="typed(advance) > Math.max(stillToPay, 0)" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+            This is more than the guest still has to pay. Check the amount before you continue.
+          </p>
+        </section>
       </template>
 
       <!-- 5. Registration card -->
@@ -719,14 +855,12 @@ function onTransferred() {
           Open the card to show or print
         </button>
         <div class="space-y-3 rounded-sm bg-white p-4 ring-1 ring-brand-line">
-          <p class="text-sm text-muted">Guest signs here</p>
-          <div class="flex h-24 items-center justify-center rounded-xs bg-gray-50 text-sm text-muted ring-1 ring-brand-line">
-            Signature capture is not built yet
-          </div>
-          <label class="flex items-center gap-3 text-sm text-muted">
-            <input type="checkbox" disabled />
-            The guest signed the printed card (not built yet)
-          </label>
+          <p class="text-sm font-semibold text-ink">Guest signature</p>
+          <p v-if="signatureDropped" role="alert" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+            The guest or room details changed after signing. Show the guest the card again and ask them to sign again.
+          </p>
+          <CardSignature v-model="signature" :saved="current.card_signature" />
+          <p class="text-xs text-muted">The signature is saved when you finish the check-in.</p>
         </div>
       </template>
 
@@ -758,6 +892,9 @@ function onTransferred() {
           </label>
         </div>
         <p class="text-sm text-muted">
+          When charges are blocked, food, minibar, laundry, spa and taxi cannot go on the bill. Hotel charges such as damage still can.
+        </p>
+        <p class="text-sm text-muted">
           Room nights are posted to the folio by night audit ({{ current.stay.nights }}
           {{ current.stay.nights === 1 ? 'night' : 'nights' }}). Extra charges are posted from the billing screen.
         </p>
@@ -780,44 +917,40 @@ function onTransferred() {
             </button>
           </li>
         </ol>
-        <p class="text-sm text-ink">
-          {{ itemsLeftForLater }} item{{ itemsLeftForLater === 1 ? '' : 's' }} left for after check-in.
-        </p>
         <p v-if="!hasRoom" class="rounded-xs bg-red-50 p-3 text-sm text-red-700">
           Check-in needs a room. Go back to the Room step to assign one.
         </p>
       </template>
     </div>
 
+    <div v-if="closeWarning" role="alert" class="flex flex-wrap items-center justify-between gap-3 border-t border-amber-200 bg-amber-50 px-6 py-3 text-sm text-amber-900">
+      <p>What you typed is not saved yet. It will be lost if you close.</p>
+      <div class="flex gap-2">
+        <button type="button" :class="secondaryButton" @click="emit('close')">Close without saving</button>
+        <button type="button" :class="primaryButton" @click="closeWarning = false">Keep going</button>
+      </div>
+    </div>
     <footer class="flex flex-wrap items-center justify-between gap-3 border-t border-brand-line bg-gray-50 px-6 py-4">
       <button v-if="stepIndex > 0" type="button" :class="secondaryButton" @click="back">Back</button>
-      <button v-else type="button" :class="secondaryButton" @click="emit('close')">Close</button>
+      <button v-else type="button" :class="secondaryButton" @click="requestClose">Close</button>
 
-      <div v-if="!isLast" class="flex items-center gap-2">
-        <button type="button" :class="secondaryButton" @click="goTo(steps.length - 1)">Skip to check-in</button>
-        <button type="button" :class="secondaryButton" @click="next">Skip</button>
+      <div v-if="!isLast" class="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-3">
+        <p v-if="neededNow.length" id="check-in-needed" class="text-right text-sm text-amber-800">Still needed: {{ neededNow.join('; ') }}</p>
         <button
           type="button"
           :class="primaryButton"
-          :disabled="currentKey === 'deposit' && !depositMet"
-          @click="next"
+          :disabled="busy || neededNow.length > 0"
+          :aria-describedby="neededNow.length ? 'check-in-needed' : undefined"
+          @click="continueStep"
         >
-          Continue
+          {{ currentKey !== 'deposit' || takingNow === 0 ? 'Continue' : busy ? 'Recording…' : `Record ${money(takingNow)} and continue` }}
         </button>
       </div>
-      <button v-else type="button" :disabled="busy || !hasRoom || roomNotReady" :class="primaryButton" @click="checkIn">
+      <button v-else type="button" :disabled="busy || !hasRoom || roomNotReady || unfinished !== null" :class="primaryButton" @click="checkIn">
         {{ busy ? 'Checking in…' : checkInLabel }}
       </button>
     </footer>
 
-    <RegistrationCardDialog v-if="cardOpen" :detail="current" :currency="currency" @close="cardOpen = false" />
-    <RoomTransferDialog
-      v-if="transferOpen"
-      :property-id="propertyId"
-      :reservation-id="current.id"
-      :current-room="current.room.number"
-      @close="transferOpen = false"
-      @transferred="onTransferred"
-    />
+    <RegistrationCardDialog v-if="cardOpen" :detail="cardDetail" :currency="currency" @close="cardOpen = false" />
   </aside>
 </template>

@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Models\Property;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -22,9 +23,30 @@ final class GuestIdentity
     }
 
     /**
+     * The name fields of a booking request, tidied. The desk sends a first and a last name, and the full name is made from
+     * them. A caller that sends only guest_name keeps working.
+     *
+     * @return array{first_name: ?string, last_name: ?string, guest_name: ?string}
+     */
+    public static function nameFields(Request $request): array
+    {
+        $tidy = fn (string $field): ?string => is_string($request->input($field))
+            ? (trim((string) preg_replace('/\s+/', ' ', $request->input($field))) ?: null)
+            : null;
+        $first = $tidy('first_name');
+        $last = $tidy('last_name');
+
+        return [
+            'first_name' => $first,
+            'last_name' => $last,
+            'guest_name' => $first === null ? $tidy('guest_name') : trim($first.' '.$last),
+        ];
+    }
+
+    /**
      * Guests who stayed at this property under the given phone number, newest first, one row per name.
      *
-     * @return list<array{id: int, code: string, name: string, phone: string, email: ?string}>
+     * @return list<array{id: int, code: string, name: string, first_name: string, last_name: ?string, phone: string, email: ?string}>
      */
     public static function byPhone(Property $property, ?string $phone): array
     {
@@ -42,7 +64,7 @@ final class GuestIdentity
             ->whereNotNull('guests.phone')
             ->orderByDesc('guests.id')
             ->distinct()
-            ->get(['guests.id', 'guests.code', 'guests.full_name', 'guests.first_name', 'guests.phone', 'guests.email']);
+            ->get(['guests.id', 'guests.code', 'guests.full_name', 'guests.first_name', 'guests.last_name', 'guests.phone', 'guests.email']);
 
         foreach ($rows as $row) {
             if (self::digits($row->phone) !== $digits) {
@@ -54,6 +76,8 @@ final class GuestIdentity
                 'id' => (int) $row->id,
                 'code' => (string) $row->code,
                 'name' => $name,
+                'first_name' => (string) $row->first_name,
+                'last_name' => $row->last_name,
                 'phone' => (string) $row->phone,
                 'email' => $row->email,
             ];

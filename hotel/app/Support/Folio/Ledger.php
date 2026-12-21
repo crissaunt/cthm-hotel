@@ -4,6 +4,7 @@ namespace App\Support\Folio;
 
 use App\Models\Property;
 use App\Support\BusinessDate;
+use App\Support\Cashbox;
 use App\Support\Money;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Response;
@@ -21,6 +22,7 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
  *
  *  - Payment and Advance: money received for the stay (positive).
  *  - Deposit Applied: part of a held security deposit put toward the bill (positive), always paired with a deposit transaction.
+ *  - Billed to Account: the room, taken over by a company or travel agent at check-out (positive). Only Payers writes it.
  *  - Refund: money actually returned to the guest from an overpaid folio (negative).
  *  - Void: a same-day correction of a payment or charge entered in error; the original is marked voided.
  *  - Reversal: a correction of a payment or charge from an earlier, closed business day; the original stays as it was.
@@ -31,8 +33,11 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
  */
 final class Ledger
 {
+    /** The room's cost moved to a company or travel agent at check-out. It is a credit, but no money was received. */
+    public const BILLED_KIND = 'Billed to Account';
+
     /** Credit kinds that count toward what the guest has paid. */
-    public const CREDIT_KINDS = ['Payment', 'Advance', 'Deposit Applied', 'Refund', 'Void', 'Reversal'];
+    public const CREDIT_KINDS = ['Payment', 'Advance', 'Deposit Applied', self::BILLED_KIND, 'Refund', 'Void', 'Reversal'];
 
     /** Money received at the desk. */
     public const MONEY_IN_KINDS = ['Payment', 'Advance'];
@@ -216,6 +221,36 @@ final class Ledger
             'reason' => $reason,
             'recorded_by_id' => $userId,
         ]);
+    }
+
+    /**
+     * Takes the account's share off the bill. Only Payers calls this, in the same transaction as the account's entry.
+     */
+    public function billToAccount(Property $property, object $folio, string $account, int $amountCents, ?string $reference, ?int $userId): int
+    {
+        if ($amountCents <= 0) {
+            throw new LogicException('An amount billed to an account must be positive.');
+        }
+
+        return $this->insertCredit($property, $folio, self::BILLED_KIND, $amountCents, [
+            'mode' => mb_substr($account, 0, 140),
+            'reference' => $reference,
+            'recorded_by_id' => $userId,
+        ]);
+    }
+
+    /**
+     * What has been billed to a company or travel agent from this folio, in centavos.
+     */
+    public function billedToAccount(int $folioId): int
+    {
+        $billed = 0;
+
+        foreach (DB::table('folio_payments')->where('folio_id', $folioId)->where('payment_kind', self::BILLED_KIND)->pluck('amount') as $amount) {
+            $billed += Money::cents($amount);
+        }
+
+        return $billed;
     }
 
     /**
@@ -427,6 +462,15 @@ final class Ledger
             'updated_at' => now(),
         ], $columns));
 
+        if (($columns['mode'] ?? null) === 'Cash') {
+            $what = match ($kind) {
+                'Void', 'Reversal' => 'Payment undone',
+                'Advance' => 'Advance payment',
+                default => $kind,
+            };
+            Cashbox::record((int) $property->getKey(), $signedCents, $what, $this->businessDate->current($property)->toDateString(), (int) $folio->id, $columns['recorded_by_id'] ?? null);
+        }
+
         $this->recalculate((int) $folio->id);
 
         return (int) $id;
@@ -464,6 +508,10 @@ final class Ledger
 
         if (Money::cents($charge->total ?? $charge->amount) <= 0) {
             throw ValidationException::withMessages(['charge' => 'Only a positive charge can be undone or adjusted.']);
+        }
+
+        if (in_array($charge->charge_type, Payers::COVERED_CHARGES, true) && $this->billedToAccount((int) $folio->id) > 0) {
+            throw ValidationException::withMessages(['charge' => 'This charge has been billed to a company or travel agent, so it cannot change here.']);
         }
 
         return $charge;

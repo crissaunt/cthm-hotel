@@ -62,7 +62,7 @@ onMounted(() => dialogEl.value?.focus())
         <button
           type="button"
           aria-label="Close"
-          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
           @click="emit('close')"
         >
           <Icon name="xmark" />
@@ -87,7 +87,7 @@ onMounted(() => dialogEl.value?.focus())
       </div>
 
       <footer class="flex items-center justify-between gap-3 border-t border-brand-line bg-gray-50 px-6 py-4">
-        <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="emit('close')">Cancel</button>
+        <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="emit('close')">Cancel</button>
         <button
           type="button"
           :disabled="selected === null || saving"

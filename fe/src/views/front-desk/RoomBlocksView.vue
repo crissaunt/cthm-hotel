@@ -225,7 +225,7 @@ watch(
                 type="button"
                 :disabled="releasingId === block.id"
                 :aria-label="`Release room ${block.room}`"
-                class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+                class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
                 @click="releaseBlock(block)"
               >
                 {{ releasingId === block.id ? 'Releasing...' : 'Release' }}
@@ -242,7 +242,7 @@ watch(
     </div>
   </section>
 
-  <div v-if="showForm" class="fixed inset-0 z-30 bg-ink/40" aria-hidden="true" @click="showForm = false" />
+  <div v-if="showForm" class="fixed inset-0 z-30 bg-ink/40" aria-hidden="true" />
   <aside
     v-if="showForm"
     class="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col bg-white shadow-2xl ring-1 ring-brand-line"
@@ -260,7 +260,7 @@ watch(
         <button
           type="button"
           aria-label="Close"
-          class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+          class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
           @click="showForm = false"
         >
           <Icon name="xmark" />
@@ -308,7 +308,7 @@ watch(
       </div>
 
       <footer class="flex items-center justify-end gap-2 border-t border-brand-line bg-gray-50 px-6 py-4">
-        <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="showForm = false">
+        <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="showForm = false">
           Cancel
         </button>
         <button

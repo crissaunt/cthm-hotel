@@ -449,6 +449,22 @@ it('refuses to charge a check to a room when food and beverage has no transactio
     expect(DB::table('folio_charges')->where('folio_id', $folioId)->count())->toBe(0);
 });
 
+it('refuses a room charge when the stay has room charges turned off, and leaves the check open for another payment', function () {
+    Finance::taxCodes($this->hotel->id);
+    $folioId = posInHouseFolio($this->hotel->id, '101');
+    DB::table('reservations')->where('id', DB::table('folios')->where('id', $folioId)->value('reservation_id'))->update(['room_charges_allowed' => false]);
+
+    $checkId = $this->postJson("{$this->base}/checks", ['outlet_id' => $this->outletId, 'service' => 'Room Service', 'room_number' => '101'])
+        ->assertCreated()->json('data.id');
+    $this->postJson("{$this->base}/checks/{$checkId}/items", ['menu_item_id' => $this->beerId, 'quantity' => 1])->assertOk();
+
+    $this->postJson("{$this->base}/checks/{$checkId}/settle", ['payment_method' => 'Charge to room'])
+        ->assertUnprocessable()->assertJsonValidationErrors('charge_type');
+
+    $this->assertDatabaseHas('fb_checks', ['id' => $checkId, 'status' => 'Open']);
+    expect(DB::table('folio_charges')->count())->toBe(0);
+});
+
 it('refuses a room charge when no guest is checked in to the room', function () {
     posRoom($this->hotel->id, '102');
 

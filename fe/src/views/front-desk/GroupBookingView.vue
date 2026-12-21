@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
-import { api, errorMessage } from '@/lib/api'
+import { api, errorMessage, fieldErrors } from '@/lib/api'
 import { workingProperty } from '@/lib/properties'
 import { formatMoney, shortDate } from '@/lib/reservation-detail'
 import { parseGuestRows } from '@/lib/group-names'
@@ -390,6 +390,8 @@ async function openDetail(id: number) {
   detail.value = null
   detailError.value = ''
   checkInMessage.value = ''
+  idReasonFor.value = null
+  idReason.value = ''
   selectedRooms.value = []
   nameEdits.value = {}
   tab.value = 'guests'
@@ -435,20 +437,28 @@ function toggleRoom(id: number) {
     : [...selectedRooms.value, id]
 }
 
-async function checkIn(reservationIds: number[] | null) {
+// Rooms whose main guest has no ID need a reason. The server names them; the desk gives one reason for the rooms asked for.
+const idReasonFor = ref<{ rooms: number[] | null; message: string } | null>(null)
+const idReason = ref('')
+
+async function checkIn(reservationIds: number[] | null, waiverReason: string | null = null) {
   if (detail.value === null) return
   const groupId = detail.value.id
   checkingIn.value = true
   detailError.value = ''
   checkInMessage.value = ''
   try {
-    const body = reservationIds === null ? {} : { reservation_ids: reservationIds }
+    const body = { id_waiver_reason: waiverReason, ...(reservationIds === null ? {} : { reservation_ids: reservationIds }) }
     const res = await api.post<{ data: { checked_in: number } }>(`${base()}/group-bookings/${groupId}/check-in`, body)
+    idReasonFor.value = null
+    idReason.value = ''
     await openDetail(groupId)
     checkInMessage.value = `${res.data.data.checked_in} room(s) checked in.`
     await loadGroups()
   } catch (e) {
-    detailError.value = errorMessage(e)
+    const needsReason = fieldErrors(e).id_waiver_reason
+    if (needsReason) idReasonFor.value = { rooms: reservationIds, message: needsReason }
+    else detailError.value = errorMessage(e)
   } finally {
     checkingIn.value = false
   }
@@ -595,7 +605,7 @@ const printQuotation = () => window.print()
           <tr
             v-for="group in groups"
             :key="group.id"
-            class="cursor-pointer border-b border-brand-line last:border-0 hover:bg-brand-soft"
+            class="cursor-pointer border-b border-brand-line last:border-0 hover:bg-gray-200"
             tabindex="0"
             @click="openDetail(group.id)"
             @keydown.enter="openDetail(group.id)"
@@ -618,7 +628,7 @@ const printQuotation = () => window.print()
   </section>
 
   <!-- New group wizard -->
-  <div v-if="showForm" class="fixed inset-0 z-30 bg-ink/40 print:hidden" aria-hidden="true" @click="showForm = false" />
+  <div v-if="showForm" class="fixed inset-0 z-30 bg-ink/40 print:hidden" aria-hidden="true" />
   <aside
     v-if="showForm"
     class="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col bg-white shadow-2xl ring-1 ring-brand-line print:hidden"
@@ -633,7 +643,7 @@ const printQuotation = () => window.print()
         <button
           type="button"
           aria-label="Close"
-          class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+          class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
           @click="showForm = false"
         >
           <Icon name="xmark" />
@@ -778,14 +788,14 @@ const printQuotation = () => window.print()
         </p>
 
         <div class="mt-4 flex flex-wrap gap-2">
-          <button type="button" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="pasteOpen = !pasteOpen">
+          <button type="button" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="pasteOpen = !pasteOpen">
             <Icon name="clipboard-list" /> Paste from Excel
           </button>
-          <button type="button" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="csvInput?.click()">
+          <button type="button" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="csvInput?.click()">
             <Icon name="upload" /> Upload CSV
           </button>
           <input ref="csvInput" type="file" accept=".csv,text/csv" class="hidden" aria-label="Choose a CSV file of guest names" @change="onCsvChosen" />
-          <button type="button" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm font-semibold text-brand ring-1 ring-brand-line hover:bg-brand-soft" @click="downloadTemplate">
+          <button type="button" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm font-semibold text-brand ring-1 ring-brand-line hover:bg-gray-200" @click="downloadTemplate">
             <Icon name="download" /> Download template
           </button>
         </div>
@@ -797,7 +807,7 @@ const printQuotation = () => window.print()
           </label>
           <div class="mt-3 flex gap-2">
             <button type="button" class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark" @click="applyGuestNames(pasteText)">Fill the rooms</button>
-            <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="pasteOpen = false">Cancel</button>
+            <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="pasteOpen = false">Cancel</button>
           </div>
         </div>
 
@@ -899,7 +909,7 @@ const printQuotation = () => window.print()
       <span v-else />
       <div class="flex gap-2">
         <template v-if="result">
-          <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="showForm = false">
+          <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="showForm = false">
             Close
           </button>
           <button v-if="result.kind === 'book'" type="button" class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark" @click="openResultGroup">
@@ -907,7 +917,7 @@ const printQuotation = () => window.print()
           </button>
         </template>
         <template v-else>
-          <button v-if="step > 0" type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="step--">
+          <button v-if="step > 0" type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="step--">
             Back
           </button>
           <button
@@ -922,7 +932,7 @@ const printQuotation = () => window.print()
             <button
               type="button"
               :disabled="submitting"
-              class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+              class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
               @click="submitWizard('quote')"
             >
               Save as quotation
@@ -942,7 +952,7 @@ const printQuotation = () => window.print()
   </aside>
 
   <!-- Group detail: rooming list, bill, movement sheet, check-in -->
-  <div v-if="selectedId !== null && quotationId === null" class="fixed inset-0 z-30 bg-ink/40 print:hidden" aria-hidden="true" @click="selectedId = null" />
+  <div v-if="selectedId !== null && quotationId === null" class="fixed inset-0 z-30 bg-ink/40 print:hidden" aria-hidden="true" />
   <aside
     v-if="selectedId !== null && quotationId === null"
     class="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col bg-white shadow-2xl ring-1 ring-brand-line print:hidden"
@@ -970,7 +980,7 @@ const printQuotation = () => window.print()
         <button
           type="button"
           aria-label="Close"
-          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
           @click="selectedId = null"
         >
           <Icon name="xmark" />
@@ -980,6 +990,23 @@ const printQuotation = () => window.print()
 
     <div class="flex-1 space-y-6 overflow-y-auto p-6">
       <Alert :message="detailError" />
+      <form
+        v-if="idReasonFor"
+        class="space-y-3 rounded-sm bg-amber-50 p-4 ring-1 ring-amber-300"
+        @submit.prevent="checkIn(idReasonFor.rooms, idReason.trim())"
+      >
+        <p class="text-sm text-amber-900">{{ idReasonFor.message }}</p>
+        <label class="block text-sm text-amber-900">
+          Reason
+          <input v-model="idReason" type="text" maxlength="255" required class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line" />
+        </label>
+        <div class="flex gap-2">
+          <button type="submit" :disabled="checkingIn || idReason.trim() === ''" class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
+            Check in without ID
+          </button>
+          <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line" @click="idReasonFor = null">Cancel</button>
+        </div>
+      </form>
       <p v-if="checkInMessage" class="rounded-xs bg-emerald-50 p-3 text-sm text-emerald-800">{{ checkInMessage }}</p>
       <p v-if="!detail && !detailError" class="text-sm text-muted">Loading group…</p>
 
@@ -998,7 +1025,7 @@ const printQuotation = () => window.print()
             >
               {{ checkingIn ? 'Checking in…' : `Check in all (${checkInRows.length})` }}
             </button>
-            <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="tab = 'guests'">
+            <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="tab = 'guests'">
               Check in one by one
             </button>
           </div>
@@ -1062,7 +1089,7 @@ const printQuotation = () => window.print()
               <button
                 type="button"
                 :disabled="!changedNames.length || savingNames"
-                class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+                class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
                 @click="saveNames"
               >
                 {{ savingNames ? 'Saving…' : `Save names (${changedNames.length})` }}
@@ -1116,7 +1143,7 @@ const printQuotation = () => window.print()
                       v-if="row.status === 'Confirmed' && !isQuotation"
                       type="button"
                       :disabled="checkingIn"
-                      class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+                      class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
                       @click="checkIn([row.id])"
                     >
                       Check in
@@ -1216,7 +1243,7 @@ const printQuotation = () => window.print()
       </p>
       <div class="flex gap-2">
         <template v-if="isQuotation">
-          <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" :disabled="!detail" @click="detail && openQuotation(detail.id)">
+          <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" :disabled="!detail" @click="detail && openQuotation(detail.id)">
             Open quotation
           </button>
           <button
@@ -1228,7 +1255,7 @@ const printQuotation = () => window.print()
             {{ bookingQuote ? 'Booking…' : 'Book group' }}
           </button>
         </template>
-        <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="selectedId = null">
+        <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="selectedId = null">
           Close
         </button>
       </div>

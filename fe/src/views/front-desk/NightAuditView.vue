@@ -461,7 +461,7 @@ onMounted(() => {
           I understand this is before the recommended audit time and I want to close the day anyway.
         </label>
         <div class="mt-6 flex justify-end gap-2">
-          <button type="button" class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="earlyConfirmOpen = false">
+          <button type="button" class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="earlyConfirmOpen = false">
             Keep the day open
           </button>
           <button
@@ -480,7 +480,7 @@ onMounted(() => {
 
     <section v-if="detailError" class="mt-6 rounded-sm bg-rose-50 p-4 text-sm text-rose-800 ring-1 ring-rose-200">
       <p>The checks could not be loaded, so the night cannot be closed. {{ detailError }}</p>
-      <button type="button" class="mt-3 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="loadDetail">
+      <button type="button" class="mt-3 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="loadDetail">
         Try again
       </button>
     </section>
@@ -524,7 +524,7 @@ onMounted(() => {
                     type="button"
                     :disabled="busyAction !== null || !canClose"
                     :title="!canClose ? 'You need permission to change arrivals' : undefined"
-                    class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+                    class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
                     @click="arrivalAction('check-in', item)"
                   >
                     Check in
@@ -533,7 +533,7 @@ onMounted(() => {
                     type="button"
                     :disabled="busyAction !== null || !canClose"
                     :title="!canClose ? 'You need permission to change arrivals' : undefined"
-                    class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+                    class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
                     @click="arrivalAction('no-show', item)"
                   >
                     Mark no-show

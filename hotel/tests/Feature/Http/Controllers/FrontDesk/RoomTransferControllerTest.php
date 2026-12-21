@@ -155,6 +155,17 @@ it('moves a confirmed guest before arrival', function () {
     expect(DB::table('reservations')->where('id', $stayId)->value('room_id'))->toBe($this->freeRoom);
 });
 
+it('leaves both rooms as they are when the guest has not arrived, even with someone else still in the old room', function () {
+    transferStay($this->hotel->id, $this->standard->id, $this->currentRoom);
+    $stayId = transferStay($this->hotel->id, $this->standard->id, $this->currentRoom, 'Confirmed', '2026-12-13', '2026-12-15');
+    Sanctum::actingAs($this->desk);
+
+    $this->postJson("/api/properties/{$this->hotel->id}/reservations/{$stayId}/room-transfer", ['room_id' => $this->freeRoom])->assertOk();
+
+    expect(DB::table('rooms')->where('id', $this->currentRoom)->first())->occupancy_status->toBe('Occupied')->housekeeping_status->toBe('Clean')
+        ->and(DB::table('rooms')->where('id', $this->freeRoom)->first())->occupancy_status->toBe('Vacant')->housekeeping_status->toBe('Clean');
+});
+
 it('refuses a room of another hotel', function () {
     $stayId = transferStay($this->hotel->id, $this->standard->id, $this->currentRoom);
     $otherType = RoomType::forceCreate(['property_id' => $this->otherHotel->id, 'room_type_code' => 'STD', 'room_type_name' => 'Standard', 'base_price' => 2500, 'tax_percent' => 0]);

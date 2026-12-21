@@ -250,7 +250,7 @@ async function removeAccess(user: User) {
 
   <!-- Slide-over -->
   <div v-if="panel" class="fixed inset-0 z-40 flex justify-end">
-    <div class="absolute inset-0 bg-black/30" @click="closePanel" />
+    <div class="absolute inset-0 bg-black/30" />
     <div class="relative flex h-full w-full max-w-lg flex-col bg-white shadow-2xl">
       <header class="flex items-center justify-between bg-brand px-6 py-4 text-white">
         <h2 class="font-semibold">{{ panel === 'create' ? 'Add staff' : `Edit ${editing?.name}` }}</h2>

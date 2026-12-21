@@ -1,5 +1,6 @@
 import { library } from '@fortawesome/fontawesome-svg-core'
 import {
+  faCashRegister,
   faCircleCheck,
   faUserSlash,
   faUserPlus,
@@ -77,6 +78,7 @@ import {
 
 // Font Awesome Free (solid) icons, registered once and used by name via <Icon name="...">.
 library.add(
+  faCashRegister,
   faCircleCheck,
   faUserSlash,
   faUserPlus,

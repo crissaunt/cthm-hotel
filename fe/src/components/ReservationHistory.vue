@@ -31,7 +31,7 @@ async function load() {
   }
 }
 
-const label: Record<string, string> = { cancelled: 'Cancelled', amended: 'Changed', no_show: 'Marked no-show', guaranteed: 'Guarantee recorded' }
+const label: Record<string, string> = { cancelled: 'Cancelled', confirmed: 'Booking confirmed', amended: 'Changed', no_show: 'Marked no-show', guaranteed: 'Guarantee recorded', id_waived: 'Checked in without ID', card_signed: 'Registration card signed', room_charge_waived: 'Checked out with no room charge' }
 
 // What an amendment changed, in words: only the fields that differ.
 const FIELDS: Record<string, string> = { check_in_date: 'arrival', check_out_date: 'departure', adults: 'adults', children: 'children', room_type_id: 'room type', amount_after_tax: 'total' }

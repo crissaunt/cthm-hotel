@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, errorMessage, fieldErrors } from '@/lib/api'
 import { workingProperty } from '@/lib/properties'
 import { can } from '@/lib/session'
 import { MODES_NEEDING_REFERENCE, PAYMENT_MODES, requestKey, type DepositSummary } from '@/lib/reservation-detail'
+import type { StayPayer } from '@/lib/billing-accounts'
 import type { HotelSummary } from '@/types'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
+import Spinner from '@/components/Spinner.vue'
+import TablePager from '@/components/TablePager.vue'
+import CashboxNotice from '@/components/CashboxNotice.vue'
 
 interface FolioRow {
   id: number
@@ -15,6 +19,11 @@ interface FolioRow {
   guest: string
   status: string
   reservation_id: number | null
+  stay_status: string | null
+  arrival: string | null
+  departure: string | null
+  room_number: string | null
+  room_type: string | null
   total: number
   paid: number
   balance: number
@@ -72,6 +81,7 @@ interface FolioDetail {
   payments: Payment[]
   totals: { charges: number; tax: number; grand_total: number; payments: number; balance: number }
   deposit: DepositSummary | null
+  payer: StayPayer | null
 }
 
 // Charge types and payment choices the server accepts.
@@ -81,8 +91,8 @@ const PAYMENT_KINDS = ['Payment', 'Advance']
 
 const inputClass =
   'mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30'
-const disabledButton =
-  'rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50'
+const primaryButton =
+  'rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50'
 
 const route = useRoute()
 const router = useRouter()
@@ -96,9 +106,12 @@ const saving = ref(false)
 const error = ref('')
 const errors = ref<Record<string, string>>({})
 
-const chargeForm = ref({ charge_type: 'Food & Beverage', description: '', amount: '', is_alcohol: false })
-const paymentForm = ref({ mode: 'Cash', payment_kind: 'Payment', amount: '', reference: '' })
-const refundForm = ref({ mode: 'Cash', amount: '', reference: '', reason: '', money_returned: false })
+const emptyCharge = () => ({ charge_type: 'Food & Beverage', description: '', amount: '', is_alcohol: false })
+const emptyPayment = () => ({ mode: 'Cash', payment_kind: 'Payment', amount: '', reference: '' })
+const emptyRefund = () => ({ mode: 'Cash', amount: '', reference: '', reason: '', money_returned: false })
+const chargeForm = ref(emptyCharge())
+const paymentForm = ref(emptyPayment())
+const refundForm = ref(emptyRefund())
 
 // One key per submission, renewed after success, so a double click or a retry after a timeout posts once.
 const chargeKey = ref(requestKey())
@@ -116,6 +129,84 @@ const paymentNeedsReference = computed(() => MODES_NEEDING_REFERENCE.includes(pa
 const refundNeedsReference = computed(() => MODES_NEEDING_REFERENCE.includes(refundForm.value.mode))
 const owedToGuest = computed(() => Math.max(-(detail.value?.totals.balance ?? 0), 0))
 const isOpen = computed(() => detail.value?.status === 'Open')
+// An account that pays for the room settles its share at check-out, so the guest owes the rest.
+const accountPays = computed(() => {
+  const payer = detail.value?.payer
+  return payer != null && payer.kind !== 'guest' && !payer.billed
+})
+const guestOwes = computed(() => (accountPays.value ? (detail.value?.payer?.guest_owes ?? 0) : (detail.value?.totals.balance ?? 0)))
+
+// One form at a time beside the bill.
+type Action = 'payment' | 'charge' | 'refund'
+const action = ref<Action>('payment')
+const actions = computed(() => {
+  const list: { key: Action; label: string }[] = []
+  if (canPost.value) list.push({ key: 'payment', label: 'Take payment' }, { key: 'charge', label: 'Add charge' })
+  if (canRefund.value && owedToGuest.value > 0) list.push({ key: 'refund', label: 'Refund' })
+  return list
+})
+// The refund form goes away once nothing is owed to the guest, and staff who may only refund start on it.
+watch(actions, (list) => {
+  if (!list.some((item) => item.key === action.value)) action.value = list[0]?.key ?? 'payment'
+})
+
+function chooseAction(key: Action) {
+  action.value = key
+  error.value = ''
+  errors.value = {}
+}
+
+interface LedgerLine {
+  key: string
+  date: string
+  firstOfDay: boolean
+  title: string
+  text: string
+  label: string
+  vat: string
+  reason: string | null
+  struck: boolean
+  charge: Charge | null
+  payment: Payment | null
+  balance: number
+}
+
+function vatText(charge: Charge): string {
+  if (charge.gst === 0) return ''
+  const rate = charge.vat_rate !== null ? ` (${charge.vat_rate}%)` : ''
+  return `${money(charge.amount)} plus ${money(charge.gst)} VAT${rate}${charge.tax_inclusive ? ', included in the price' : ''}`
+}
+
+// Every line of the bill in date order, charges before payments on the same day, with the balance after each one.
+// Corrected lines still count, because the correction below them takes the amount off again. A deposit moved to its own
+// ledger does not count. If the sum ever differs from the server's balance, the running balance is not shown.
+const ledger = computed<{ lines: LedgerLine[]; hasBalance: boolean }>(() => {
+  const bill = detail.value
+  if (!bill) return { lines: [], hasBalance: false }
+
+  const entries = [
+    ...bill.charges.map((charge) => ({ date: charge.date, charge, payment: null })),
+    ...bill.payments.map((payment) => ({ date: payment.date, charge: null, payment })),
+  ].sort((a, b) => a.date.localeCompare(b.date))
+
+  let cents = 0
+  let day = ''
+  const lines = entries.map(({ date, charge, payment }): LedgerLine => {
+    if (charge) cents += Math.round(charge.total * 100)
+    if (payment && !payment.moved_to_deposit) cents -= Math.round(payment.amount * 100)
+    const firstOfDay = date !== day
+    day = date
+    const line = { date, firstOfDay, balance: cents / 100 }
+    if (charge) {
+      return { ...line, key: `charge-${charge.id}`, title: charge.type, text: charge.description, label: chargeLabel(charge), vat: vatText(charge), reason: charge.reason, struck: isStruck(charge), charge, payment: null }
+    }
+    const paid = payment as Payment
+    return { ...line, key: `payment-${paid.id}`, title: `${paid.kind}, ${paid.mode}`, text: paid.reference ? `Reference ${paid.reference}` : '', label: paymentLabel(paid), vat: '', reason: paid.reason, struck: isStruck(paid), charge: null, payment: paid }
+  })
+
+  return { lines, hasBalance: cents === Math.round(bill.totals.balance * 100) }
+})
+
 const hasLegacyDeposit = computed(() => detail.value?.payments.some((p) => p.legacy_deposit) ?? false)
 
 const selectedFolioId = computed(() => (typeof route.query.folio === 'string' ? Number(route.query.folio) : null))
@@ -176,6 +267,7 @@ function startCorrection(kind: Correction['kind'], id: number, label: string) {
   correction.value = { kind, id, label, amount: '', reason: '' }
   error.value = ''
   errors.value = {}
+  nextTick(() => document.getElementById(kind === 'adjust' ? 'correction-amount' : 'correction-reason')?.focus())
 }
 
 async function saveCorrection() {
@@ -243,6 +335,57 @@ function shortDate(iso: string): string {
   return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 }
 
+function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? '' : 's'}`
+}
+
+// Bill list -----------------------------------------------------------------
+
+type Tab = 'all' | 'to-pay' | 'credit' | 'open' | 'closed'
+const tab = ref<Tab>('all')
+const search = ref('')
+
+const TABS: { key: Tab; label: string; match: (folio: FolioRow) => boolean }[] = [
+  { key: 'all', label: 'All bills', match: () => true },
+  { key: 'to-pay', label: 'To pay', match: (folio) => folio.balance > 0 },
+  { key: 'credit', label: 'In credit', match: (folio) => folio.balance < 0 },
+  { key: 'open', label: 'Open', match: (folio) => folio.status === 'Open' },
+  { key: 'closed', label: 'Closed', match: (folio) => folio.status !== 'Open' },
+]
+
+const found = computed(() => {
+  const term = search.value.trim().toLowerCase()
+  if (!term) return folios.value
+  return folios.value.filter((folio) => [folio.guest, folio.number, folio.room_number ?? ''].some((field) => field.toLowerCase().includes(term)))
+})
+
+const tabs = computed(() => TABS.map((item) => ({ ...item, count: found.value.filter(item.match).length })))
+
+// Open bills first, then the newest bill number.
+const rows = computed(() => {
+  const match = TABS.find((item) => item.key === tab.value)?.match ?? (() => true)
+  return found.value.filter(match).sort((a, b) => Number(b.status === 'Open') - Number(a.status === 'Open') || b.number.localeCompare(a.number))
+})
+
+const PAGE_SIZE = 10
+const page = ref(1)
+const pageRows = computed(() => rows.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE))
+watch([search, tab, () => workingProperty.id], () => {
+  page.value = 1
+})
+watch(
+  () => rows.value.length,
+  (count) => {
+    page.value = Math.min(page.value, Math.max(1, Math.ceil(count / PAGE_SIZE)))
+  },
+)
+
+const emptyText = computed(() => {
+  if (search.value.trim()) return 'No bill matches this search. Try the guest, the room number or the bill number.'
+  if (tab.value !== 'all') return 'No bills in this group.'
+  return 'No bills yet. A bill opens when a guest books a stay.'
+})
+
 function openFolio(folio: FolioRow) {
   router.push({ query: { folio: String(folio.id) } })
 }
@@ -260,7 +403,8 @@ async function loadFolioList() {
 async function loadDetail(id: number) {
   if (workingProperty.id === null) return
   const res = await api.get<{ data: FolioDetail }>(`/properties/${workingProperty.id}/folios/${id}`)
-  detail.value = res.data.data
+  // Another bill may have been opened while this one was loading.
+  if (id === selectedFolioId.value) detail.value = res.data.data
 }
 
 async function load() {
@@ -344,10 +488,16 @@ watch(selectedFolioId, (id) => {
   errors.value = {}
   correction.value = null
   error.value = ''
-  if (id === null) {
-    detail.value = null
-    return
-  }
+  // Nothing typed for one guest may carry over to the next bill.
+  detail.value = null
+  action.value = 'payment'
+  chargeForm.value = emptyCharge()
+  paymentForm.value = emptyPayment()
+  refundForm.value = emptyRefund()
+  chargeKey.value = requestKey()
+  paymentKey.value = requestKey()
+  refundKey.value = requestKey()
+  if (id === null) return
   loadDetail(id).catch((e) => (error.value = errorMessage(e)))
 })
 
@@ -356,398 +506,446 @@ onMounted(load)
 </script>
 
 <template>
-  <Alert :message="error" />
-
-  <!-- Folio -->
+  <!-- One bill -->
   <template v-if="selectedFolioId !== null">
-    <div class="flex flex-wrap items-center justify-between gap-4">
-      <button type="button" class="inline-flex items-center gap-2 text-sm text-muted hover:text-ink" @click="closeFolio">
-        <Icon name="chevron-left" /> Billing
-      </button>
-      <div class="flex flex-wrap gap-2">
-        <button
-          v-for="action in ['Split folio', 'Bill each guest', 'Change company', 'Proforma', 'Advance bill']"
-          :key="action"
-          type="button"
-          disabled
-          title="Not built yet"
-          :class="disabledButton"
-        >
-          {{ action }}
-        </button>
-        <button type="button" disabled title="Not built yet" class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
-          Close &amp; generate invoice
-        </button>
-      </div>
+    <button type="button" class="mb-3 inline-flex items-center gap-2 rounded-xs text-sm text-muted hover:text-brand" @click="closeFolio">
+      <Icon name="chevron-left" /> All bills
+    </button>
+
+    <div v-if="!detail" class="rounded-sm bg-white p-14 text-center text-sm text-muted ring-1 ring-brand-line">
+      <Alert v-if="error" :message="error" />
+      <div v-else class="flex justify-center"><Spinner /></div>
     </div>
 
-    <p v-if="!detail" class="mt-4 rounded-sm bg-white p-10 text-center text-sm text-muted ring-1 ring-brand-line">
-      {{ loaded && !loading ? 'This folio was not found.' : 'Loading folio…' }}
-    </p>
-
-    <template v-else>
-      <section class="mt-4 rounded-sm bg-white p-6 ring-1 ring-brand-line">
-        <div class="flex flex-wrap items-start justify-between gap-6">
+    <div v-else class="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
+      <section class="min-w-0 rounded-sm bg-white ring-1 ring-brand-line" aria-labelledby="bill-title">
+        <header class="flex flex-wrap items-start justify-between gap-4 px-6 py-5">
           <div>
-            <p class="text-xs uppercase tracking-wider text-muted">Guest folio</p>
-            <h1 class="mt-1 text-lg font-semibold text-ink">{{ detail.guest }}</h1>
-            <p class="mt-1 font-mono text-sm text-muted">{{ detail.number }}</p>
-            <span class="mt-2 inline-block rounded-full bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 ring-1 ring-amber-200">
-              {{ detail.status }}
-            </span>
+            <h1 id="bill-title" class="font-bold text-ink">{{ detail.guest || 'No name' }}</h1>
+            <p class="mt-1 text-sm text-muted">
+              Bill {{ detail.number }}
+              <span v-if="!isOpen" class="ml-1 rounded-xs bg-gray-100 px-1.5 py-0.5 text-xs font-medium text-ink">{{ detail.status }}</span>
+            </p>
           </div>
-
-          <dl v-if="detail.reservation" class="grid grid-cols-2 gap-x-8 gap-y-2 text-sm sm:grid-cols-3">
+          <dl v-if="detail.reservation" class="flex flex-wrap gap-x-8 gap-y-2 text-sm">
             <div>
               <dt class="text-xs text-muted">Room</dt>
               <dd class="text-ink">{{ detail.reservation.room }}</dd>
             </div>
             <div>
               <dt class="text-xs text-muted">Stay</dt>
-              <dd class="text-ink">{{ shortDate(detail.reservation.arrival) }} → {{ shortDate(detail.reservation.departure) }}</dd>
+              <dd class="text-ink">{{ shortDate(detail.reservation.arrival) }} to {{ shortDate(detail.reservation.departure) }}</dd>
             </div>
             <div>
-              <dt class="text-xs text-muted">Nights · adults</dt>
-              <dd class="text-ink">{{ detail.reservation.nights }} · {{ detail.reservation.adults }}</dd>
+              <dt class="text-xs text-muted">Booking</dt>
+              <dd class="text-ink">{{ plural(detail.reservation.nights, 'night') }}, {{ plural(detail.reservation.adults, 'adult') }}</dd>
+            </div>
+          </dl>
+        </header>
+
+        <p v-if="hasLegacyDeposit" class="mx-6 mb-4 rounded-xs bg-amber-50 p-3 text-sm text-amber-900">
+          This bill has a security deposit recorded as a payment before deposits had their own ledger. It still counts toward the balance until it is reviewed
+          and moved to the deposit ledger.
+        </p>
+
+        <!-- The bill as a hotel keeps it: every line in date order, charges and payments side by side, and the balance after each one. -->
+        <div class="overflow-x-auto border-t border-brand-line">
+          <table class="w-full min-w-[44rem] text-left text-sm">
+            <thead class="text-xs text-muted">
+              <tr class="h-10 border-b border-brand-line">
+                <th scope="col" class="w-28 pl-6 pr-3 font-semibold">Date</th>
+                <th scope="col" class="px-3 font-semibold">Item</th>
+                <th scope="col" class="px-3 text-right font-semibold">Charge</th>
+                <th scope="col" class="px-3 text-right font-semibold">Payment</th>
+                <th v-if="ledger.hasBalance" scope="col" class="pl-3 pr-6 text-right font-semibold">Balance</th>
+              </tr>
+            </thead>
+            <tbody>
+              <template v-for="line in ledger.lines" :key="line.key">
+                <tr class="border-b border-gray-100 align-top">
+                  <td class="whitespace-nowrap py-3 pl-6 pr-3 text-muted">
+                    <span :class="{ 'sr-only': !line.firstOfDay }">{{ shortDate(line.date) }}</span>
+                  </td>
+                  <td class="px-3 py-3">
+                    <p>
+                      <span class="font-semibold" :class="line.struck ? 'text-muted line-through' : 'text-ink'">{{ line.title }}</span>
+                      <span v-if="line.label" class="ml-2 whitespace-nowrap rounded-xs bg-gray-100 px-1.5 py-0.5 text-xs text-ink">{{ line.label }}</span>
+                    </p>
+                    <p v-if="line.text" class="text-ink" :class="{ 'text-muted line-through': line.struck }">{{ line.text }}</p>
+                    <p v-if="line.vat" class="text-xs text-muted">{{ line.vat }}</p>
+                    <p v-if="line.reason" class="text-xs text-muted">Reason: {{ line.reason }}</p>
+                    <div v-if="line.charge && canUndoCharge(line.charge)" class="mt-1 flex gap-4 text-xs">
+                      <button
+                        type="button"
+                        class="rounded-xs text-brand underline underline-offset-2 hover:no-underline"
+                        @click="startCorrection('charge', line.charge.id, `${line.charge.type} ${money(line.charge.total)}`)"
+                      >
+                        Undo<span class="sr-only"> {{ line.title }}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="rounded-xs text-brand underline underline-offset-2 hover:no-underline"
+                        @click="startCorrection('adjust', line.charge.id, `${line.charge.type} ${money(line.charge.total)}`)"
+                      >
+                        Take off part<span class="sr-only"> of {{ line.title }}</span>
+                      </button>
+                    </div>
+                    <button
+                      v-if="line.payment && canUndoPayment(line.payment)"
+                      type="button"
+                      class="mt-1 block rounded-xs text-xs text-brand underline underline-offset-2 hover:no-underline"
+                      @click="startCorrection('payment', line.payment.id, `${line.payment.kind} ${money(line.payment.amount)}`)"
+                    >
+                      Undo<span class="sr-only"> {{ line.title }}</span>
+                    </button>
+                  </td>
+                  <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums" :class="line.struck ? 'text-muted line-through' : 'text-ink'">
+                    {{ line.charge ? money(line.charge.total) : '' }}
+                  </td>
+                  <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums" :class="line.struck ? 'text-muted line-through' : 'text-emerald-800'">
+                    {{ line.payment ? money(line.payment.amount) : '' }}
+                  </td>
+                  <td v-if="ledger.hasBalance" class="whitespace-nowrap py-3 pl-3 pr-6 text-right tabular-nums text-muted">{{ money(line.balance) }}</td>
+                </tr>
+
+                <!-- The correction opens under the line it is about. -->
+                <tr v-if="correction && line.key === `${correction.kind === 'payment' ? 'payment' : 'charge'}-${correction.id}`" class="border-b border-gray-100">
+                  <td :colspan="ledger.hasBalance ? 5 : 4" class="bg-brand-soft/50 px-6 py-4">
+                    <form class="grid gap-3 sm:grid-cols-3" @submit.prevent="saveCorrection">
+                      <p class="font-semibold text-ink sm:col-span-3">
+                        {{ correction.kind === 'adjust' ? 'Take off part of' : 'Undo' }} {{ correction.label }}
+                        <span class="mt-0.5 block max-w-prose text-xs font-normal text-muted">
+                          {{
+                            correction.kind === 'adjust'
+                              ? 'This adds a credit at the VAT rate of the charge, which hotels call an allowance. The charge itself stays on the bill.'
+                              : 'This adds a line that cancels the first one, which stays on the bill. On the same business day it is called a void, later a reversal.'
+                          }}
+                        </span>
+                      </p>
+                      <label v-if="correction.kind === 'adjust'" class="block text-sm font-medium text-ink">
+                        Amount to take off
+                        <input id="correction-amount" v-model="correction.amount" type="number" min="0.01" step="0.01" :class="inputClass" />
+                        <span v-if="errors.amount" class="mt-1 block text-xs text-red-700">{{ errors.amount }}</span>
+                      </label>
+                      <label class="block text-sm font-medium text-ink" :class="correction.kind === 'adjust' ? 'sm:col-span-2' : 'sm:col-span-3'">
+                        Reason
+                        <input id="correction-reason" v-model="correction.reason" maxlength="500" :class="inputClass" />
+                        <span v-if="errors.reason" class="mt-1 block text-xs text-red-700">{{ errors.reason }}</span>
+                      </label>
+                      <p v-if="error" class="text-sm text-red-700 sm:col-span-3" role="alert">{{ error }}</p>
+                      <div class="flex gap-2 sm:col-span-3">
+                        <button
+                          type="submit"
+                          :disabled="saving || correction.reason.trim() === '' || (correction.kind === 'adjust' && !(Number(correction.amount) > 0))"
+                          :class="primaryButton"
+                        >
+                          {{ saving ? 'Saving…' : 'Save correction' }}
+                        </button>
+                        <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="correction = null">
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  </td>
+                </tr>
+              </template>
+
+              <tr v-if="!ledger.lines.length">
+                <td colspan="5" class="px-6 py-14 text-center text-muted">Nothing on this bill yet. Room nights are added when each day is closed.</td>
+              </tr>
+            </tbody>
+            <tfoot v-if="ledger.lines.length" class="border-t border-ink">
+              <tr class="font-semibold tabular-nums text-ink">
+                <th scope="row" colspan="2" class="py-3 pl-6 pr-3 text-left">Total</th>
+                <td class="whitespace-nowrap px-3 py-3 text-right">{{ money(detail.totals.grand_total) }}</td>
+                <td class="whitespace-nowrap px-3 py-3 text-right">{{ money(detail.totals.payments) }}</td>
+                <td v-if="ledger.hasBalance" class="whitespace-nowrap py-3 pl-3 pr-6 text-right">
+                  <!-- The double line an accountant draws under a finished sum. -->
+                  <span class="border-b-4 border-double border-ink pb-0.5">{{ money(detail.totals.balance) }}</span>
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <p v-if="ledger.lines.length" class="px-6 pb-5 pt-3 text-xs text-muted">
+          Charges of {{ money(detail.totals.charges) }} before tax, plus {{ money(detail.totals.tax) }} tax.
+        </p>
+      </section>
+
+      <!-- What is owed, and one thing to do about it at a time. -->
+      <aside class="min-w-0 rounded-sm bg-white ring-1 ring-brand-line xl:sticky xl:top-20" aria-label="Balance and payments">
+        <div class="border-b border-brand-line p-5">
+          <p class="text-sm text-muted">{{ guestOwes > 0 ? 'Guest owes' : guestOwes < 0 ? 'Guest is in credit' : 'Balance' }}</p>
+          <p class="font-bold tabular-nums" :class="guestOwes > 0 ? 'text-amber-800' : 'text-emerald-800'">
+            {{ guestOwes === 0 ? 'Nothing to pay' : money(Math.abs(guestOwes)) }}
+          </p>
+          <dl v-if="accountPays || (detail.deposit && detail.deposit.held > 0)" class="mt-3 space-y-1 text-xs">
+            <div v-if="accountPays && detail.payer" class="flex justify-between gap-4">
+              <dt class="text-muted">{{ detail.payer.name }} pays at check-out</dt>
+              <dd class="tabular-nums text-ink">{{ money(detail.payer.covered) }}</dd>
+            </div>
+            <div v-if="detail.deposit && detail.deposit.held > 0" class="flex justify-between gap-4">
+              <dt class="text-muted">Security deposit, held separately</dt>
+              <dd class="tabular-nums text-ink">{{ money(detail.deposit.held) }}</dd>
             </div>
           </dl>
         </div>
 
-        <div class="mt-6 overflow-x-auto">
-          <table class="w-full min-w-[40rem] text-left text-sm">
-            <thead class="text-xs uppercase tracking-wider text-muted">
-              <tr class="border-b border-brand-line">
-                <th scope="col" class="px-3 py-2 font-medium">Date</th>
-                <th scope="col" class="px-3 py-2 font-medium">Item</th>
-                <th scope="col" class="px-3 py-2 text-right font-medium">Amount</th>
-                <th scope="col" class="px-3 py-2 text-right font-medium">VAT</th>
-                <th scope="col" class="px-3 py-2 text-right font-medium">Total</th>
-                <th v-if="canAdjust" scope="col" class="px-3 py-2"><span class="sr-only">Corrections</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="charge in detail.charges"
-                :key="charge.id"
-                class="border-b border-brand-line last:border-0"
-                :class="isStruck(charge) ? 'text-muted line-through' : ''"
-              >
-                <td class="px-3 py-2 text-muted">{{ shortDate(charge.date) }}</td>
-                <td class="px-3 py-2 text-ink">
-                  <span class="font-medium">{{ charge.type }}</span>
-                  <span v-if="charge.description" class="text-muted"> · {{ charge.description }}</span>
-                  <span v-if="chargeLabel(charge)" class="ml-1 rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-700 no-underline">
-                    {{ chargeLabel(charge) }}
-                  </span>
-                  <span v-if="charge.reason" class="block text-xs text-muted">Reason: {{ charge.reason }}</span>
-                </td>
-                <td class="px-3 py-2 text-right text-ink">{{ money(charge.amount) }}</td>
-                <td class="px-3 py-2 text-right text-muted">
-                  {{ money(charge.gst) }}
-                  <span v-if="charge.vat_rate !== null" class="block text-xs">{{ charge.vat_rate }}%{{ charge.tax_inclusive ? ' incl.' : '' }}</span>
-                </td>
-                <td class="px-3 py-2 text-right font-semibold text-ink">{{ money(charge.total) }}</td>
-                <td v-if="canAdjust" class="px-3 py-2 text-right whitespace-nowrap">
-                  <template v-if="canUndoCharge(charge)">
-                    <button type="button" class="text-xs text-brand hover:underline" @click="startCorrection('charge', charge.id, `${charge.type} ${money(charge.total)}`)">Undo</button>
-                    <button type="button" class="ml-2 text-xs text-brand hover:underline" @click="startCorrection('adjust', charge.id, `${charge.type} ${money(charge.total)}`)">Allow part</button>
-                  </template>
-                </td>
-              </tr>
-              <tr v-if="!detail.charges.length">
-                <td :colspan="canAdjust ? 6 : 5" class="px-3 py-8 text-center text-sm text-muted">No charges yet.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <p v-if="!isOpen" class="p-5 text-sm text-muted">This bill is closed. Nothing more can be added to it.</p>
+        <p v-else-if="!actions.length" class="p-5 text-sm text-muted">You can view this bill. Adding charges and payments needs the folio posting permission.</p>
 
-        <div class="mt-6 flex flex-col items-end gap-1 text-sm">
-          <p class="text-muted">Charges: <span class="text-ink">{{ money(detail.totals.charges) }}</span></p>
-          <p class="text-muted">Tax: <span class="text-ink">{{ money(detail.totals.tax) }}</span></p>
-          <p class="text-base font-semibold text-ink">Grand total: {{ money(detail.totals.grand_total) }}</p>
-          <p class="text-muted">Paid: <span class="text-ink">{{ money(detail.totals.payments) }}</span></p>
-          <p class="font-semibold" :class="detail.totals.balance > 0 ? 'text-amber-700' : 'text-emerald-700'">
-            Balance: {{ money(detail.totals.balance) }}
-          </p>
-          <p v-if="detail.deposit && detail.deposit.held > 0" class="text-muted">
-            Security deposit held apart: <span class="text-ink">{{ money(detail.deposit.held) }}</span>
-          </p>
-        </div>
-
-        <p v-if="hasLegacyDeposit" class="mt-4 rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
-          This bill has a security deposit recorded as a payment before deposits had their own ledger. It still counts toward
-          the balance until it is reviewed and moved to the deposit ledger.
-        </p>
-
-        <form
-          v-if="correction"
-          class="mt-6 grid gap-3 rounded-xs bg-gray-50 p-4 ring-1 ring-brand-line sm:grid-cols-3"
-          @submit.prevent="saveCorrection"
-        >
-          <p class="text-sm font-medium text-ink sm:col-span-3">
-            {{ correction.kind === 'adjust' ? 'Allow part of' : 'Undo' }} {{ correction.label }}
-            <span class="block text-xs font-normal text-muted">
-              {{
-                correction.kind === 'adjust'
-                  ? 'An allowance posts a credit against this charge at its original VAT rate. The charge itself stays on the bill.'
-                  : 'A correction entry is added; the original stays on the bill, struck through. Same business day it is a void, later a reversal.'
-              }}
-            </span>
-          </p>
-          <label v-if="correction.kind === 'adjust'" class="block text-sm font-medium text-ink">
-            Amount to allow
-            <input v-model="correction.amount" type="number" min="0.01" step="0.01" :class="inputClass" />
-            <span v-if="errors.amount" class="mt-1 block text-xs text-red-700">{{ errors.amount }}</span>
-          </label>
-          <label class="block text-sm font-medium text-ink" :class="correction.kind === 'adjust' ? 'sm:col-span-2' : 'sm:col-span-3'">
-            Reason
-            <input v-model="correction.reason" maxlength="500" :class="inputClass" />
-            <span v-if="errors.reason" class="mt-1 block text-xs text-red-700">{{ errors.reason }}</span>
-          </label>
-          <div class="flex gap-2 sm:col-span-3">
+        <template v-else>
+          <div class="flex border-b border-brand-line px-2" role="group" aria-label="What to do">
             <button
-              type="submit"
-              :disabled="saving || correction.reason.trim() === '' || (correction.kind === 'adjust' && !(Number(correction.amount) > 0))"
-              class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+              v-for="item in actions"
+              :key="item.key"
+              type="button"
+              :aria-pressed="action === item.key"
+              class="h-11 flex-1 whitespace-nowrap border-b-2 px-2 text-sm transition-colors focus-visible:-outline-offset-2"
+              :class="action === item.key ? 'border-brand font-semibold text-brand' : 'border-transparent text-muted hover:border-brand/30 hover:text-brand'"
+              @click="chooseAction(item.key)"
             >
-              {{ saving ? 'Saving…' : 'Save correction' }}
+              {{ item.label }}
             </button>
-            <button type="button" :class="disabledButton" @click="correction = null">Cancel</button>
           </div>
-        </form>
 
-        <div v-if="detail.payments.length" class="mt-6">
-          <h2 class="text-xs uppercase tracking-wider text-muted">Payments</h2>
-          <ul class="mt-2 divide-y divide-brand-line text-sm">
-            <li v-for="payment in detail.payments" :key="payment.id" class="flex items-center justify-between gap-4 py-2">
-              <span class="text-muted" :class="isStruck(payment) ? 'line-through' : ''">
-                {{ shortDate(payment.date) }} · <span class="text-ink">{{ payment.mode }}</span>
-                <span class="ml-1 rounded-full bg-brand-soft px-2 py-0.5 text-xs text-brand">{{ payment.kind }}</span>
-                <span v-if="paymentLabel(payment)" class="ml-1 rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-700">{{ paymentLabel(payment) }}</span>
-                <span v-if="payment.reference"> · {{ payment.reference }}</span>
-                <span v-if="payment.reason" class="block text-xs">Reason: {{ payment.reason }}</span>
-              </span>
-              <span class="flex items-center gap-3">
+          <div class="p-5">
+            <p v-if="error && !correction" class="mb-4 rounded-xs bg-rose-50 p-3 text-sm text-rose-800" role="alert">{{ error }}</p>
+
+            <form v-if="action === 'payment'" class="space-y-4" @submit.prevent="recordPayment">
+              <div>
+                <label class="block text-sm font-medium text-ink">
+                  Amount
+                  <input v-model="paymentForm.amount" type="number" min="0.01" step="0.01" :class="inputClass" />
+                </label>
+                <span v-if="errors.amount" class="mt-1 block text-xs text-red-700">{{ errors.amount }}</span>
                 <button
-                  v-if="canUndoPayment(payment)"
+                  v-if="guestOwes > 0"
                   type="button"
-                  class="text-xs text-brand hover:underline"
-                  @click="startCorrection('payment', payment.id, `${payment.kind} ${money(payment.amount)}`)"
+                  class="mt-1 rounded-xs text-xs text-brand underline underline-offset-2 hover:no-underline"
+                  @click="paymentForm.amount = guestOwes.toFixed(2)"
                 >
-                  Undo
+                  Use the full {{ money(guestOwes) }}
                 </button>
-                <span class="font-semibold" :class="isStruck(payment) ? 'text-muted line-through' : 'text-ink'">{{ money(payment.amount) }}</span>
-              </span>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <p v-if="isOpen && !canPost" class="mt-4 rounded-xs bg-gray-50 p-3 text-sm text-muted ring-1 ring-brand-line">
-        You can view this bill. Posting charges and payments needs the folio posting permission.
-      </p>
-
-      <div v-if="isOpen && canPost" class="mt-4 grid gap-4 lg:grid-cols-2">
-        <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-          <h2 class="text-sm font-semibold text-ink">Post a charge</h2>
-          <form class="mt-4 grid gap-4 sm:grid-cols-2" @submit.prevent="postCharge">
-            <label class="block text-sm font-medium text-ink">
-              Charge type
-              <select v-model="chargeForm.charge_type" :class="inputClass">
-                <option v-for="type in CHARGE_TYPES" :key="type">{{ type }}</option>
-              </select>
-            </label>
-            <label class="block text-sm font-medium text-ink">
-              Amount
-              <input v-model="chargeForm.amount" type="number" min="0.01" step="0.01" :class="inputClass" />
-              <span v-if="errors.amount" class="mt-1 block text-xs text-red-700">{{ errors.amount }}</span>
-            </label>
-            <label class="block text-sm font-medium text-ink sm:col-span-2">
-              Description
-              <input v-model="chargeForm.description" maxlength="255" placeholder="e.g. Dinner for two" :class="inputClass" />
-              <span v-if="errors.description" class="mt-1 block text-xs text-red-700">{{ errors.description }}</span>
-            </label>
-            <label class="flex items-center gap-2 text-sm text-ink sm:col-span-2">
-              <input v-model="chargeForm.is_alcohol" type="checkbox" class="h-4 w-4 rounded border-brand-line text-brand focus:ring-brand/30" />
-              Contains alcohol
-            </label>
-            <div class="sm:col-span-2">
-              <button
-                type="submit"
-                :disabled="saving || !canPostCharge"
-                class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {{ saving ? 'Posting…' : 'Post charge' }}
-              </button>
-            </div>
-          </form>
-        </section>
-
-        <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-          <h2 class="text-sm font-semibold text-ink">Record a payment</h2>
-          <form class="mt-4 grid gap-4 sm:grid-cols-2" @submit.prevent="recordPayment">
-            <label class="block text-sm font-medium text-ink">
-              Mode
-              <select v-model="paymentForm.mode" :class="inputClass">
-                <option v-for="mode in PAYMENT_MODES" :key="mode">{{ mode }}</option>
-              </select>
-            </label>
-            <label class="block text-sm font-medium text-ink">
-              Kind
-              <select v-model="paymentForm.payment_kind" :class="inputClass">
-                <option v-for="kind in PAYMENT_KINDS" :key="kind">{{ kind }}</option>
-              </select>
-            </label>
-            <label class="block text-sm font-medium text-ink">
-              Amount
-              <input v-model="paymentForm.amount" type="number" min="0.01" step="0.01" :class="inputClass" />
-              <span v-if="errors.amount" class="mt-1 block text-xs text-red-700">{{ errors.amount }}</span>
-            </label>
-            <label class="block text-sm font-medium text-ink">
-              Reference {{ paymentNeedsReference ? `(required for ${paymentForm.mode})` : '(optional)' }}
-              <input v-model="paymentForm.reference" maxlength="255" :class="inputClass" />
-              <span v-if="errors.reference" class="mt-1 block text-xs text-red-700">{{ errors.reference }}</span>
-            </label>
-            <div class="sm:col-span-2">
-              <button
-                type="submit"
-                :disabled="saving || !canRecordPayment"
-                class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
-              >
+              </div>
+              <div class="grid grid-cols-2 gap-3">
+                <label class="block text-sm font-medium text-ink">
+                  Paid by
+                  <select v-model="paymentForm.mode" :class="inputClass">
+                    <option v-for="mode in PAYMENT_MODES" :key="mode">{{ mode }}</option>
+                  </select>
+                </label>
+                <label class="block text-sm font-medium text-ink">
+                  Kind
+                  <select v-model="paymentForm.payment_kind" :class="inputClass">
+                    <option v-for="kind in PAYMENT_KINDS" :key="kind">{{ kind }}</option>
+                  </select>
+                </label>
+              </div>
+              <label class="block text-sm font-medium text-ink">
+                Reference {{ paymentNeedsReference ? `(needed for ${paymentForm.mode})` : '(optional)' }}
+                <input v-model="paymentForm.reference" maxlength="255" :class="inputClass" />
+                <span v-if="errors.reference" class="mt-1 block text-xs text-red-700">{{ errors.reference }}</span>
+              </label>
+              <CashboxNotice v-if="paymentForm.mode === 'Cash' && workingProperty.id !== null" :property-id="workingProperty.id" />
+              <button type="submit" :disabled="saving || !canRecordPayment" class="w-full" :class="primaryButton">
                 {{ saving ? 'Recording…' : 'Record payment' }}
               </button>
-            </div>
-          </form>
-        </section>
-      </div>
+            </form>
 
-      <section v-if="isOpen && canRefund && owedToGuest > 0" class="mt-4 rounded-sm bg-white p-6 ring-1 ring-brand-line">
-        <h2 class="text-sm font-semibold text-ink">Refund the guest</h2>
-        <p class="mt-1 text-xs text-muted">
-          The guest has paid {{ money(owedToGuest) }} more than the bill. Record the refund only once the money has actually been
-          returned. Nothing is refunded automatically.
-        </p>
-        <form class="mt-4 grid gap-4 sm:grid-cols-2" @submit.prevent="recordRefund">
-          <label class="block text-sm font-medium text-ink">
-            Returned by
-            <select v-model="refundForm.mode" :class="inputClass">
-              <option v-for="mode in PAYMENT_MODES" :key="mode">{{ mode }}</option>
-            </select>
-          </label>
-          <label class="block text-sm font-medium text-ink">
-            Amount
-            <input v-model="refundForm.amount" type="number" min="0.01" :max="owedToGuest" step="0.01" :class="inputClass" />
-            <span v-if="errors.amount" class="mt-1 block text-xs text-red-700">{{ errors.amount }}</span>
-          </label>
-          <label class="block text-sm font-medium text-ink">
-            Reference {{ refundNeedsReference ? `(required for ${refundForm.mode})` : '(optional)' }}
-            <input v-model="refundForm.reference" maxlength="255" :class="inputClass" />
-            <span v-if="errors.reference" class="mt-1 block text-xs text-red-700">{{ errors.reference }}</span>
-          </label>
-          <label class="block text-sm font-medium text-ink">
-            Reason
-            <input v-model="refundForm.reason" maxlength="500" :class="inputClass" />
-            <span v-if="errors.reason" class="mt-1 block text-xs text-red-700">{{ errors.reason }}</span>
-          </label>
-          <label class="flex items-center gap-2 text-sm text-ink sm:col-span-2">
-            <input v-model="refundForm.money_returned" type="checkbox" class="h-4 w-4 rounded border-brand-line text-brand focus:ring-brand/30" />
-            The money has been returned to the guest
-          </label>
-          <span v-if="errors.money_returned" class="block text-xs text-red-700 sm:col-span-2">{{ errors.money_returned }}</span>
-          <div class="sm:col-span-2">
-            <button
-              type="submit"
-              :disabled="saving || !canRecordRefund"
-              class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {{ saving ? 'Recording…' : 'Record refund' }}
-            </button>
+            <form v-else-if="action === 'charge'" class="space-y-4" @submit.prevent="postCharge">
+              <label class="block text-sm font-medium text-ink">
+                Charge type
+                <select v-model="chargeForm.charge_type" :class="inputClass">
+                  <option v-for="type in CHARGE_TYPES" :key="type">{{ type }}</option>
+                </select>
+                <span v-if="errors.charge_type" class="mt-1 block text-xs text-red-700">{{ errors.charge_type }}</span>
+              </label>
+              <label class="block text-sm font-medium text-ink">
+                Description
+                <input v-model="chargeForm.description" maxlength="255" placeholder="Dinner for two" :class="inputClass" />
+                <span v-if="errors.description" class="mt-1 block text-xs text-red-700">{{ errors.description }}</span>
+              </label>
+              <label class="block text-sm font-medium text-ink">
+                Amount
+                <input v-model="chargeForm.amount" type="number" min="0.01" step="0.01" :class="inputClass" />
+                <span v-if="errors.amount" class="mt-1 block text-xs text-red-700">{{ errors.amount }}</span>
+              </label>
+              <label class="flex items-center gap-2 text-sm text-ink">
+                <input v-model="chargeForm.is_alcohol" type="checkbox" class="h-4 w-4 rounded border-brand-line text-brand focus:ring-brand/30" />
+                Contains alcohol
+              </label>
+              <button type="submit" :disabled="saving || !canPostCharge" class="w-full" :class="primaryButton">
+                {{ saving ? 'Posting…' : 'Post charge' }}
+              </button>
+            </form>
+
+            <form v-else class="space-y-4" @submit.prevent="recordRefund">
+              <p class="text-xs text-muted">
+                The guest has paid {{ money(owedToGuest) }} more than the bill. Record the refund only after you have given the money back. Nothing is refunded
+                automatically.
+              </p>
+              <label class="block text-sm font-medium text-ink">
+                Amount
+                <input v-model="refundForm.amount" type="number" min="0.01" :max="owedToGuest" step="0.01" :class="inputClass" />
+                <span v-if="errors.amount" class="mt-1 block text-xs text-red-700">{{ errors.amount }}</span>
+              </label>
+              <label class="block text-sm font-medium text-ink">
+                Returned by
+                <select v-model="refundForm.mode" :class="inputClass">
+                  <option v-for="mode in PAYMENT_MODES" :key="mode">{{ mode }}</option>
+                </select>
+              </label>
+              <label class="block text-sm font-medium text-ink">
+                Reference {{ refundNeedsReference ? `(needed for ${refundForm.mode})` : '(optional)' }}
+                <input v-model="refundForm.reference" maxlength="255" :class="inputClass" />
+                <span v-if="errors.reference" class="mt-1 block text-xs text-red-700">{{ errors.reference }}</span>
+              </label>
+              <label class="block text-sm font-medium text-ink">
+                Reason
+                <input v-model="refundForm.reason" maxlength="500" :class="inputClass" />
+                <span v-if="errors.reason" class="mt-1 block text-xs text-red-700">{{ errors.reason }}</span>
+              </label>
+              <CashboxNotice v-if="refundForm.mode === 'Cash' && workingProperty.id !== null" :property-id="workingProperty.id" taking-out />
+              <label class="flex items-start gap-2 text-sm text-ink">
+                <input v-model="refundForm.money_returned" type="checkbox" class="mt-0.5 h-4 w-4 rounded border-brand-line text-brand focus:ring-brand/30" />
+                The money has been returned to the guest
+              </label>
+              <span v-if="errors.money_returned" class="block text-xs text-red-700">{{ errors.money_returned }}</span>
+              <button type="submit" :disabled="saving || !canRecordRefund" class="w-full" :class="primaryButton">
+                {{ saving ? 'Recording…' : 'Record refund' }}
+              </button>
+            </form>
           </div>
-        </form>
-      </section>
-    </template>
+        </template>
+
+        <p class="border-t border-brand-line p-5 text-xs text-muted">
+          Not built yet: splitting a bill, a bill for each guest, proforma and advance bills, and the final invoice.
+        </p>
+      </aside>
+    </div>
   </template>
 
-  <!-- Billing overview -->
+  <!-- All bills -->
   <template v-else>
-    <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-      <div class="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 class="text-sm font-semibold text-ink">Night Audit</h2>
-          <p class="mt-1 text-xs text-muted">
-            Clear what is open, post room and tax, roll the business date and print the audit pack. Runs automatically every night at the time set in Settings.
-          </p>
+    <Alert :message="error" />
+
+    <section class="flex flex-col overflow-hidden rounded-sm border border-brand-line bg-white md:min-h-[calc(100dvh-6rem)]" :aria-busy="loading">
+      <div class="flex flex-wrap items-center justify-between gap-3 px-6 pb-3 pt-5">
+        <h1 class="font-semibold text-ink">Bills &amp; Payments</h1>
+        <div class="flex w-full flex-wrap items-center gap-3 sm:w-auto">
+          <div class="relative w-full sm:w-80">
+            <Icon name="magnifying-glass" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+            <input
+              v-model="search"
+              type="search"
+              placeholder="Guest, room or bill number"
+              aria-label="Search bills"
+              class="w-full rounded-xs bg-white py-2 pl-10 pr-3 text-sm text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand/30"
+            />
+          </div>
+          <RouterLink to="/front-desk/cashbox" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200">
+            <Icon name="cash-register" /> Cashbox
+          </RouterLink>
+          <RouterLink to="/front-desk/night-audit" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200">
+            <Icon name="moon" /> End of Day
+          </RouterLink>
         </div>
-        <RouterLink
-          to="/front-desk/night-audit"
-          class="inline-flex items-center gap-2 rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark"
+      </div>
+
+      <div class="flex shrink-0 overflow-x-auto border-b border-brand-line px-2" role="group" aria-label="Bill groups">
+        <button
+          v-for="item in tabs"
+          :key="item.key"
+          type="button"
+          class="flex h-12 shrink-0 items-center gap-2.5 border-b-2 px-4 text-sm transition-colors focus-visible:-outline-offset-2"
+          :class="item.key === tab ? 'border-brand font-semibold text-brand' : 'border-transparent text-muted hover:border-brand/30 hover:text-brand'"
+          :aria-pressed="item.key === tab"
+          @click="tab = item.key"
         >
-          <Icon name="moon" /> Open Night Audit
-        </RouterLink>
-      </div>
-    </section>
-
-    <section class="mt-4 rounded-sm bg-white p-6 ring-1 ring-brand-line">
-      <div class="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 class="text-sm font-semibold text-ink">Cashier till</h2>
-          <p class="mt-1 text-xs text-muted">Open your till, reconcile cash and close the session under Finance → Cashier. Collections live there now.</p>
-        </div>
-        <button type="button" disabled title="Cashier till is not built yet" :class="disabledButton">Open My Till</button>
-      </div>
-    </section>
-
-    <section class="mt-4 rounded-sm bg-white p-6 ring-1 ring-brand-line">
-      <div class="flex flex-wrap items-baseline justify-between gap-4">
-        <h2 class="text-sm font-semibold text-ink">Folios</h2>
-        <p class="text-xs text-muted">Click a folio to post charges and record payments.</p>
+          {{ item.label }}
+          <span
+            v-if="loaded"
+            class="min-w-6 rounded-xs px-1.5 py-0.5 text-center text-xs font-semibold tabular-nums"
+            :class="item.key === tab ? 'bg-brand-soft text-brand' : 'bg-gray-100 text-muted'"
+          >
+            {{ item.count }}
+          </span>
+        </button>
       </div>
 
-      <div class="mt-4 overflow-x-auto">
-        <table class="w-full min-w-[44rem] text-left text-sm">
-          <thead class="text-xs uppercase tracking-wider text-muted">
-            <tr class="border-b border-brand-line">
-              <th scope="col" class="px-3 py-3 font-medium">Folio</th>
-              <th scope="col" class="px-3 py-3 font-medium">Guest</th>
-              <th scope="col" class="px-3 py-3 font-medium">Status</th>
-              <th scope="col" class="px-3 py-3 text-right font-medium">Total</th>
-              <th scope="col" class="px-3 py-3 text-right font-medium">Paid</th>
-              <th scope="col" class="px-3 py-3 text-right font-medium">Balance</th>
+      <div class="overflow-x-auto transition-opacity" :class="{ 'opacity-60': loading && folios.length }">
+        <table class="w-full min-w-[60rem] table-fixed text-left text-sm">
+          <thead class="text-xs text-muted">
+            <tr class="h-10 border-b border-brand-line">
+              <th scope="col" class="w-44 pl-6 pr-4 font-semibold">Room</th>
+              <th scope="col" class="px-4 font-semibold">Guest</th>
+              <th scope="col" class="px-4 font-semibold">Stay</th>
+              <th scope="col" class="w-36 px-4 text-right font-semibold">Charges</th>
+              <th scope="col" class="w-36 px-4 text-right font-semibold">Paid</th>
+              <th scope="col" class="w-40 pl-4 pr-6 text-right font-semibold">Balance</th>
             </tr>
           </thead>
           <tbody>
             <tr
-              v-for="folio in folios"
+              v-for="folio in pageRows"
               :key="folio.id"
-              class="cursor-pointer border-b border-brand-line last:border-0 hover:bg-brand-soft"
-              tabindex="0"
+              class="h-16 cursor-pointer border-b border-gray-100 transition-colors hover:bg-gray-200"
               @click="openFolio(folio)"
-              @keydown.enter="openFolio(folio)"
             >
-              <td class="px-3 py-3 font-semibold text-ink">{{ folio.number }}</td>
-              <td class="px-3 py-3 text-ink">{{ folio.guest }}</td>
-              <td class="px-3 py-3">
+              <td class="py-2 pl-6 pr-4">
                 <span
-                  class="rounded-full px-2 py-1 text-xs font-medium ring-1"
-                  :class="folio.status === 'Open' ? 'bg-amber-50 text-amber-800 ring-amber-200' : 'bg-gray-100 text-gray-700 ring-gray-200'"
+                  v-if="folio.room_number"
+                  class="inline-flex h-7 min-w-18 items-center gap-2.5 rounded-l-full rounded-r-xs bg-brand pl-2.5 pr-3 font-semibold tabular-nums text-white"
                 >
-                  {{ folio.status }}
+                  <span class="size-2 shrink-0 rounded-full bg-white" aria-hidden="true" />
+                  {{ folio.room_number }}
                 </span>
+                <span v-else class="text-muted">No room</span>
+                <p v-if="folio.room_type" class="mt-0.5 truncate text-xs text-muted">{{ folio.room_type }}</p>
               </td>
-              <td class="px-3 py-3 text-right text-ink">{{ money(folio.total) }}</td>
-              <td class="px-3 py-3 text-right text-ink">{{ money(folio.paid) }}</td>
-              <td class="px-3 py-3 text-right font-semibold" :class="folio.balance > 0 ? 'text-amber-700' : 'text-emerald-700'">
-                {{ money(folio.balance) }}
+              <td class="px-4 py-2">
+                <button
+                  type="button"
+                  class="block max-w-full truncate text-left font-semibold text-ink underline-offset-4 hover:text-brand hover:underline focus-visible:-outline-offset-2"
+                  @click.stop="openFolio(folio)"
+                >
+                  {{ folio.guest || 'No name' }}
+                </button>
+                <p class="truncate text-xs text-muted">{{ folio.number }}{{ folio.status === 'Open' ? '' : `, ${folio.status.toLowerCase()}` }}</p>
+              </td>
+              <td class="px-4 py-2">
+                <template v-if="folio.arrival && folio.departure">
+                  <p class="truncate text-ink">{{ shortDate(folio.arrival) }} to {{ shortDate(folio.departure) }}</p>
+                  <p class="text-xs text-muted">{{ folio.stay_status }}</p>
+                </template>
+                <span v-else class="text-muted">No stay</span>
+              </td>
+              <td class="px-4 py-2 text-right tabular-nums" :class="folio.total ? 'text-ink' : 'text-muted'">{{ money(folio.total) }}</td>
+              <td class="px-4 py-2 text-right tabular-nums" :class="folio.paid ? 'text-ink' : 'text-muted'">{{ money(folio.paid) }}</td>
+              <td class="py-2 pl-4 pr-6 text-right tabular-nums">
+                <template v-if="folio.balance > 0">
+                  <p class="font-semibold text-amber-800">{{ money(folio.balance) }}</p>
+                  <p class="text-xs text-muted">to pay</p>
+                </template>
+                <template v-else-if="folio.balance < 0">
+                  <p class="font-semibold text-emerald-700">{{ money(-folio.balance) }}</p>
+                  <p class="text-xs text-muted">in credit</p>
+                </template>
+                <p v-else class="text-muted">{{ folio.total || folio.paid ? 'Paid' : 'Nothing yet' }}</p>
               </td>
             </tr>
-            <tr v-if="!folios.length">
-              <td colspan="6" class="px-3 py-12 text-center text-sm text-muted">
-                {{ !loaded || loading ? 'Loading folios…' : 'No folios yet. A folio opens when a guest books a stay.' }}
+            <tr v-if="!pageRows.length">
+              <td colspan="6" class="h-80 px-6 text-center text-muted">
+                <div v-if="loading" class="flex justify-center"><Spinner /></div>
+                <template v-else-if="loaded && !error">{{ emptyText }}</template>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
+
+      <TablePager v-if="rows.length" v-model:page="page" class="mt-auto px-6 py-2" label="Bill pages" :page-size="PAGE_SIZE" :total="rows.length" />
     </section>
   </template>
 </template>

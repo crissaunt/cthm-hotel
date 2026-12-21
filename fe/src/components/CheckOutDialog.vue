@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/lib/api'
+import { can } from '@/lib/session'
 import { MODES_NEEDING_REFERENCE, PAYMENT_MODES, formatMoney, requestKey, type ReservationDetail } from '@/lib/reservation-detail'
+import CashboxNotice from '@/components/CashboxNotice.vue'
+import PayerForm from '@/components/PayerForm.vue'
 import DepositPanel from '@/components/DepositPanel.vue'
 import FolioReceiptDialog from '@/components/FolioReceiptDialog.vue'
 import Icon from '@/components/Icon.vue'
@@ -29,12 +32,20 @@ const paymentMode = ref(PAYMENT_MODES[0])
 const paymentReference = ref('')
 const paymentKey = ref(requestKey())
 
-const balance = computed(() => current.value.folio?.balance ?? 0)
+// What the guest owes: the folio balance less the room, when a company or travel agent pays for it.
+const balance = computed(() => current.value.payer.guest_owes)
+const changingPayer = ref(false)
 const guestOwes = computed(() => Math.max(balance.value, 0))
 const owedToGuest = computed(() => Math.max(-balance.value, 0))
 const depositHeld = computed(() => current.value.security_deposit.held)
 const needsReference = computed(() => MODES_NEEDING_REFERENCE.includes(paymentMode.value ?? ''))
 const activeIndex = computed(() => (step.value === 'done' ? steps.length : steps.findIndex((item) => item.key === step.value)))
+
+// A guest leaving before the day is closed has no room night on the bill: charge it, or a supervisor says why not.
+const nightDue = computed(() => current.value.room_night_due)
+const canWaiveNight = computed(() => can('folio.waive_room_charge'))
+const noChargeReason = ref('')
+const nightUnsettled = computed(() => nightDue.value !== null && !(canWaiveNight.value && noChargeReason.value.trim() !== ''))
 
 const money = (amount: number) => formatMoney(amount, props.currency)
 const primaryButton =
@@ -45,6 +56,11 @@ const secondaryButton =
 async function refresh() {
   const res = await api.get<{ data: ReservationDetail }>(`/properties/${props.propertyId}/reservations/${current.value.id}`)
   current.value = res.data.data
+}
+
+async function onPayerSaved() {
+  changingPayer.value = false
+  await refreshQuietly()
 }
 
 async function refreshQuietly() {
@@ -88,11 +104,27 @@ async function recordPayment() {
   }
 }
 
+async function chargeNight() {
+  busy.value = true
+  error.value = ''
+  try {
+    await api.post(`/properties/${props.propertyId}/reservations/${current.value.id}/room-night`)
+    noChargeReason.value = ''
+    await refresh()
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    busy.value = false
+  }
+}
+
 async function checkOut() {
   busy.value = true
   error.value = ''
   try {
-    await api.post(`/properties/${props.propertyId}/reservations/${current.value.id}/check-out`)
+    await api.post(`/properties/${props.propertyId}/reservations/${current.value.id}/check-out`, {
+      no_room_charge_reason: nightDue.value === null ? null : noChargeReason.value.trim(),
+    })
     step.value = 'done'
     emit('checked-out')
   } catch (e) {
@@ -128,7 +160,7 @@ onMounted(() => dialogEl.value?.focus())
         <button
           type="button"
           aria-label="Close"
-          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
           @click="emit('close')"
         >
           <Icon name="xmark" />
@@ -158,13 +190,35 @@ onMounted(() => dialogEl.value?.focus())
 
         <!-- Bill -->
         <template v-if="step === 'bill'">
+          <section v-if="nightDue" class="space-y-3 rounded-sm bg-amber-50 p-4 ring-1 ring-amber-300">
+            <div>
+              <h3 class="text-sm font-semibold text-amber-900">No room night has been charged</h3>
+              <p class="mt-1 text-sm text-amber-800">
+                Room nights are added at End of Day, and this guest is leaving before that. Charge the first night to continue.
+              </p>
+            </div>
+            <button v-if="can('folio.post')" type="button" :disabled="busy" :class="primaryButton" @click="chargeNight">
+              Charge one night, {{ money(nightDue.total) }}
+            </button>
+            <label v-if="canWaiveNight" class="block text-sm text-amber-900">
+              Or give a reason for no charge
+              <input
+                v-model="noChargeReason"
+                type="text"
+                maxlength="255"
+                class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+              />
+              <span class="mt-1 block text-xs text-amber-800">Kept on the booking with your name and the time.</span>
+            </label>
+            <p v-else class="text-sm text-amber-800">If there should be no charge, a supervisor has to check this guest out.</p>
+          </section>
           <p v-if="owedToGuest > 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
             Owed to guest {{ money(owedToGuest) }}. Refunds are not recorded here yet.
           </p>
           <p v-else-if="guestOwes > 0" class="rounded-xs bg-red-50 p-3 text-sm text-red-700">
             Guest owes {{ money(guestOwes) }}. Collect it before check-out.
           </p>
-          <p v-else class="rounded-xs bg-emerald-50 p-3 text-sm text-emerald-800">The bill is settled.</p>
+          <p v-else-if="!nightDue" class="rounded-xs bg-emerald-50 p-3 text-sm text-emerald-800">The bill is settled.</p>
 
           <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
             <h3 class="text-sm font-semibold text-ink">Stay summary</h3>
@@ -188,12 +242,42 @@ onMounted(() => dialogEl.value?.focus())
             </dl>
           </section>
 
+          <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+            <div class="flex items-start justify-between gap-4">
+              <div>
+                <h3 class="text-sm font-semibold text-ink">Who pays</h3>
+                <p class="mt-1 text-sm text-ink">
+                  <template v-if="current.payer.kind === 'guest'">The guest pays the whole bill.</template>
+                  <template v-else>
+                    {{ current.payer.name }} pays {{ money(current.payer.covered) }} for the room. It is billed to them at check-out.
+                  </template>
+                </p>
+                <p v-if="current.payer.suggested" class="mt-1 text-sm text-amber-800">
+                  The booking names {{ current.payer.suggested.name }}. Check who pays before you collect money.
+                </p>
+              </div>
+              <button type="button" :class="secondaryButton" @click="changingPayer = !changingPayer">
+                {{ changingPayer ? 'Cancel' : 'Change' }}
+              </button>
+            </div>
+            <PayerForm
+              v-if="changingPayer"
+              class="mt-4"
+              hide-expected
+              :property-id="propertyId"
+              :reservation-id="current.id"
+              :payer="current.payer"
+              :currency="currency"
+              @saved="onPayerSaved"
+            />
+          </section>
+
           <DepositPanel
             :property-id="propertyId"
             :reservation-id="current.id"
             :currency="currency"
             :deposit="current.security_deposit"
-            :folio-balance="current.folio?.balance ?? null"
+            :folio-balance="current.payer.guest_owes"
             @changed="refreshQuietly"
           />
           <p v-if="depositHeld > 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
@@ -233,6 +317,7 @@ onMounted(() => dialogEl.value?.focus())
                 class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
               />
             </label>
+            <CashboxNotice v-if="paymentMode === 'Cash'" class="sm:col-span-2" :property-id="propertyId" />
             <div class="flex items-center justify-between gap-3 sm:col-span-2">
               <p class="text-sm text-muted">Still owed {{ money(guestOwes) }}</p>
               <button type="submit" :disabled="busy || !(Number(paymentAmount) > 0) || (needsReference && paymentReference.trim() === '')" :class="primaryButton">
@@ -248,8 +333,14 @@ onMounted(() => dialogEl.value?.focus())
             Check {{ current.guest.name }} out of {{ current.room.number ? `room ${current.room.number}` : 'the room' }}. The room will be
             marked Vacant and Dirty for housekeeping.
           </p>
+          <p v-if="current.payer.covered > 0" class="rounded-xs bg-brand-soft p-3 text-sm text-brand">
+            {{ money(current.payer.covered) }} for the room will be billed to {{ current.payer.name }}. This cannot be changed after check-out.
+          </p>
           <p v-if="owedToGuest > 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
             Owed to guest {{ money(owedToGuest) }} stays on the folio. Record a refund on the bill once the money is returned.
+          </p>
+          <p v-if="nightDue" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+            No room night is charged. Reason: {{ noChargeReason.trim() }}
           </p>
           <p v-if="depositHeld > 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
             A security deposit of {{ money(depositHeld) }} is still held. Go back to the bill and settle it first.
@@ -266,7 +357,7 @@ onMounted(() => dialogEl.value?.focus())
           <button
             v-if="current.folio"
             type="button"
-            class="mt-4 rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft"
+            class="mt-4 rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200"
             @click="showReceipt = true"
           >
             View receipt
@@ -281,11 +372,11 @@ onMounted(() => dialogEl.value?.focus())
         <span v-else />
 
         <div class="flex gap-2">
-          <button v-if="step === 'bill'" type="button" :class="primaryButton" @click="goToPayment">Continue</button>
+          <button v-if="step === 'bill'" type="button" :disabled="busy || nightUnsettled" :class="primaryButton" @click="goToPayment">Continue</button>
           <button v-else-if="step === 'payment'" type="button" :disabled="guestOwes > 0" :class="primaryButton" @click="step = 'checkout'">
             Continue
           </button>
-          <button v-else-if="step === 'checkout'" type="button" :disabled="busy || guestOwes > 0 || depositHeld > 0" :class="primaryButton" @click="checkOut">
+          <button v-else-if="step === 'checkout'" type="button" :disabled="busy || guestOwes > 0 || depositHeld > 0 || nightUnsettled" :class="primaryButton" @click="checkOut">
             {{ busy ? 'Checking out…' : 'Check out guest' }}
           </button>
           <button v-else type="button" :class="primaryButton" @click="emit('close')">Close</button>

@@ -380,7 +380,8 @@ final class SampleData
             $status = match (true) {
                 $out < $this->today => 'Checked Out',
                 $out->equalTo($this->today) => mt_rand(0, 1) ? 'Checked Out' : 'Checked In',
-                $in->equalTo($this->today) => mt_rand(0, 1) ? 'Checked In' : 'Confirmed',
+                // While the last guest is still in the room, the next one waits: a room never has two guests checked in.
+                $in->equalTo($this->today) => mt_rand(0, 1) && ! $occupied ? 'Checked In' : 'Confirmed',
                 $in < $this->today => 'Checked In',
                 default => 'Confirmed',
             };
@@ -394,7 +395,7 @@ final class SampleData
                 $housekeeping = mt_rand(0, 3) === 0 ? 'Dirty' : 'Clean';
             } elseif ($status === 'Checked Out' && $out->equalTo($this->today)) {
                 $housekeeping = 'Dirty';
-            } elseif ($status === 'Confirmed' && $in->equalTo($this->today)) {
+            } elseif ($status === 'Confirmed' && $in->equalTo($this->today) && ! $occupied) {
                 $housekeeping = mt_rand(0, 1) ? 'Inspected' : 'Ready';
             }
         }

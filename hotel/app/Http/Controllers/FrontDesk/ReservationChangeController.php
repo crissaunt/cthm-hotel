@@ -7,13 +7,14 @@ use App\Models\Property;
 use App\Support\Reservations\Amendments;
 use App\Support\Reservations\Cancellations;
 use App\Support\Reservations\NoShows;
+use App\Support\Reservations\Unconfirmed;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Validation\Rule;
 
 /**
- * Changing a booking's stay (dates, room type, guests, rate plan), and the no-show quote and guarantee.
+ * Changing a booking's stay (dates, room type, guests, rate plan), confirming it, and the no-show quote and guarantee.
  */
 class ReservationChangeController extends Controller
 {
@@ -22,6 +23,7 @@ class ReservationChangeController extends Controller
     public function __construct(
         private readonly Amendments $amendments,
         private readonly NoShows $noShows,
+        private readonly Unconfirmed $unconfirmed,
     ) {}
 
     /**
@@ -56,6 +58,16 @@ class ReservationChangeController extends Controller
         ], $request->user());
 
         return response()->json(['data' => $outcome['result']], Response::HTTP_OK);
+    }
+
+    /**
+     * Confirms a booking that is Requested, Held or Pending Payment.
+     */
+    public function confirm(Request $request, Property $property, int $reservation): JsonResponse
+    {
+        $this->unconfirmed->confirm($property, $reservation, $request->user());
+
+        return response()->json(['data' => ['id' => $reservation, 'status' => 'Confirmed']]);
     }
 
     /**

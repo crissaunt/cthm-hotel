@@ -62,7 +62,7 @@ const emit = defineEmits<{ close: [] }>()
       <button
         type="button"
         aria-label="Previous month"
-        class="flex h-8 w-8 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+        class="flex h-8 w-8 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
         @click="shiftMonth(-1)"
       >
         <Icon name="chevron-left" />
@@ -71,7 +71,7 @@ const emit = defineEmits<{ close: [] }>()
       <button
         type="button"
         aria-label="Next month"
-        class="flex h-8 w-8 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+        class="flex h-8 w-8 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
         @click="shiftMonth(1)"
       >
         <Icon name="chevron-right" />

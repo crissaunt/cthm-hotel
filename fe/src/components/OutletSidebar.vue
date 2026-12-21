@@ -57,7 +57,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
-  <div class="fixed inset-0 z-40 bg-ink/40" @click="emit('close')" />
+  <div class="fixed inset-0 z-40 bg-ink/40" />
   <aside
     ref="panel"
     tabindex="-1"

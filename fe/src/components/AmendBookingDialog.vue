@@ -215,7 +215,7 @@ const inputClass =
         <button
           type="button"
           aria-label="Close"
-          class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+          class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
           @click="emit('close')"
         >
           <Icon name="xmark" />
@@ -286,7 +286,7 @@ const inputClass =
             <button
               type="button"
               :disabled="quoting"
-              class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:opacity-50"
+              class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:opacity-50"
               @click="check"
             >
               {{ quoting ? 'Checking…' : quoteCurrent ? 'Check again' : 'Check price and rooms' }}

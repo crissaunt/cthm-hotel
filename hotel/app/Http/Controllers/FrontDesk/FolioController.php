@@ -9,7 +9,9 @@ use App\Support\BusinessDate;
 use App\Support\Folio\Deposits;
 use App\Support\Folio\Folios;
 use App\Support\Folio\Ledger;
+use App\Support\Folio\Payers;
 use App\Support\Folio\PaymentModes;
+use App\Support\Folio\RoomCharges;
 use App\Support\Money;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -33,6 +35,7 @@ class FolioController extends Controller
         private readonly Folios $folios,
         private readonly Ledger $ledger,
         private readonly Deposits $deposits,
+        private readonly Payers $payers,
     ) {}
 
     /**
@@ -44,11 +47,13 @@ class FolioController extends Controller
 
         $folios = DB::table('folios')
             ->leftJoin('reservations', 'reservations.id', '=', 'folios.reservation_id')
+            ->leftJoin('rooms', 'rooms.id', '=', 'reservations.room_id')
+            ->leftJoin('room_types', 'room_types.id', '=', 'reservations.room_type_id')
             ->where('folios.property_id', $property->getKey())
             // A cancelled booking's folio stays listed while it is open: a cancellation charge or a refund is still due.
             ->where(fn ($query) => $query->whereNull('reservations.status')->orWhere('reservations.status', '!=', 'Cancelled')->orWhere('folios.status', 'Open'))
             ->orderBy('folios.code')
-            ->get(['folios.id', 'folios.code', 'folios.guest_name', 'folios.status', 'folios.reservation_id', 'folios.grand_total', 'folios.payments_total', 'folios.balance']);
+            ->get(['folios.id', 'folios.code', 'folios.guest_name', 'folios.status', 'folios.reservation_id', 'folios.grand_total', 'folios.payments_total', 'folios.balance', 'reservations.status as stay_status', 'reservations.check_in_date', 'reservations.check_out_date', 'rooms.room_number', 'room_types.room_type_name']);
 
         return response()->json(['data' => $folios->map(fn (object $folio): array => [
             'id' => (int) $folio->id,
@@ -56,6 +61,11 @@ class FolioController extends Controller
             'guest' => (string) ($folio->guest_name ?? ''),
             'status' => (string) ($folio->status ?? 'Open'),
             'reservation_id' => $folio->reservation_id !== null ? (int) $folio->reservation_id : null,
+            'stay_status' => $folio->stay_status,
+            'arrival' => $folio->check_in_date,
+            'departure' => $folio->check_out_date,
+            'room_number' => $folio->room_number,
+            'room_type' => $folio->room_type_name,
             'total' => Money::float(Money::cents($folio->grand_total)),
             'paid' => Money::float(Money::cents($folio->payments_total)),
             'balance' => Money::float(Money::cents($folio->balance)),
@@ -80,18 +90,16 @@ class FolioController extends Controller
             'idempotency_key' => ['nullable', 'string', 'max:100'],
         ]);
 
-        $record = $this->posting($property, $folio, fn (object $open): int => $this->ledger->postCharge(
-            $property,
-            $open,
-            $validated['charge_type'],
-            $validated['description'],
-            Money::cents($validated['amount']),
-            [
+        $key = $this->key($request, $validated);
+        $record = $this->posting($property, $folio, function (object $open) use ($request, $property, $validated, $key): int {
+            RoomCharges::assertAllowed($open, $validated['charge_type'], $key);
+
+            return $this->ledger->postCharge($property, $open, $validated['charge_type'], $validated['description'], Money::cents($validated['amount']), [
                 'is_alcohol' => (bool) ($validated['is_alcohol'] ?? false),
-                'idempotency_key' => $this->key($request, $validated),
+                'idempotency_key' => $key,
                 'user_id' => $request->user()?->getKey(),
-            ],
-        ));
+            ]);
+        });
 
         $this->audit->record('folio.charge_posted', null, [
             'folio' => $record['folio']->code,
@@ -311,7 +319,7 @@ class FolioController extends Controller
         $payments = DB::table('folio_payments')->where('folio_id', $folio->id)->orderBy('posting_date')->orderBy('id')->get();
         $undoneCharges = $charges->pluck('reverses_charge_id')->filter()->map(fn (mixed $id): int => (int) $id)->all();
         $undonePayments = $payments->pluck('reverses_payment_id')->filter()->map(fn (mixed $id): int => (int) $id)->all();
-        $stay = $folio->reservation_id !== null ? DB::table('reservations')->where('id', $folio->reservation_id)->first(['id']) : null;
+        $stay = $folio->reservation_id !== null ? DB::table('reservations')->where('id', $folio->reservation_id)->first(['id', 'amount_after_tax', 'company_id', 'travel_agent_id']) : null;
 
         return [
             'id' => (int) $folio->id,
@@ -365,6 +373,7 @@ class FolioController extends Controller
                 'payments' => Money::float(Money::cents($folio->payments_total)),
                 'balance' => Money::float(Money::cents($folio->balance)),
             ],
+            'payer' => $stay === null ? null : $this->payers->summary($stay),
             'deposit' => $stay === null ? null : $this->deposits->summary($property, $stay),
         ];
     }

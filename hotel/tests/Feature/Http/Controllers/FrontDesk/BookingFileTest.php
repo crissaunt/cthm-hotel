@@ -289,3 +289,38 @@ it('does not show a guest history to another hotel', function () {
 
     $this->getJson("/api/properties/{$this->hotel->id}/guests/{$guestId}/booking-history")->assertNotFound();
 });
+
+it('saves the first and last name apart and makes the full name from them', function () {
+    Sanctum::actingAs($this->desk);
+
+    $id = $this->postJson("/api/properties/{$this->hotel->id}/reservations", bfBookingPayload(['guest_name' => null, 'first_name' => '  Juan  Carlos ', 'last_name' => 'Dela Cruz', 'phone' => '09171230001']))->assertCreated()->json('data.id');
+
+    $stay = DB::table('reservations')->where('id', $id)->first();
+    expect($stay->guest_name)->toBe('Juan Carlos Dela Cruz')
+        ->and(DB::table('guests')->where('id', $stay->guest_id)->first())->first_name->toBe('Juan Carlos')->last_name->toBe('Dela Cruz')->full_name->toBe('Juan Carlos Dela Cruz');
+
+    $this->getJson("/api/properties/{$this->hotel->id}/guests/lookup?phone=09171230001")->assertJsonPath('data.0.first_name', 'Juan Carlos')->assertJsonPath('data.0.last_name', 'Dela Cruz');
+});
+
+it('accepts a guest with one name and refuses a booking with none', function () {
+    Sanctum::actingAs($this->desk);
+    $url = "/api/properties/{$this->hotel->id}/reservations";
+
+    $id = $this->postJson($url, bfBookingPayload(['guest_name' => null, 'first_name' => 'Loren', 'last_name' => null]))->assertCreated()->json('data.id');
+    expect(DB::table('reservations')->where('id', $id)->value('guest_name'))->toBe('Loren');
+
+    $this->postJson($url, bfBookingPayload(['guest_name' => null, 'first_name' => ' ', 'last_name' => 'Cruz']))->assertUnprocessable()->assertJsonValidationErrors('guest_name');
+});
+
+it('recognises a returning guest saved under one name field, and fills in the split', function () {
+    Sanctum::actingAs($this->desk);
+    $url = "/api/properties/{$this->hotel->id}/reservations";
+    DB::table('rooms')->insert(['property_id' => $this->hotel->id, 'room_type_id' => $this->type->id, 'room_number' => '990', 'housekeeping_status' => 'Clean', 'created_at' => now(), 'updated_at' => now()]);
+
+    $first = $this->postJson($url, bfBookingPayload(['guest_name' => 'Ana Dela Cruz', 'phone' => '09171230002']))->assertCreated()->json('data.id');
+    $second = $this->postJson($url, bfBookingPayload(['guest_name' => null, 'first_name' => 'Ana', 'last_name' => 'Dela Cruz', 'phone' => '09171230002']))->assertCreated()->json('data.id');
+
+    $guests = DB::table('reservations')->whereIn('id', [$first, $second])->pluck('guest_id')->unique();
+    expect($guests)->toHaveCount(1)
+        ->and(DB::table('guests')->where('id', $guests->first())->first())->first_name->toBe('Ana')->last_name->toBe('Dela Cruz');
+});

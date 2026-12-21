@@ -11,6 +11,7 @@ import {
   type DepositSummary,
 } from '@/lib/reservation-detail'
 import Alert from '@/components/Alert.vue'
+import CashboxNotice from '@/components/CashboxNotice.vue'
 
 /**
  * A stay's security deposit: what is held apart from the bill, its history, and the actions the user may take on it.
@@ -43,7 +44,7 @@ const errors = ref<Record<string, string>>({})
 
 const inputClass =
   'mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30'
-const buttonClass = 'rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50'
+const buttonClass = 'rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50'
 
 const held = computed(() => props.deposit.held)
 const due = computed(() => Math.max(props.folioBalance ?? 0, 0))
@@ -193,6 +194,14 @@ async function submit() {
         <input v-model="reason" maxlength="500" :required="action === 'withhold' || action === 'undo'" :class="inputClass" />
         <span v-if="errors.reason" class="mt-1 block text-xs text-red-700">{{ errors.reason }}</span>
       </label>
+
+      <CashboxNotice
+        v-if="(action === 'collect' || action === 'refund') && mode === 'Cash'"
+        :key="action"
+        class="sm:col-span-2"
+        :property-id="propertyId"
+        :taking-out="action === 'refund'"
+      />
 
       <label v-if="action === 'refund'" class="flex items-start gap-2 text-sm text-ink sm:col-span-2">
         <input v-model="moneyReturned" type="checkbox" class="mt-0.5 h-4 w-4 rounded border-brand-line text-brand focus:ring-brand/30" />

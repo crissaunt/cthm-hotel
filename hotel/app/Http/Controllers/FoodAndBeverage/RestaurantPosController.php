@@ -7,6 +7,7 @@ use App\Models\Property;
 use App\Support\Audit\AuditLogger;
 use App\Support\BusinessDate;
 use App\Support\Folio\Ledger;
+use App\Support\Folio\RoomCharges;
 use App\Support\Money;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -357,6 +358,7 @@ class RestaurantPosController extends Controller
             ->first(['folios.id', 'folios.code', 'folios.reservation_id']);
 
         abort_if($folio === null, Response::HTTP_UNPROCESSABLE_ENTITY, "No guest is checked in to room {$roomNumber} with an open folio.");
+        RoomCharges::assertAllowed($folio, 'Food & Beverage');
 
         return $folio;
     }

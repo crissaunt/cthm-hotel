@@ -143,6 +143,15 @@ describe('room board', function () {
         $this->patchJson("{$this->base}/rooms/{$this->room}/status", ['housekeeping_status' => 'Inspected'])->assertOk();
     });
 
+    it('refuses a room of another hotel and an unknown status', function () {
+        $otherRoom = hkRoom('901', 'Dirty', $this->otherHotel->id);
+        Sanctum::actingAs($this->supervisor);
+
+        $this->patchJson("{$this->base}/rooms/{$otherRoom}/status", ['housekeeping_status' => 'Clean'])->assertNotFound();
+        $this->patchJson("{$this->base}/rooms/{$this->room}/status", ['housekeeping_status' => 'Burnt'])
+            ->assertUnprocessable()->assertJsonValidationErrors('housekeeping_status');
+    });
+
     it('only inspects a clean room and never takes an occupied room out of order', function () {
         $occupied = hkRoom('102', 'Clean');
         hkGuestIn($occupied);

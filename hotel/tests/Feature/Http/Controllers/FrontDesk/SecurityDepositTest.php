@@ -168,6 +168,8 @@ it('blocks check-out while a deposit is held, and allows it once the deposit is 
     Sanctum::actingAs($this->desk);
     $this->postJson("{$this->base}/reservations/{$stay}/security-deposit", ['mode' => 'Cash', 'amount' => 5000])->assertCreated();
 
+    // A complimentary stay, so there is no room night to settle.
+    DB::table('reservations')->where('id', $stay)->update(['amount_before_tax' => 0, 'tax_amount' => 0, 'amount_after_tax' => 0]);
     $this->postJson("{$this->base}/reservations/{$stay}/check-out")
         ->assertUnprocessable()->assertJsonValidationErrors('security_deposit');
 

@@ -8,6 +8,8 @@ use App\Support\Audit\AuditLogger;
 use App\Support\Folio\Folios;
 use App\Support\Folio\Ledger;
 use App\Support\Folio\TaxResolver;
+use App\Support\Folio\UnchargedStay;
+use App\Support\Reservations\Unconfirmed;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Response;
@@ -113,6 +115,11 @@ final class NightAudit
         $postedTotal = 0.0;
 
         foreach ($this->activeStays($property, $date) as $stay) {
+            // The desk charged this night at check-out and the guest then stayed: it is already on the bill.
+            if (UnchargedStay::chargedAtDesk((int) $stay->id, $date)) {
+                continue;
+            }
+
             $key = "room-night:{$stay->id}:{$date}";
 
             if (DB::table('folio_charges')->where('idempotency_key', $key)->exists()) {
@@ -274,23 +281,14 @@ final class NightAudit
         return [
             $this->departures($property, $date),
             $this->arrivals($property, $date),
+            $this->unconfirmedArrivals($property, $date),
             $this->occupancy($property),
             $this->housekeepingTasks($property),
             $this->openChecks($property, $date),
             $this->roomChargesPosted($property, $date),
             $this->closedFolios($property, $date),
             $this->missingFolios($property, $date),
-            [
-                'key' => 'cashier_tills',
-                'department' => 'Cashiering',
-                'label' => 'Cashier till reconciliation',
-                'kind' => 'info',
-                'severity' => 'not_implemented',
-                'count' => 0,
-                'items' => [],
-                'resolve' => null,
-                'message' => null,
-            ],
+            $this->openCashbox($property),
         ];
     }
 
@@ -314,6 +312,26 @@ final class NightAudit
             'resolve' => $resolve,
             'message' => $count === 0 ? null : "{$count} {$message}",
         ];
+    }
+
+    /**
+     * An open cashbox is reported, not blocking: the night shift may still be using it.
+     *
+     * @return array<string, mixed>
+     */
+    private function openCashbox(Property $property): array
+    {
+        $session = Cashbox::current((int) $property->getKey());
+
+        return $this->check(
+            'cashier_tills',
+            'Cashiering',
+            'Cashbox counted and closed',
+            'warning',
+            'cashbox is still open. Count the cash and close it if the shift is over.',
+            $session === null ? [] : [['issue' => 'Opened on '.substr((string) $session->business_date, 0, 10)]],
+            ['label' => 'Open Cashbox', 'route' => '/front-desk/cashbox'],
+        );
     }
 
     /** @return array<string, mixed> */
@@ -355,6 +373,32 @@ final class NightAudit
             'arrival(s) are due and not checked in. Check them in or mark them no-show before closing the day.',
             $this->stayItems($rows),
             ['label' => 'Check in or mark no-show', 'route' => '/front-desk/reservations'],
+        );
+    }
+
+    /**
+     * Bookings due to arrive that nobody confirmed. They are reported, not blocking: they still hold a room, so the
+     * desk should confirm or cancel them.
+     *
+     * @return array<string, mixed>
+     */
+    private function unconfirmedArrivals(Property $property, string $date): array
+    {
+        $rows = $this->staysQuery($property)
+            ->select(['reservations.id', 'reservations.code', 'reservations.guest_name', 'rooms.room_number'])
+            ->whereIn('reservations.status', Unconfirmed::STATUSES)
+            ->where('reservations.check_in_date', '<=', $date)
+            ->orderBy('reservations.check_in_date')
+            ->get();
+
+        return $this->check(
+            'unconfirmed_arrivals',
+            'Front Desk',
+            'Arrivals due but not confirmed',
+            'warning',
+            'booking(s) due to arrive are not confirmed and still hold a room. Confirm or cancel them.',
+            $this->stayItems($rows),
+            ['label' => 'Confirm or cancel in Bookings', 'route' => '/front-desk/reservations'],
         );
     }
 
@@ -405,7 +449,7 @@ final class NightAudit
             'blocker',
             'room(s) do not match the guests in house. Fix the room or the stay before closing the day.',
             $items,
-            ['label' => 'Check Room Status', 'route' => '/front-desk/room-board'],
+            ['label' => 'Check Room Plan', 'route' => '/front-desk/tape-chart'],
         );
     }
 

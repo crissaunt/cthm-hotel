@@ -59,6 +59,12 @@ function groupPayload(int $typeId, array $rooms): array
     ];
 }
 
+/** Puts an ID on file for every guest, as the desk does before check-in. */
+function groupIdsOnFile(): void
+{
+    DB::table('guests')->update(['id_number' => 'P1234567']);
+}
+
 it('creates a group with a block and one confirmed reservation per room', function () {
     Sanctum::actingAs($this->desk);
 
@@ -130,6 +136,7 @@ it('checks in the group once every due room has a room', function () {
         ->json('data.id');
 
     $reservationIds = DB::table('reservations')->where('group_booking_id', $groupId)->orderBy('id')->pluck('id')->all();
+    groupIdsOnFile();
     DB::table('reservations')->where('id', $reservationIds[0])->update(['room_id' => $this->roomIds[0]]);
     DB::table('reservations')->where('id', $reservationIds[1])->update(['room_id' => $this->roomIds[1]]);
 
@@ -166,6 +173,7 @@ it('refuses group check-in while a past guest is still checked into one of its r
         ->json('data.id');
 
     $reservationIds = DB::table('reservations')->where('group_booking_id', $groupId)->orderBy('id')->pluck('id')->all();
+    groupIdsOnFile();
     DB::table('reservations')->where('id', $reservationIds[0])->update(['room_id' => $this->roomIds[0]]);
     DB::table('reservations')->where('id', $reservationIds[1])->update(['room_id' => $this->roomIds[1]]);
 
@@ -282,6 +290,7 @@ it('renames guests on the rooming list but not rooms that have checked in', func
         ->json('data.id');
 
     $reservationIds = DB::table('reservations')->where('group_booking_id', $groupId)->orderBy('id')->pluck('id')->all();
+    groupIdsOnFile();
 
     $this->postJson("/api/properties/{$this->hotel->id}/group-bookings/{$groupId}/rooming", [
         'rooms' => [['reservation_id' => $reservationIds[0], 'guest_name' => 'Ananya Sen']],
@@ -311,6 +320,7 @@ it('checks in only the rooms it is asked for', function () {
         ->json('data.id');
 
     $reservationIds = DB::table('reservations')->where('group_booking_id', $groupId)->orderBy('id')->pluck('id')->all();
+    groupIdsOnFile();
     foreach ($reservationIds as $index => $reservationId) {
         DB::table('reservations')->where('id', $reservationId)->update(['room_id' => $this->roomIds[$index]]);
     }

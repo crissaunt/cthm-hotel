@@ -51,7 +51,7 @@ function aqRoom(string $number, string $housekeepingStatus): int
 function aqStay(array $attributes, bool $vip = false): int
 {
     $name = $attributes['guest_name'] ?? 'Guest';
-    $guestId = DB::table('guests')->insertGetId(['code' => 'G-'.str()->random(8), 'first_name' => $name, 'full_name' => $name, 'vip' => $vip, 'created_at' => now(), 'updated_at' => now()]);
+    $guestId = DB::table('guests')->insertGetId(['code' => 'G-'.str()->random(8), 'first_name' => $name, 'full_name' => $name, 'id_number' => 'P1234567', 'vip' => $vip, 'created_at' => now(), 'updated_at' => now()]);
 
     return DB::table('reservations')->insertGetId(array_merge([
         'code' => 'RES-'.str()->random(8),

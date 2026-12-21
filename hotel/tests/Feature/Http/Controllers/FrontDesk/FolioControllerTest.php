@@ -127,3 +127,16 @@ it('does not show or change the folio of another hotel', function () {
     $this->getJson("/api/properties/{$this->hotel->id}/folios/{$otherFolioId}")->assertNotFound();
     $this->postJson("/api/properties/{$this->hotel->id}/folios/{$otherFolioId}/payments", ['mode' => 'Cash', 'amount' => 10])->assertNotFound();
 });
+
+it('lists each bill with its room and stay', function () {
+    $room = DB::table('rooms')->insertGetId(['property_id' => $this->hotel->id, 'room_type_id' => $this->type->id, 'room_number' => '101', 'created_at' => now(), 'updated_at' => now()]);
+    folioStay(['room_id' => $room, 'status' => 'Checked In']);
+    folioStay();
+    Sanctum::actingAs($this->desk);
+
+    $bills = collect($this->getJson("/api/properties/{$this->hotel->id}/folios")->assertOk()->json('data'));
+
+    expect($bills)->toHaveCount(2)
+        ->and($bills->firstWhere('stay_status', 'Checked In'))->toMatchArray(['room_number' => '101', 'room_type' => 'Standard', 'arrival' => '2026-12-11', 'departure' => '2026-12-13'])
+        ->and($bills->firstWhere('stay_status', 'Confirmed')['room_number'])->toBeNull();
+});

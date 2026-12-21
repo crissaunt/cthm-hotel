@@ -119,7 +119,7 @@ async function save() {
 </script>
 
 <template>
-  <div class="fixed inset-0 z-40 bg-ink/40" aria-hidden="true" @click="emit('close')" />
+  <div class="fixed inset-0 z-40 bg-ink/40" aria-hidden="true" />
 
   <aside
     ref="root"

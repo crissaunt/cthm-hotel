@@ -1,8 +1,20 @@
+import type { StayPayer } from '@/lib/billing-accounts'
+
 export interface Instruction {
   id: number
   department: string
   instruction: string
   done: boolean
+}
+
+/** A signature not saved yet: drawn on screen, or given on the printed card. */
+export type SignatureDraft = { method: 'screen'; image: string } | { method: 'paper'; image: null }
+
+export interface SavedSignature {
+  method: 'screen' | 'paper'
+  image: string | null
+  by: string | null
+  at: string
 }
 
 export interface ReservationDetail {
@@ -19,7 +31,8 @@ export interface ReservationDetail {
   channel: string | null
   booking_type: string
   guest: { name: string; phone: string | null; email: string | null; vip_level: string | null; stays: number }
-  room: { type: string; number: string | null; housekeeping: string | null }
+  /** capacity counts everyone in the room, the main guest included. Null when the room type has no limit set. */
+  room: { type: string; number: string | null; housekeeping: string | null; capacity: number | null }
   stay: {
     arrival: string
     departure: string
@@ -39,8 +52,16 @@ export interface ReservationDetail {
   confirmations: BookingConfirmation[]
   document: BookingConfirmationDocument
   folio: { id: number; number: string; total: number; paid: number; balance: number } | null
+  /** Who pays, and how the bill splits. The folio balance is the whole bill; the guest owes payer.guest_owes. */
+  payer: StayPayer
   security_deposit: DepositSummary
   id_on_file: boolean
+  /** Why the guest was checked in without an ID. It stays on record after the ID is added. */
+  id_waiver: { reason: string; main_guest: boolean; by: string | null; at: string } | null
+  /** The guest's signature on the registration card. */
+  card_signature: SavedSignature | null
+  /** The first night, when a guest in house has no room night on the bill. Check-out needs it charged or waived. */
+  room_night_due: { date: string; total: number } | null
   identity: { nationality: string | null; id_type: string | null; id_number: string | null }
   occupants: Occupant[]
   room_charges_allowed: boolean
@@ -121,6 +142,13 @@ export const PAYMENT_MODES = ['Cash', 'Card', 'GCash', 'Maya', 'Bank Transfer', 
 /** Modes that need a reference number to trace the money. Keep in step with PaymentModes::NEEDS_REFERENCE. */
 export const MODES_NEEDING_REFERENCE = ['Card', 'GCash', 'Maya', 'Bank Transfer', 'Cheque', 'OTA Prepaid']
 
+/** Money typed in but not recorded yet. An empty amount means nothing is being taken. */
+export interface MoneyDraft {
+  amount: number | ''
+  mode: string
+  reference: string
+}
+
 /** A fresh key for one money request, so a retried click is recorded once. */
 export function requestKey(): string {
   return typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
@@ -143,6 +171,18 @@ export function formatMoney(amount: number, currency: string): string {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(amount)
 }
 
+/** A server timestamp (UTC, with or without a zone) in the reader's own time. */
+export function dateTime(value: string): string {
+  return new Date(value.replace(' ', 'T') + (value.endsWith('Z') ? '' : 'Z')).toLocaleString()
+}
+
 export function shortDate(iso: string): string {
   return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+}
+
+/** Bookings that hold a room and still need confirming. Only a confirmed booking can be given a room or checked in. */
+export const UNCONFIRMED_STATUSES = ['Requested', 'Held', 'Pending Payment']
+
+export function isUnconfirmed(status: string): boolean {
+  return UNCONFIRMED_STATUSES.includes(status)
 }

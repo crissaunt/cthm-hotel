@@ -39,6 +39,7 @@ final class PermissionCatalogue
             'fb.view' => 'Open the food and beverage portal: restaurant POS, kitchen display, menu, ingredients and outlets',
             'folio.post' => 'Post charges and record payments and advances on guest folios',
             'folio.refund' => 'Record money returned to a guest from an overpaid folio',
+            'folio.waive_room_charge' => 'Check a guest out with no room night charged, with a recorded reason',
             'folio.adjust' => 'Void or reverse folio payments, charges and deposit entries, and adjust charges',
             'deposits.collect' => 'Take a security deposit from a guest',
             'deposits.settle' => 'Refund a security deposit or put it toward the bill',

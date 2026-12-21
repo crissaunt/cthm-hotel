@@ -107,7 +107,7 @@ const checkboxClass = 'h-4 w-4 rounded border-brand-line text-brand focus:ring-b
 const inputClass =
   'mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand/30 disabled:bg-gray-50 disabled:text-muted'
 const stepperButton =
-  'flex h-9 w-9 items-center justify-center rounded-xs bg-white text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-40'
+  'flex h-9 w-9 items-center justify-center rounded-xs bg-white text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-40'
 
 function isoDate(date: Date): string {
   const offset = date.getTimezoneOffset() * 60000
@@ -128,7 +128,8 @@ function dayDifference(from: string, to: string): number {
 function blankBooking() {
   const today = new Date()
   return {
-    guest_name: '',
+    first_name: '',
+    last_name: '',
     phone: '',
     email: '',
     others: '',
@@ -184,6 +185,20 @@ function blankBooking() {
 
 const mode = ref<Mode>('reservation')
 const booking = ref(blankBooking())
+const guestName = computed(() => `${booking.value.first_name.trim()} ${booking.value.last_name.trim()}`.trim())
+
+/** Fills both name fields. A guest saved with one full name is split at the last space, for the desk to correct. */
+function setGuestName(guest: { name: string; first_name?: string; last_name?: string | null }) {
+  const name = guest.name.trim().replace(/\s+/g, ' ')
+  const lastSpace = name.lastIndexOf(' ')
+  if (guest.first_name && guest.last_name && `${guest.first_name} ${guest.last_name}` === name) {
+    booking.value.first_name = guest.first_name
+    booking.value.last_name = guest.last_name
+  } else {
+    booking.value.first_name = lastSpace === -1 ? name : name.slice(0, lastSpace)
+    booking.value.last_name = lastSpace === -1 ? '' : name.slice(lastSpace + 1)
+  }
+}
 
 // One key per attempt at the booking. A repeated tap or a retry after a lost reply saves one booking, not two.
 const submissionKey = ref(crypto.randomUUID())
@@ -200,6 +215,8 @@ interface KnownGuest {
   id: number
   code: string
   name: string
+  first_name: string
+  last_name: string | null
   phone: string
   email: string | null
 }
@@ -208,7 +225,7 @@ const knownGuests = ref<KnownGuest[]>([])
 let lookupTimer: ReturnType<typeof setTimeout> | undefined
 
 const normalName = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase()
-const sameGuest = computed(() => knownGuests.value.find((guest) => normalName(guest.name) === normalName(booking.value.guest_name)) ?? null)
+const sameGuest = computed(() => knownGuests.value.find((guest) => normalName(guest.name) === normalName(guestName.value)) ?? null)
 // Only people who share the phone under another name: the desk confirms who this is, nothing is merged on its own.
 const otherGuests = computed(() => (sameGuest.value ? [] : knownGuests.value))
 
@@ -231,7 +248,7 @@ watch(
 )
 
 function useKnownGuest(guest: KnownGuest) {
-  booking.value.guest_name = guest.name
+  setGuestName(guest)
   if (!booking.value.email && guest.email) booking.value.email = guest.email
 }
 
@@ -240,6 +257,8 @@ interface GuestSearchResult {
   id: number
   code: string
   name: string
+  first_name: string
+  last_name: string | null
   phone: string | null
   email: string | null
   vip: boolean
@@ -257,7 +276,7 @@ const guestResults = ref<GuestSearchResult[]>([])
 
 async function searchGuests() {
   if (workingProperty.id === null) return
-  const name = booking.value.guest_name.trim()
+  const name = guestName.value
   const phone = booking.value.phone.trim()
   const email = booking.value.email.trim()
   guestSearchOpen.value = true
@@ -282,7 +301,7 @@ async function searchGuests() {
 }
 
 function useSearchedGuest(guest: GuestSearchResult) {
-  booking.value.guest_name = guest.name
+  setGuestName(guest)
   if (guest.phone) booking.value.phone = guest.phone
   if (guest.email) booking.value.email = guest.email
   guestSearchOpen.value = false
@@ -490,10 +509,10 @@ watch(
       next.check_out_date = addDays(props.prefill.checkIn, 1)
     }
     if (props.prefill?.roomTypeId) next.room_type_id = props.prefill.roomTypeId
-    if (props.prefill?.guestName) next.guest_name = props.prefill.guestName
     if (props.prefill?.phone) next.phone = props.prefill.phone
     if (props.prefill?.email) next.email = props.prefill.email
     booking.value = next
+    if (props.prefill?.guestName) setGuestName({ name: props.prefill.guestName })
     error.value = ''
     errors.value = {}
     notice.value = ''
@@ -540,7 +559,7 @@ const canConfirm = computed(
     createdId.value === null &&
     !saving.value &&
     !datesInvalid.value &&
-    Boolean(booking.value.guest_name.trim()) &&
+    Boolean(booking.value.first_name.trim()) &&
     Boolean(booking.value.phone.trim() || booking.value.email.trim()) &&
     selectedRoomType.value !== null &&
     !fullyBooked.value &&
@@ -562,7 +581,7 @@ const canWaitlist = computed(
     !saving.value &&
     fullyBooked.value &&
     availability.value?.can_waitlist === true &&
-    Boolean(booking.value.guest_name.trim()) &&
+    Boolean(booking.value.first_name.trim()) &&
     Boolean(booking.value.phone.trim() || booking.value.email.trim()) &&
     selectedRoomType.value !== null,
 )
@@ -576,7 +595,8 @@ async function joinWaitlist() {
 
   try {
     await api.post(`/properties/${workingProperty.id}/waitlist`, {
-      guest_name: booking.value.guest_name.trim(),
+      first_name: booking.value.first_name.trim(),
+      last_name: booking.value.last_name.trim() || null,
       phone: booking.value.phone || null,
       email: booking.value.email || null,
       room_type_id: Number(booking.value.room_type_id),
@@ -590,7 +610,7 @@ async function joinWaitlist() {
       purpose: booking.value.purpose_of_visit || null,
       special_requests: booking.value.special_requests || null,
     })
-    notice.value = `${booking.value.guest_name.trim()} is on the waitlist for ${shortDate(booking.value.check_in_date)}. Book them from the Waitlist screen when a room opens.`
+    notice.value = `${guestName.value} is on the waitlist for ${shortDate(booking.value.check_in_date)}. Book them from the Waitlist screen when a room opens.`
   } catch (e) {
     errors.value = fieldErrors(e)
     error.value = errorMessage(e)
@@ -643,7 +663,8 @@ async function submit() {
     const res = await api.post<{ data: { id: number } }>(`/properties/${workingProperty.id}/reservations`, {
       idempotency_key: submissionKey.value,
       new_guest: confirmedNewGuest.value,
-      guest_name: booking.value.guest_name.trim(),
+      first_name: booking.value.first_name.trim(),
+      last_name: booking.value.last_name.trim() || null,
       phone: booking.value.phone || null,
       email: booking.value.email || null,
       room_type_id: Number(booking.value.room_type_id),
@@ -691,11 +712,12 @@ async function submit() {
 </script>
 
 <template>
-  <div v-if="open" class="fixed inset-0 z-40 bg-ink/40" aria-hidden="true" @click="emit('close')" />
+  <!-- A click outside does not close the form, so a stray click cannot lose what was typed. -->
+  <div v-if="open" class="fixed inset-0 z-40 bg-ink/40" aria-hidden="true" />
 
   <aside
     v-if="open"
-    class="fixed inset-y-0 right-0 z-50 flex w-full max-w-4xl"
+    class="fixed inset-y-0 right-0 z-50 flex w-full max-w-6xl"
     role="dialog"
     aria-labelledby="new-booking-title"
     @keydown.esc="emit('close')"
@@ -740,7 +762,7 @@ async function submit() {
           <button
             type="button"
             aria-label="Close"
-            class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink"
+            class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
             @click="emit('close')"
           >
             <Icon name="xmark" />
@@ -758,15 +780,27 @@ async function submit() {
 
           <div class="grid gap-4 sm:grid-cols-2">
             <label class="block text-sm font-medium text-ink">
-              Guest name
-              <input v-model="booking.guest_name" required maxlength="255" placeholder="Type to find or create" :class="inputClass" />
-              <span v-if="errors.guest_name" class="mt-1 block text-xs text-red-700">{{ errors.guest_name }}</span>
+              First name
+              <input v-model="booking.first_name" required maxlength="120" autocomplete="off" :class="inputClass" />
+              <span v-if="errors.first_name || errors.guest_name" class="mt-1 block text-xs text-red-700">{{ errors.first_name ?? errors.guest_name }}</span>
+            </label>
+
+            <label class="block text-sm font-medium text-ink">
+              Last name
+              <input v-model="booking.last_name" maxlength="120" autocomplete="off" placeholder="Leave empty if the guest has one name" :class="inputClass" />
+              <span v-if="errors.last_name" class="mt-1 block text-xs text-red-700">{{ errors.last_name }}</span>
             </label>
 
             <label class="block text-sm font-medium text-ink">
               Phone
               <input v-model="booking.phone" maxlength="50" placeholder="e.g. 91488 69914" :class="inputClass" />
               <span v-if="errors.phone" class="mt-1 block text-xs text-red-700">{{ errors.phone }}</span>
+            </label>
+
+            <label class="block text-sm font-medium text-ink">
+              Email
+              <input v-model="booking.email" type="email" maxlength="255" :class="inputClass" />
+              <span v-if="errors.email" class="mt-1 block text-xs text-red-700">{{ errors.email }}</span>
             </label>
 
             <p v-if="sameGuest" class="rounded-xs bg-emerald-50 px-3 py-2 text-xs text-emerald-800 ring-1 ring-emerald-200 sm:col-span-2" data-test="returning-guest">
@@ -794,12 +828,6 @@ async function submit() {
                 <span class="text-amber-800">Choose one, or confirm a new guest, before you confirm the booking.</span>
               </div>
             </div>
-
-            <label class="block text-sm font-medium text-ink">
-              Email
-              <input v-model="booking.email" type="email" maxlength="255" :class="inputClass" />
-              <span v-if="errors.email" class="mt-1 block text-xs text-red-700">{{ errors.email }}</span>
-            </label>
 
             <div class="sm:col-span-2" data-test="guest-search">
               <div class="flex flex-wrap items-center gap-3">
@@ -1184,7 +1212,7 @@ async function submit() {
                 type="button"
                 :aria-pressed="booking.payment === method"
                 class="rounded-xs px-3 py-2 text-sm ring-1"
-                :class="booking.payment === method ? 'bg-brand-soft text-brand ring-brand' : 'bg-white text-ink ring-brand-line hover:bg-brand-soft'"
+                :class="booking.payment === method ? 'bg-brand-soft text-brand ring-brand' : 'bg-white text-ink ring-brand-line hover:bg-gray-200'"
                 @click="booking.payment = method"
               >
                 {{ method }}
@@ -1329,14 +1357,14 @@ async function submit() {
                 {{ saving ? 'Saving…' : 'Confirm booking' }}
               </button>
               <div class="grid grid-cols-2 gap-2">
-                <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="emit('close')">
+                <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="emit('close')">
                   Cancel
                 </button>
                 <button
                   type="button"
                   :disabled="!canWaitlist"
                   :title="fullyBooked ? 'Add this guest to the waitlist for these dates' : 'Waitlist is for stays that are fully booked'"
-                  class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-50"
+                  class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
                   @click="joinWaitlist"
                 >
                   {{ waitlisting ? 'Adding…' : 'Waitlist' }}
@@ -1353,7 +1381,7 @@ async function submit() {
               >
                 {{ openingConfirmation ? 'Opening…' : 'Booking confirmation' }}
               </button>
-              <button type="button" class="w-full rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="finishBooking">
+              <button type="button" class="w-full rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="finishBooking">
                 Done
               </button>
             </template>
@@ -1362,7 +1390,7 @@ async function submit() {
               <button type="button" disabled title="Walk-in check-in is not built yet" class="w-full rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
                 Collect {{ money(total) }} and continue to check-in
               </button>
-              <button type="button" class="w-full rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="emit('close')">
+              <button type="button" class="w-full rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="emit('close')">
                 Cancel
               </button>
             </template>

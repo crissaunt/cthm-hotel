@@ -173,7 +173,7 @@ onMounted(load)
       </label>
       <button
         type="button"
-        class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm font-medium text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:opacity-50"
+        class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm font-medium text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:opacity-50"
         :disabled="!report"
         @click="printReport"
       >

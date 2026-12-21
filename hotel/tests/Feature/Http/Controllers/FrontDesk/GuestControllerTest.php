@@ -171,3 +171,16 @@ it('needs a name, phone or email to search and returns nothing for an unknown gu
     $this->getJson("{$url}?name=&phone=&email=")->assertUnprocessable();
     $this->getJson("{$url}?name=nobody-here")->assertOk()->assertJsonCount(0, 'data');
 });
+
+it('gives each booking its room number apart from the room type, with none before a room is given', function () {
+    $room = DB::table('rooms')->insertGetId(['property_id' => $this->hotel->id, 'room_type_id' => $this->type->id, 'room_number' => '101', 'created_at' => now(), 'updated_at' => now()]);
+    guestWithStay(['email' => 'maria@example.com'], ['room_id' => $room, 'check_in_date' => '2026-11-01']);
+    guestWithStay(['email' => 'maria@example.com'], ['check_in_date' => '2026-12-01', 'check_out_date' => '2026-12-02', 'status' => 'Confirmed']);
+    Sanctum::actingAs($this->desk);
+
+    $this->getJson("/api/properties/{$this->hotel->id}/guests")
+        ->assertOk()
+        ->assertJsonPath('data.0.reservations.0.room_number', '101')
+        ->assertJsonPath('data.0.reservations.1.room_number', null)
+        ->assertJsonPath('data.0.reservations.1.room', 'Standard');
+});

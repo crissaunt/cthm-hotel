@@ -402,7 +402,7 @@ final class RoomCountReport
     }
 
     /**
-     * Company names for stays billed to a company with credit. A company link alone is not enough.
+     * Names for stays billed to a company or travel agent approved for billing. A link alone is not enough.
      *
      * @param  list<int>  $reservationIds
      * @return array<int, string>
@@ -416,16 +416,18 @@ final class RoomCountReport
         $companies = [];
 
         $rows = DB::table('folios')
-            ->join('corporate_accounts', 'corporate_accounts.id', '=', 'folios.billed_company_id')
+            ->leftJoin('corporate_accounts', fn ($join) => $join->on('corporate_accounts.id', '=', 'folios.billed_company_id')
+                ->where('corporate_accounts.credit_allowed', true)->where('corporate_accounts.disabled', false))
+            ->leftJoin('travel_agents', fn ($join) => $join->on('travel_agents.id', '=', 'folios.billed_travel_agent_id')
+                ->where('travel_agents.credit_allowed', true)->where('travel_agents.disabled', false))
             ->where('folios.property_id', $property->getKey())
             ->whereIn('folios.reservation_id', $reservationIds)
-            ->where('corporate_accounts.credit_allowed', true)
-            ->where('corporate_accounts.disabled', false)
+            ->where(fn ($named) => $named->whereNotNull('corporate_accounts.id')->orWhereNotNull('travel_agents.id'))
             ->orderBy('folios.id')
-            ->get(['folios.reservation_id', 'corporate_accounts.company_name']);
+            ->get(['folios.reservation_id', 'corporate_accounts.company_name', 'travel_agents.agent_name']);
 
         foreach ($rows as $row) {
-            $companies[(int) $row->reservation_id] ??= 'Charge to '.$row->company_name;
+            $companies[(int) $row->reservation_id] ??= 'Charge to '.($row->company_name ?? $row->agent_name);
         }
 
         return $companies;

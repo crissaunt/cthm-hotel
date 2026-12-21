@@ -3,11 +3,12 @@ import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { api, errorMessage } from '@/lib/api'
 import { workingProperty } from '@/lib/properties'
-import { formatMoney, GENDERS, ID_TYPES, shortDate, type ReservationDetail } from '@/lib/reservation-detail'
+import { formatMoney, GENDERS, ID_TYPES, shortDate, type ReservationDetail, type SignatureDraft } from '@/lib/reservation-detail'
 import type { HotelSummary } from '@/types'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 import Spinner from '@/components/Spinner.vue'
+import CardSignature from '@/components/CardSignature.vue'
 import RoomTransferDialog from '@/components/RoomTransferDialog.vue'
 
 /** The server keeps at most 19 other guests per stay. Keep in step with CheckInDetailsController. */
@@ -32,8 +33,7 @@ const currency = ref('PHP')
 const loadError = ref('')
 const error = ref('')
 const notice = ref('')
-const savingIdentity = ref(false)
-const savingOccupants = ref(false)
+const saving = ref(false)
 const moveOpen = ref(false)
 
 const identity = ref({ phone: '', email: '', nationality: '', id_type: '', id_number: '' })
@@ -71,6 +71,7 @@ const expectedOccupants = computed(() => (detail.value ? Math.max(detail.value.s
 const savedOccupants = computed(() => detail.value?.occupants ?? [])
 const cardBlankLines = computed(() => Math.max(CARD_OCCUPANT_LINES, expectedOccupants.value) - savedOccupants.value.length)
 
+/** A stay that can still change: the room can be moved and the card signed. */
 const canMoveRoom = computed(() => ['Confirmed', 'Checked In'].includes(detail.value?.status ?? ''))
 
 const checklist = computed(() => {
@@ -84,7 +85,11 @@ const checklist = computed(() => {
       done: savedOccupants.value.length >= expectedOccupants.value,
       note: savedOccupants.value.length >= expectedOccupants.value ? '' : 'Add them in the guest register below',
     },
-    { label: 'Guest signature', done: false, note: 'Print the card and have the guest sign it' },
+    {
+      label: 'Guest signature',
+      done: value.card_signature !== null,
+      note: value.card_signature !== null ? '' : 'Sign on this page, or print the card and have the guest sign it',
+    },
   ]
 })
 
@@ -101,7 +106,14 @@ const statusClass = computed(() => {
   }
 })
 
+const savedForms = ref('')
+const signature = ref<SignatureDraft | null>(null)
+const formsChanged = computed(() => savedForms.value !== '' && JSON.stringify([identity.value, rows.value]) !== savedForms.value)
+
+const changed = computed(() => formsChanged.value || signature.value !== null)
+
 function syncForms(value: ReservationDetail) {
+  signature.value = null
   identity.value = {
     phone: value.guest.phone ?? '',
     email: value.guest.email ?? '',
@@ -117,11 +129,12 @@ function syncForms(value: ReservationDetail) {
     id_type: occupant.id_type ?? '',
     id_number: occupant.id_number ?? '',
   }))
+  savedForms.value = JSON.stringify([identity.value, rows.value])
 }
 
 let requestId = 0
 
-async function load() {
+async function load(keepTyped = false) {
   if (workingProperty.id === null || !Number.isFinite(reservationId.value)) return
   const id = ++requestId
   loadError.value = ''
@@ -129,7 +142,7 @@ async function load() {
     const res = await api.get<{ data: ReservationDetail }>(base())
     if (id !== requestId) return
     detail.value = res.data.data
-    syncForms(res.data.data)
+    if (!keepTyped) syncForms(res.data.data)
   } catch (e) {
     if (id !== requestId) return
     loadError.value = errorMessage(e)
@@ -156,27 +169,6 @@ watch(
   { immediate: true },
 )
 
-async function saveIdentity() {
-  savingIdentity.value = true
-  error.value = ''
-  notice.value = ''
-  try {
-    await api.patch(`${base()}/identity`, {
-      phone: identity.value.phone || null,
-      email: identity.value.email || null,
-      nationality: identity.value.nationality || null,
-      id_type: identity.value.id_type || null,
-      id_number: identity.value.id_number || null,
-    })
-    await load()
-    notice.value = 'Guest details saved.'
-  } catch (e) {
-    error.value = errorMessage(e)
-  } finally {
-    savingIdentity.value = false
-  }
-}
-
 function addOccupant() {
   if (rows.value.length >= MAX_OCCUPANTS) return
   rows.value.push({ full_name: '', age: null, gender: '', nationality: '', id_type: '', id_number: '' })
@@ -186,14 +178,17 @@ function removeOccupant(index: number) {
   rows.value.splice(index, 1)
 }
 
-async function saveOccupants() {
+// One save for the page: the main guest's details and the guest register. The forms reload only when both are in,
+// so a refused save leaves everything as typed.
+async function saveGuests() {
+  if (!changed.value || saving.value) return
   error.value = ''
   notice.value = ''
   if (rows.value.some((row) => row.full_name.trim() === '')) {
     error.value = 'Enter a name for every guest you added, or remove the empty row.'
     return
   }
-  savingOccupants.value = true
+  saving.value = true
   try {
     await api.put(`${base()}/occupants`, {
       occupants: rows.value.map((row) => ({
@@ -205,18 +200,27 @@ async function saveOccupants() {
         id_number: row.id_number || null,
       })),
     })
+    await api.patch(`${base()}/identity`, {
+      phone: identity.value.phone || null,
+      email: identity.value.email || null,
+      nationality: identity.value.nationality || null,
+      id_type: identity.value.id_type || null,
+      id_number: identity.value.id_number || null,
+    })
+    if (signature.value !== null) await api.put(`${base()}/card-signature`, { signature: signature.value })
     await load()
-    notice.value = 'Guest register saved.'
+    notice.value = 'Saved.'
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
-    savingOccupants.value = false
+    saving.value = false
   }
 }
 
 async function onRoomMoved(room: string) {
   moveOpen.value = false
-  await load()
+  // A room move does not touch the guests, so anything typed but not saved stays.
+  await load(changed.value)
   notice.value = `Moved to room ${room}.`
 }
 
@@ -257,6 +261,14 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
         >
           <Icon name="bed" />
           Change room
+        </button>
+        <button
+          type="button"
+          class="inline-flex h-9 items-center gap-2 rounded-xs bg-white px-4 text-sm font-semibold text-brand ring-1 ring-brand hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="!changed || saving"
+          @click="saveGuests"
+        >
+          {{ saving ? 'Saving…' : 'Save' }}
         </button>
         <button
           type="button"
@@ -411,8 +423,11 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
           applicable taxes, and I consent to my details being kept in the guest register as required by law.
         </p>
         <div class="mt-14 grid grid-cols-2 gap-10 text-center text-xs text-muted">
-          <div class="border-t border-ink/50 pt-2">Guest signature</div>
-          <div class="border-t border-ink/50 pt-2">Front desk (name and signature)</div>
+          <div class="flex flex-col justify-end">
+            <img v-if="detail.card_signature?.image" :src="detail.card_signature.image" alt="The guest's signature" class="mx-auto h-16 max-w-full object-contain" />
+            <div class="border-t border-ink/50 pt-2">Guest signature</div>
+          </div>
+          <div class="flex flex-col justify-end"><div class="border-t border-ink/50 pt-2">Front desk (name and signature)</div></div>
         </div>
       </article>
 
@@ -483,14 +498,6 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
             <Icon name="plus" />
             Add guest
           </button>
-          <button
-            type="button"
-            class="inline-flex h-9 items-center gap-2 rounded-xs bg-brand px-4 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-60"
-            :disabled="savingOccupants"
-            @click="saveOccupants"
-          >
-            {{ savingOccupants ? 'Saving…' : 'Save register' }}
-          </button>
         </div>
       </section>
     </div>
@@ -517,10 +524,15 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
         </ul>
       </section>
 
+      <section v-if="canMoveRoom" class="rounded-sm bg-white p-5 ring-1 ring-gray-200" aria-labelledby="signature-title">
+        <h2 id="signature-title" class="mb-3 text-sm font-semibold text-ink">Guest signature</h2>
+        <CardSignature v-model="signature" :saved="detail.card_signature" />
+      </section>
+
       <section class="rounded-sm bg-white p-5 ring-1 ring-gray-200" aria-labelledby="identity-title">
         <h2 id="identity-title" class="text-sm font-semibold text-ink">Guest details</h2>
         <p class="mt-1 text-xs text-muted">Contact and ID for {{ detail.guest.name }}.</p>
-        <form class="mt-4 space-y-3" @submit.prevent="saveIdentity">
+        <div class="mt-4 space-y-3">
           <label class="block">
             <span :class="labelClass">Phone</span>
             <input v-model="identity.phone" type="tel" :class="inputClass" class="mt-1" autocomplete="off" />
@@ -544,14 +556,7 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
             <span :class="labelClass">ID number</span>
             <input v-model="identity.id_number" type="text" :class="inputClass" class="mt-1" autocomplete="off" />
           </label>
-          <button
-            type="submit"
-            class="inline-flex h-9 w-full items-center justify-center rounded-xs bg-brand px-4 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-60"
-            :disabled="savingIdentity"
-          >
-            {{ savingIdentity ? 'Saving…' : 'Save guest details' }}
-          </button>
-        </form>
+        </div>
       </section>
     </aside>
   </div>

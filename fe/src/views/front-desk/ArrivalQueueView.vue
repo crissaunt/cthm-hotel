@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
+import Spinner from '@/components/Spinner.vue'
 import CheckInSidebar from '@/components/CheckInSidebar.vue'
 import { api, errorMessage } from '@/lib/api'
 import { workingProperty } from '@/lib/properties'
@@ -60,19 +62,26 @@ const roomCodeLabels: Record<string, string> = {
   OOO: 'Out of Order',
 }
 
-const roomStateLabels: Record<RoomState, string> = {
-  no_room: 'No room assigned yet',
-  occupied: 'Last guest still in the room',
-  dirty: 'Waiting for housekeeping',
-  cleaning: 'Being cleaned',
-  out_of_order: 'Out of order: give another room',
-  ready: 'Ready',
+// What a room goes through before a waiting guest can have it, in order.
+const ROOM_STEPS = ['Room given', 'Last guest out', 'Cleaned', 'Ready']
+
+// How many steps are finished, and what the unfinished one is waiting for.
+const roomProgress: Record<Exclude<RoomState, 'out_of_order'>, { done: number; now: string }> = {
+  no_room: { done: 0, now: 'No room given yet' },
+  occupied: { done: 1, now: 'Last guest still in' },
+  dirty: { done: 2, now: 'Waiting to be cleaned' },
+  cleaning: { done: 2, now: 'Being cleaned' },
+  ready: { done: 4, now: '' },
 }
 
-const queueStatusStyles: Record<string, string> = {
-  'Arrived – Waiting': 'bg-gray-100 text-ink/80',
-  'Room Pending': 'bg-amber-50 text-amber-800',
-  'Ready for Check-in': 'bg-emerald-50 text-emerald-800',
+type StepState = 'done' | 'now' | 'later'
+
+function roomSteps(state: Exclude<RoomState, 'out_of_order'>): { label: string; state: StepState }[] {
+  const { done, now } = roomProgress[state]
+  return ROOM_STEPS.map((label, index) => {
+    if (index < done) return { label, state: 'done' }
+    return index === done ? { label: now, state: 'now' } : { label, state: 'later' }
+  })
 }
 
 const base = () => `/properties/${workingProperty.id}`
@@ -85,7 +94,18 @@ const loading = ref(false)
 const updatedAt = ref<Date | null>(null)
 const busyId = ref<number | null>(null)
 
-const readyEntries = computed(() => data.value?.queue.filter((entry) => entry.queue_status === 'Ready for Check-in') ?? [])
+// Guests whose room is ready come first, since the desk can act on them now. The rest keep the server's order.
+const readyEntries = computed(() => data.value?.queue.filter((entry) => entry.room_state === 'ready') ?? [])
+const waitingEntries = computed(() => data.value?.queue.filter((entry) => entry.room_state !== 'ready') ?? [])
+const queueGroups = computed(() =>
+  [
+    { key: 'ready', title: 'Ready to check in', hint: '', entries: readyEntries.value },
+    { key: 'waiting', title: 'Waiting for a room', hint: 'Guests moved to the top come first, then VIPs, then by arrival time.', entries: waitingEntries.value },
+  ].filter((group) => group.entries.length > 0),
+)
+
+// By the time the guest said they would come. Guests who gave no time are last.
+const expected = computed(() => [...(data.value?.expected ?? [])].sort((a, b) => (a.eta ?? '99').localeCompare(b.eta ?? '99')))
 
 async function load() {
   if (workingProperty.id === null) return
@@ -227,214 +247,229 @@ async function saveForm() {
 </script>
 
 <template>
-  <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-    <div class="flex flex-wrap items-start justify-between gap-4">
-      <div>
-        <h1 class="text-lg font-semibold text-ink">Early Arrival Queue</h1>
-        <p class="mt-1 max-w-2xl text-sm text-muted">
-          Guests with a booking for today who have arrived before their room is ready. Record their arrival, keep them informed,
-          and check them in when the room shows Ready. This is not the booking Waitlist.
-        </p>
-      </div>
-      <div class="flex items-center gap-3 text-xs text-muted">
-        <span v-if="updatedAt">Updated {{ clockTime(updatedAt) }} · refreshes every {{ REFRESH_SECONDS }} s</span>
-        <button
-          type="button"
-          class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:opacity-50"
-          :disabled="loading"
-          @click="load"
-        >
-          <Icon name="arrows-rotate" /> Refresh
-        </button>
-      </div>
-    </div>
+  <h1 class="sr-only">Early Arrival Queue</h1>
+  <Alert :message="loadError" />
+  <Alert :message="actionError" />
+  <!-- Read out when a room becomes ready, since the list refreshes by itself. -->
+  <p class="sr-only" role="status">{{ readyEntries.map((entry) => `Room ${entry.room} is ready for ${entry.guest}.`).join(' ') }}</p>
 
-    <Alert :message="loadError" />
-    <Alert :message="actionError" />
+  <div class="grid gap-4 xl:min-h-[calc(100dvh-6rem)] xl:grid-cols-2">
+    <section aria-labelledby="queue-title" class="min-w-0 rounded-sm bg-white ring-1 ring-brand-line">
+      <header class="flex min-h-16 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-brand-line px-5 py-3">
+        <h2 id="queue-title" class="font-semibold text-ink">
+          Queue <span v-if="data" class="ml-1 font-normal tabular-nums text-muted">{{ data.queue.length }}</span>
+        </h2>
+        <div class="flex items-center gap-2 text-xs text-muted">
+          <span v-if="updatedAt" :title="`Refreshes every ${REFRESH_SECONDS} seconds`">Updated {{ clockTime(updatedAt) }}</span>
+          <button
+            type="button"
+            aria-label="Refresh"
+            title="Refresh"
+            class="flex h-9 w-9 items-center justify-center rounded-xs text-ink hover:bg-gray-200 disabled:opacity-50"
+            :disabled="loading"
+            @click="load"
+          >
+            <Icon name="arrows-rotate" />
+          </button>
+        </div>
+      </header>
 
-    <dl v-if="data" class="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <div class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
-        <dt class="text-xs text-muted">Today's arrivals</dt>
-        <dd class="mt-1 text-lg font-bold text-ink">{{ data.tiles.todays_arrivals }}</dd>
-      </div>
-      <div class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
-        <dt class="text-xs text-muted">Early arrivals waiting</dt>
-        <dd class="mt-1 text-lg font-bold text-ink">{{ data.tiles.waiting }}</dd>
-      </div>
-      <div class="rounded-sm bg-emerald-50 p-4 ring-1 ring-emerald-200">
-        <dt class="text-xs text-emerald-800">Ready for check-in</dt>
-        <dd class="mt-1 text-lg font-bold text-emerald-900">{{ data.tiles.ready }}</dd>
-      </div>
-      <div class="rounded-sm bg-amber-50 p-4 ring-1 ring-amber-200">
-        <dt class="text-xs text-amber-800">Rooms being cleaned</dt>
-        <dd class="mt-1 text-lg font-bold text-amber-900">{{ data.tiles.being_cleaned }}</dd>
-      </div>
-    </dl>
+      <div v-if="!data && loading" class="flex justify-center py-14"><Spinner /></div>
 
-    <!-- Ready notification for the front desk -->
-    <ul v-if="readyEntries.length" class="mt-4 space-y-2" aria-live="polite">
-      <li v-for="entry in readyEntries" :key="entry.id" class="flex flex-wrap items-center justify-between gap-3 rounded-sm bg-emerald-50 p-3 ring-1 ring-emerald-200">
-        <p class="text-sm text-emerald-900">
-          <Icon name="bell-concierge" /> Room {{ entry.room }} is ready for <span class="font-semibold">{{ entry.guest }}</span>.
-          <template v-if="entry.contact"> Call {{ entry.contact }}.</template>
-          <template v-if="entry.note"> ({{ entry.note }})</template>
-        </p>
-        <button
-          type="button"
-          class="inline-flex items-center gap-2 rounded-xs bg-brand px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-dark"
-          @click="openCheckIn(entry)"
-        >
-          <Icon name="key" /> Check in
-        </button>
-      </li>
-    </ul>
+      <div v-else-if="data && !data.queue.length" class="px-5 py-14 text-center text-sm">
+        <p class="font-semibold text-ink">No one is waiting for a room.</p>
+        <p class="mx-auto mt-1 max-w-sm text-muted">When a guest arrives before their room is ready, find them under Expected today and press Guest arrived early.</p>
+      </div>
 
-    <!-- Queue -->
-    <h2 class="mt-8 font-semibold text-ink">
-      Queue <span v-if="data" class="text-sm font-normal text-muted">· {{ data.queue.length }} waiting</span>
-    </h2>
-    <p class="text-xs text-muted">Order: moved to the top first, then VIP guests, then by arrival time.</p>
+      <div v-for="group in queueGroups" :key="group.key" class="border-b border-brand-line last:border-0">
+        <div class="px-5 pt-4">
+          <h3 class="text-sm font-semibold" :class="group.key === 'ready' ? 'text-emerald-800' : 'text-ink'">{{ group.title }}</h3>
+          <p v-if="group.hint" class="text-xs text-muted">{{ group.hint }}</p>
+        </div>
 
-    <div class="mt-3 overflow-x-auto">
-      <table class="w-full min-w-[64rem] text-left text-sm">
-        <thead class="text-xs uppercase tracking-wider text-muted">
-          <tr class="border-b border-brand-line">
-            <th scope="col" class="px-3 py-3 font-medium">#</th>
-            <th scope="col" class="px-3 py-3 font-medium">Guest</th>
-            <th scope="col" class="px-3 py-3 font-medium">Arrived</th>
-            <th scope="col" class="px-3 py-3 font-medium">Room</th>
-            <th scope="col" class="px-3 py-3 font-medium">Room status</th>
-            <th scope="col" class="px-3 py-3 font-medium">Queue status</th>
-            <th scope="col" class="px-3 py-3 font-medium">Waiting</th>
-            <th scope="col" class="px-3 py-3 font-medium">Expected ready</th>
-            <th scope="col" class="px-3 py-3 font-medium"><span class="sr-only">Actions</span></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="(entry, index) in data?.queue ?? []" :key="entry.id" class="border-b border-brand-line align-top last:border-0">
-            <td class="px-3 py-3 text-muted">{{ index + 1 }}</td>
-            <td class="px-3 py-3">
-              <p class="font-semibold text-ink">
-                {{ entry.guest }}
-                <Icon v-if="entry.vip" name="crown" class="text-amber-600" :title="'VIP'" />
-                <span v-if="entry.rush" class="ml-1 rounded-xs bg-rose-50 px-1.5 py-0.5 text-xs font-medium text-rose-700">Top</span>
-              </p>
-              <p class="text-xs text-muted">{{ entry.code }}</p>
-              <p v-if="entry.contact" class="text-xs text-muted"><Icon name="phone" /> {{ entry.contact }}</p>
-              <p v-if="entry.note" class="text-xs text-muted">{{ entry.note }}</p>
-              <p v-if="entry.special_requests" class="text-xs text-amber-700">Request: {{ entry.special_requests }}</p>
-            </td>
-            <td class="whitespace-nowrap px-3 py-3 text-ink">
-              {{ clockTime(entry.arrived_at) }}
-              <p v-if="entry.eta" class="text-xs text-muted">ETA {{ entry.eta }}</p>
-            </td>
-            <td class="px-3 py-3 text-ink">
-              {{ entry.room ?? '—' }}
-              <p class="text-xs text-muted">{{ entry.room_type }}</p>
-            </td>
-            <td class="px-3 py-3">
-              <span v-if="entry.room_code" class="rounded-xs bg-gray-100 px-1.5 py-0.5 text-xs font-semibold text-ink" :title="roomCodeLabels[entry.room_code]">
-                {{ entry.room_code }}
+        <ol class="divide-y divide-brand-line">
+          <li v-for="entry in group.entries" :key="entry.id" class="px-5 py-4">
+            <div class="flex items-start gap-4">
+              <!-- The room as a key tag, as on Guests in Hotel. -->
+              <span
+                v-if="entry.room"
+                class="inline-flex h-7 min-w-18 shrink-0 items-center gap-2.5 rounded-l-full rounded-r-xs pl-2.5 pr-3 text-sm font-semibold tabular-nums text-white"
+                :class="group.key === 'ready' ? 'bg-emerald-700' : 'bg-brand'"
+              >
+                <span class="size-2 shrink-0 rounded-full bg-white" aria-hidden="true" />
+                <span class="sr-only">Room</span>{{ entry.room }}
               </span>
-              <p class="mt-1 text-xs" :class="entry.room_state === 'ready' ? 'text-emerald-700' : 'text-muted'">{{ roomStateLabels[entry.room_state] }}</p>
-              <p v-if="entry.cleaning_task" class="text-xs text-muted">
-                {{ entry.cleaning_task.code }} · {{ entry.cleaning_task.status }} · {{ entry.cleaning_task.priority }}
-              </p>
-            </td>
-            <td class="px-3 py-3">
-              <span class="whitespace-nowrap rounded-xs px-2 py-1 text-xs font-medium" :class="queueStatusStyles[entry.queue_status]">
-                {{ entry.queue_status }}
+              <span
+                v-else
+                class="inline-flex h-7 min-w-18 shrink-0 items-center gap-2.5 whitespace-nowrap rounded-l-full rounded-r-xs border border-dashed border-amber-700 pl-2.5 pr-3 text-xs font-semibold text-amber-800"
+              >
+                <span class="size-2 shrink-0 rounded-full border border-amber-700" aria-hidden="true" />
+                No room
               </span>
-            </td>
-            <td class="whitespace-nowrap px-3 py-3 text-ink">{{ waited(entry.waited_minutes) }}</td>
-            <td class="whitespace-nowrap px-3 py-3">
-              <span :class="entry.overdue ? 'font-semibold text-rose-700' : 'text-ink'">{{ clockTime(entry.expected_ready_at) }}</span>
-              <p v-if="entry.overdue" class="text-xs text-rose-700">Overdue: update the guest</p>
-            </td>
-            <td class="px-3 py-3">
-              <div class="flex flex-wrap justify-end gap-2">
-                <button
-                  v-if="entry.room_state === 'ready'"
-                  type="button"
-                  class="inline-flex items-center gap-1 rounded-xs bg-brand px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-dark"
-                  @click="openCheckIn(entry)"
+
+              <div class="min-w-0 flex-1">
+                <p class="font-semibold text-ink">
+                  {{ entry.guest }}
+                  <Icon v-if="entry.vip" name="crown" class="ml-1 text-amber-600" title="VIP" />
+                  <span v-if="entry.rush" class="ml-1 whitespace-nowrap rounded-xs bg-brand-soft px-1.5 py-0.5 text-xs font-medium text-brand">Moved to top</span>
+                </p>
+                <p class="text-xs text-muted">{{ entry.room_type }}, {{ entry.code }}</p>
+              </div>
+
+              <div class="shrink-0 text-right">
+                <p class="text-sm font-semibold tabular-nums text-ink">{{ waited(entry.waited_minutes) }}</p>
+                <p class="text-xs text-muted">since {{ clockTime(entry.arrived_at) }}</p>
+              </div>
+            </div>
+
+            <!-- Where the room is on its way to the guest. An out-of-order room is not on its way at all. -->
+            <p v-if="entry.room_state === 'out_of_order'" class="mt-4 rounded-xs bg-rose-50 px-3 py-2 text-sm text-rose-800">
+              Room {{ entry.room }} is out of order. Give this guest another room.
+            </p>
+            <ol v-else class="mt-4 grid grid-cols-4 gap-1" :aria-label="`Room progress for ${entry.guest}`">
+              <li v-for="step in roomSteps(entry.room_state)" :key="step.label">
+                <span class="block h-1.5 overflow-hidden rounded-full" :class="{ 'bg-gray-200': step.state === 'later', 'bg-amber-200': step.state === 'now' }">
+                  <span
+                    v-if="step.state === 'done' || (step.state === 'now' && entry.room_state === 'cleaning')"
+                    class="block h-full"
+                    :class="step.state === 'now' ? 'w-1/2 bg-amber-600' : group.key === 'ready' ? 'bg-emerald-600' : 'bg-brand'"
+                  />
+                </span>
+                <span
+                  class="mt-1.5 block pr-1 text-xs"
+                  :class="{
+                    'text-muted': step.state === 'later',
+                    'font-semibold text-amber-800': step.state === 'now',
+                    'text-ink': step.state === 'done',
+                  }"
                 >
-                  <Icon name="key" /> Check in
+                  {{ step.label }}<span class="sr-only">{{ step.state === 'done' ? ' (done)' : step.state === 'later' ? ' (not yet)' : '' }}</span>
+                </span>
+              </li>
+            </ol>
+
+            <p v-if="entry.expected_ready_at && entry.room_state !== 'ready'" class="mt-3 text-sm" :class="entry.overdue ? 'font-semibold text-rose-700' : 'text-ink'">
+              <template v-if="entry.overdue">Promised for {{ clockTime(entry.expected_ready_at) }}. Give the guest a new time.</template>
+              <template v-else>Promised for {{ clockTime(entry.expected_ready_at) }}</template>
+            </p>
+
+            <dl class="mt-3 grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2">
+              <div v-if="entry.contact" class="flex gap-2">
+                <dt class="w-24 shrink-0 text-muted">Call</dt>
+                <dd class="min-w-0 break-words text-ink">{{ entry.contact }}</dd>
+              </div>
+              <div v-if="entry.room_code" class="flex gap-2">
+                <dt class="w-24 shrink-0 text-muted">Room status</dt>
+                <dd class="min-w-0 break-words text-ink">{{ roomCodeLabels[entry.room_code] }} ({{ entry.room_code }})</dd>
+              </div>
+              <div v-if="entry.eta" class="flex gap-2">
+                <dt class="w-24 shrink-0 text-muted">Planned arrival</dt>
+                <dd class="min-w-0 break-words text-ink">{{ entry.eta }}</dd>
+              </div>
+              <div v-if="entry.cleaning_task" class="flex gap-2">
+                <dt class="w-24 shrink-0 text-muted">Cleaning task</dt>
+                <dd class="min-w-0 break-words text-ink">{{ entry.cleaning_task.code }}, {{ entry.cleaning_task.status }}, {{ entry.cleaning_task.priority }}</dd>
+              </div>
+              <div v-if="entry.note" class="flex gap-2">
+                <dt class="w-24 shrink-0 text-muted">Note</dt>
+                <dd class="min-w-0 break-words text-ink">{{ entry.note }}</dd>
+              </div>
+              <div v-if="entry.special_requests" class="flex gap-2">
+                <dt class="w-24 shrink-0 text-muted">Request</dt>
+                <dd class="min-w-0 break-words text-ink">{{ entry.special_requests }}</dd>
+              </div>
+            </dl>
+
+            <div class="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                v-if="entry.room_state === 'ready'"
+                type="button"
+                class="inline-flex items-center gap-2 rounded-xs bg-brand px-4 py-1.5 text-sm font-semibold text-white hover:bg-brand-dark"
+                @click="openCheckIn(entry)"
+              >
+                <Icon name="key" /> Check in
+              </button>
+              <button
+                v-for="room in entry.other_ready_rooms.slice(0, 2)"
+                :key="room.id"
+                type="button"
+                :disabled="busyId === entry.id"
+                :title="`Room ${room.number} is clean and free for this stay`"
+                class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-emerald-600 hover:bg-emerald-50 disabled:opacity-50"
+                @click="useRoom(entry, room)"
+              >
+                Use room {{ room.number }}
+              </button>
+              <RouterLink
+                v-if="entry.room_state === 'no_room' && !entry.other_ready_rooms.length"
+                to="/front-desk/tape-chart"
+                class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200"
+              >
+                Open Room Plan
+              </RouterLink>
+
+              <div class="ml-auto flex items-center">
+                <button v-if="entry.room_state !== 'ready' || entry.rush" type="button" :disabled="busyId === entry.id" class="rounded-xs px-2 py-1.5 text-sm text-ink hover:bg-gray-200 disabled:opacity-50" @click="toggleRush(entry)">
+                  {{ entry.rush ? 'Undo top' : 'Move to top' }}
+                </button>
+                <button type="button" :aria-label="`Edit ${entry.guest}`" class="rounded-xs px-2 py-1.5 text-sm text-ink hover:bg-gray-200 disabled:opacity-50" @click="openForm({ id: entry.id, guest: entry.guest }, entry)">
+                  Edit
                 </button>
                 <button
-                  v-for="room in entry.other_ready_rooms.slice(0, 2)"
-                  :key="room.id"
                   type="button"
+                  :aria-label="`Remove ${entry.guest} from the queue`"
                   :disabled="busyId === entry.id"
-                  :title="`Room ${room.number} is clean and free for this stay`"
-                  class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-emerald-300 hover:bg-emerald-50 disabled:opacity-50"
-                  @click="useRoom(entry, room)"
-                >
-                  Use room {{ room.number }}
-                </button>
-                <button
-                  type="button"
-                  :disabled="busyId === entry.id"
-                  class="inline-flex items-center gap-1 rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft disabled:opacity-50"
-                  @click="toggleRush(entry)"
-                >
-                  <Icon name="arrow-up" /> {{ entry.rush ? 'Undo top' : 'Move to top' }}
-                </button>
-                <button
-                  type="button"
-                  :aria-label="`Edit ${entry.guest}`"
-                  class="rounded-xs bg-white px-2 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft"
-                  @click="openForm({ id: entry.id, guest: entry.guest }, entry)"
-                >
-                  <Icon name="pen-to-square" />
-                </button>
-                <button
-                  type="button"
-                  :aria-label="`Take ${entry.guest} out of the queue`"
-                  :disabled="busyId === entry.id"
-                  class="rounded-xs bg-white px-2 py-1.5 text-sm text-rose-700 ring-1 ring-brand-line hover:bg-rose-50 disabled:opacity-50"
+                  class="rounded-xs px-2 py-1.5 text-sm text-rose-700 hover:bg-rose-50 disabled:opacity-50"
                   @click="removeFromQueue(entry)"
                 >
-                  <Icon name="xmark" />
+                  Remove
                 </button>
               </div>
-            </td>
-          </tr>
-          <tr v-if="data && !data.queue.length">
-            <td colspan="9" class="px-3 py-10 text-center text-sm text-muted">No guests are waiting for a room.</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </section>
 
-    <!-- Expected arrivals that can join the queue -->
-    <h2 class="mt-8 font-semibold text-ink">Expected today</h2>
-    <p class="text-xs text-muted">Bookings arriving today that have not checked in. When the guest is at the desk and the room is not ready, record the arrival.</p>
-    <ul class="mt-3 divide-y divide-brand-line rounded-sm ring-1 ring-brand-line">
-      <li v-for="arrival in data?.expected ?? []" :key="arrival.id" class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
-        <div>
-          <p class="font-semibold text-ink">
-            {{ arrival.guest }} <Icon v-if="arrival.vip" name="crown" class="text-amber-600" />
-          </p>
-          <p class="text-xs text-muted">
-            {{ arrival.code }} · {{ arrival.room_type }} · {{ arrival.room ? `Room ${arrival.room}` : 'No room yet' }}
-            <template v-if="arrival.eta"> · ETA {{ arrival.eta }}</template>
-          </p>
-        </div>
-        <button
-          type="button"
-          class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft"
-          @click="openForm({ id: arrival.id, guest: arrival.guest }, null)"
-        >
-          <Icon name="mug-hot" /> Guest arrived early
-        </button>
-      </li>
-      <li v-if="data && !data.expected.length" class="px-4 py-6 text-center text-sm text-muted">No other arrivals expected today.</li>
-    </ul>
-  </section>
+    <!-- Arrivals that can join the queue, by the time they said they would come. -->
+    <section aria-labelledby="expected-title" class="min-w-0 rounded-sm bg-white ring-1 ring-brand-line">
+      <header class="flex min-h-16 items-center border-b border-brand-line px-5 py-3">
+        <h2 id="expected-title" class="font-semibold text-ink">
+          Expected today <span v-if="data" class="ml-1 font-normal tabular-nums text-muted">{{ expected.length }}</span>
+        </h2>
+      </header>
+
+      <div v-if="!data && loading" class="flex justify-center py-14"><Spinner /></div>
+
+      <p v-else-if="data && !expected.length" class="px-5 py-14 text-center text-sm text-muted">No other guests are due today.</p>
+
+      <template v-else-if="data">
+        <p class="px-5 pt-4 text-xs text-muted">If a guest is at the desk and the room is not ready, press Guest arrived early.</p>
+        <ul class="divide-y divide-brand-line">
+          <li v-for="arrival in expected" :key="arrival.id" class="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
+            <p class="w-14 shrink-0 text-sm tabular-nums" :class="arrival.eta ? 'font-semibold text-ink' : 'text-muted'">{{ arrival.eta ?? 'No time' }}</p>
+            <div class="min-w-0 flex-1">
+              <p class="text-sm font-semibold text-ink">
+                {{ arrival.guest }} <Icon v-if="arrival.vip" name="crown" class="ml-1 text-amber-600" title="VIP" />
+              </p>
+              <p class="text-xs text-muted">{{ arrival.room_type }}, {{ arrival.room ? `Room ${arrival.room}` : 'no room yet' }}</p>
+              <p class="text-xs text-muted">{{ arrival.code }}</p>
+            </div>
+            <button
+              type="button"
+              class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200"
+              @click="openForm({ id: arrival.id, guest: arrival.guest }, null)"
+            >
+              Guest arrived early
+            </button>
+          </li>
+        </ul>
+      </template>
+    </section>
+  </div>
 
   <!-- Add or edit -->
-  <div v-if="formOpen" class="fixed inset-0 z-40 bg-ink/40" aria-hidden="true" @click="formOpen = false" />
+  <div v-if="formOpen" class="fixed inset-0 z-40 bg-ink/40" aria-hidden="true" />
   <aside
     v-if="formOpen && formFor"
     ref="sidebar"
@@ -451,7 +486,7 @@ async function saveForm() {
         </h2>
         <p class="text-sm text-muted">{{ formFor.guest }}</p>
       </div>
-      <button type="button" aria-label="Close" class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-brand-soft hover:text-ink" @click="formOpen = false">
+      <button type="button" aria-label="Close" class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink" @click="formOpen = false">
         <Icon name="xmark" />
       </button>
     </header>
@@ -492,7 +527,7 @@ async function saveForm() {
     </div>
 
     <footer class="flex justify-end gap-2 border-t border-brand-line bg-gray-50 px-6 py-4">
-      <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="formOpen = false">Cancel</button>
+      <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="formOpen = false">Cancel</button>
       <button
         type="button"
         :disabled="saving"
