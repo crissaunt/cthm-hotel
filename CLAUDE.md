@@ -38,7 +38,7 @@ hotel/   Laravel 13 API on PHP 8.5, Sanctum auth, PostgreSQL in dev, SQLite in t
 fe/      Vue 3 + TypeScript + Vite + Tailwind 4 + FontAwesome (the front-end app)
 context/ background notes (mostly empty)
 docs/    system notes and configuration notes (system-context.md is stale; docs/ is gitignored)
-DEPLOY.md  free hosting guide (Neon, Render, Cloudflare Pages) and the production .env checklist
+DEPLOY.md  free hosting guide (Supabase, Render, Vercel) and the production .env checklist
 render.yaml  Render blueprint for the API (hotel/Dockerfile, hotel/docker/start.sh)
 skills/  content-writing skill
 scripts/ validation: validate-on-edit.sh (the edit hook) and validate.sh (run every check by hand, --watch to loop)

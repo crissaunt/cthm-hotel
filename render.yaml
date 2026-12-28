@@ -1,4 +1,6 @@
-# Render blueprint for the cthm-hotel API (free plan). The database is on Neon, not Render.
+# Render blueprint for the cthm-hotel API (free plan). The database is on Supabase, not Render.
+# DB_URL must be Supabase's Session pooler string (port 5432): the direct connection is IPv6-only,
+# and the Transaction pooler (port 6543) breaks the prepared statements Laravel uses.
 # Values marked sync: false are entered in the Render dashboard, never committed.
 services:
   - type: web
