@@ -138,7 +138,9 @@ const guestOwes = computed(() => (accountPays.value ? (detail.value?.payer?.gues
 
 // One form at a time beside the bill.
 type Action = 'payment' | 'charge' | 'refund'
-const action = ref<Action>('payment')
+// A link from another screen can open the bill on the charge form with ?action=charge.
+const firstAction = (): Action => (route.query.action === 'charge' ? 'charge' : 'payment')
+const action = ref<Action>(firstAction())
 const actions = computed(() => {
   const list: { key: Action; label: string }[] = []
   if (canPost.value) list.push({ key: 'payment', label: 'Take payment' }, { key: 'charge', label: 'Add charge' })
@@ -207,6 +209,8 @@ const ledger = computed<{ lines: LedgerLine[]; hasBalance: boolean }>(() => {
   return { lines, hasBalance: cents === Math.round(bill.totals.balance * 100) }
 })
 
+// An open bill with no lines owes nothing yet, which is not the same as being paid.
+const nothingPosted = computed(() => isOpen.value && ledger.value.lines.length === 0)
 const hasLegacyDeposit = computed(() => detail.value?.payments.some((p) => p.legacy_deposit) ?? false)
 
 const selectedFolioId = computed(() => (typeof route.query.folio === 'string' ? Number(route.query.folio) : null))
@@ -490,7 +494,7 @@ watch(selectedFolioId, (id) => {
   error.value = ''
   // Nothing typed for one guest may carry over to the next bill.
   detail.value = null
-  action.value = 'payment'
+  action.value = firstAction()
   chargeForm.value = emptyCharge()
   paymentForm.value = emptyPayment()
   refundForm.value = emptyRefund()
@@ -676,8 +680,8 @@ onMounted(load)
       <aside class="min-w-0 rounded-sm bg-white ring-1 ring-brand-line xl:sticky xl:top-20" aria-label="Balance and payments">
         <div class="border-b border-brand-line p-5">
           <p class="text-sm text-muted">{{ guestOwes > 0 ? 'Guest owes' : guestOwes < 0 ? 'Guest is in credit' : 'Balance' }}</p>
-          <p class="font-bold tabular-nums" :class="guestOwes > 0 ? 'text-amber-800' : 'text-emerald-800'">
-            {{ guestOwes === 0 ? 'Nothing to pay' : money(Math.abs(guestOwes)) }}
+          <p class="font-bold tabular-nums" :class="nothingPosted ? 'text-ink' : guestOwes > 0 ? 'text-amber-800' : 'text-emerald-800'">
+            {{ nothingPosted ? 'No charges yet' : guestOwes === 0 ? 'Nothing to pay' : money(Math.abs(guestOwes)) }}
           </p>
           <dl v-if="accountPays || (detail.deposit && detail.deposit.held > 0)" class="mt-3 space-y-1 text-xs">
             <div v-if="accountPays && detail.payer" class="flex justify-between gap-4">
@@ -830,8 +834,8 @@ onMounted(load)
   <template v-else>
     <Alert :message="error" />
 
-    <section class="flex flex-col overflow-hidden rounded-sm border border-brand-line bg-white md:min-h-[calc(100dvh-6rem)]" :aria-busy="loading">
-      <div class="flex flex-wrap items-center justify-between gap-3 px-6 pb-3 pt-5">
+    <section class="flex flex-col overflow-hidden rounded-sm border border-brand-line bg-white md:h-[calc(100dvh-6rem)]" :aria-busy="loading">
+      <div class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 px-6 pb-1 pt-3">
         <h1 class="font-semibold text-ink">Bills &amp; Payments</h1>
         <div class="flex w-full flex-wrap items-center gap-3 sm:w-auto">
           <div class="relative w-full sm:w-80">
@@ -858,7 +862,7 @@ onMounted(load)
           v-for="item in tabs"
           :key="item.key"
           type="button"
-          class="flex h-12 shrink-0 items-center gap-2.5 border-b-2 px-4 text-sm transition-colors focus-visible:-outline-offset-2"
+          class="flex h-10 shrink-0 items-center gap-2.5 border-b-2 px-4 text-sm transition-colors focus-visible:-outline-offset-2"
           :class="item.key === tab ? 'border-brand font-semibold text-brand' : 'border-transparent text-muted hover:border-brand/30 hover:text-brand'"
           :aria-pressed="item.key === tab"
           @click="tab = item.key"
@@ -874,11 +878,11 @@ onMounted(load)
         </button>
       </div>
 
-      <div class="overflow-x-auto transition-opacity" :class="{ 'opacity-60': loading && folios.length }">
-        <table class="w-full min-w-[60rem] table-fixed text-left text-sm">
-          <thead class="text-xs text-muted">
-            <tr class="h-10 border-b border-brand-line">
-              <th scope="col" class="w-44 pl-6 pr-4 font-semibold">Room</th>
+      <div class="fit-table overflow-x-auto transition-opacity" :class="{ 'opacity-60': loading && folios.length }">
+        <table class="w-full min-w-[64rem] table-fixed text-left text-sm">
+          <thead class="sticky top-0 z-10 bg-white text-xs text-muted">
+            <tr class="h-8 border-b border-brand-line">
+              <th scope="col" class="w-64 pl-6 pr-4 font-semibold">Room</th>
               <th scope="col" class="px-4 font-semibold">Guest</th>
               <th scope="col" class="px-4 font-semibold">Stay</th>
               <th scope="col" class="w-36 px-4 text-right font-semibold">Charges</th>
@@ -890,21 +894,23 @@ onMounted(load)
             <tr
               v-for="folio in pageRows"
               :key="folio.id"
-              class="h-16 cursor-pointer border-b border-gray-100 transition-colors hover:bg-gray-200"
+              class="fit-row cursor-pointer border-b border-gray-100 transition-colors hover:bg-gray-200"
               @click="openFolio(folio)"
             >
-              <td class="py-2 pl-6 pr-4">
+              <td class="py-1 pl-6 pr-4">
+                <div class="flex items-center gap-3">
                 <span
                   v-if="folio.room_number"
-                  class="inline-flex h-7 min-w-18 items-center gap-2.5 rounded-l-full rounded-r-xs bg-brand pl-2.5 pr-3 font-semibold tabular-nums text-white"
+                  class="inline-flex h-7 min-w-18 shrink-0 items-center gap-2.5 rounded-l-full rounded-r-xs bg-brand pl-2.5 pr-3 font-semibold tabular-nums text-white"
                 >
                   <span class="size-2 shrink-0 rounded-full bg-white" aria-hidden="true" />
                   {{ folio.room_number }}
                 </span>
-                <span v-else class="text-muted">No room</span>
-                <p v-if="folio.room_type" class="mt-0.5 truncate text-xs text-muted">{{ folio.room_type }}</p>
+                <span v-else class="min-w-18 shrink-0 text-muted">No room</span>
+                <span v-if="folio.room_type" class="truncate text-xs text-muted" :title="folio.room_type">{{ folio.room_type }}</span>
+                </div>
               </td>
-              <td class="px-4 py-2">
+              <td class="px-4 py-1">
                 <button
                   type="button"
                   class="block max-w-full truncate text-left font-semibold text-ink underline-offset-4 hover:text-brand hover:underline focus-visible:-outline-offset-2"
@@ -914,16 +920,16 @@ onMounted(load)
                 </button>
                 <p class="truncate text-xs text-muted">{{ folio.number }}{{ folio.status === 'Open' ? '' : `, ${folio.status.toLowerCase()}` }}</p>
               </td>
-              <td class="px-4 py-2">
+              <td class="px-4 py-1">
                 <template v-if="folio.arrival && folio.departure">
                   <p class="truncate text-ink">{{ shortDate(folio.arrival) }} to {{ shortDate(folio.departure) }}</p>
                   <p class="text-xs text-muted">{{ folio.stay_status }}</p>
                 </template>
                 <span v-else class="text-muted">No stay</span>
               </td>
-              <td class="px-4 py-2 text-right tabular-nums" :class="folio.total ? 'text-ink' : 'text-muted'">{{ money(folio.total) }}</td>
-              <td class="px-4 py-2 text-right tabular-nums" :class="folio.paid ? 'text-ink' : 'text-muted'">{{ money(folio.paid) }}</td>
-              <td class="py-2 pl-4 pr-6 text-right tabular-nums">
+              <td class="px-4 py-1 text-right tabular-nums" :class="folio.total ? 'text-ink' : 'text-muted'">{{ money(folio.total) }}</td>
+              <td class="px-4 py-1 text-right tabular-nums" :class="folio.paid ? 'text-ink' : 'text-muted'">{{ money(folio.paid) }}</td>
+              <td class="py-1 pl-4 pr-6 text-right tabular-nums">
                 <template v-if="folio.balance > 0">
                   <p class="font-semibold text-amber-800">{{ money(folio.balance) }}</p>
                   <p class="text-xs text-muted">to pay</p>
@@ -936,7 +942,7 @@ onMounted(load)
               </td>
             </tr>
             <tr v-if="!pageRows.length">
-              <td colspan="6" class="h-80 px-6 text-center text-muted">
+              <td colspan="6" class="fit-empty px-6 text-center text-muted">
                 <div v-if="loading" class="flex justify-center"><Spinner /></div>
                 <template v-else-if="loaded && !error">{{ emptyText }}</template>
               </td>
@@ -945,7 +951,7 @@ onMounted(load)
         </table>
       </div>
 
-      <TablePager v-if="rows.length" v-model:page="page" class="mt-auto px-6 py-2" label="Bill pages" :page-size="PAGE_SIZE" :total="rows.length" />
+      <TablePager v-if="rows.length" v-model:page="page" class="mt-auto shrink-0 px-6 py-1.5" label="Bill pages" :page-size="PAGE_SIZE" :total="rows.length" />
     </section>
   </template>
 </template>

@@ -8,6 +8,7 @@ import {
   formatMoney,
   requestKey,
   shortDate,
+  type CheckOutAction,
   type DepositSummary,
 } from '@/lib/reservation-detail'
 import Alert from '@/components/Alert.vue'
@@ -17,6 +18,8 @@ import CashboxNotice from '@/components/CashboxNotice.vue'
  * A stay's security deposit: what is held apart from the bill, its history, and the actions the user may take on it.
  * Every action is recorded as its own deposit entry; nothing here changes the bill except "Put toward the bill"
  * and "Withhold for damage".
+ *
+ * With hold set, an action is handed to the parent instead of being saved. Only entries in savedIds can then be undone.
  */
 const props = defineProps<{
   propertyId: number
@@ -25,6 +28,8 @@ const props = defineProps<{
   deposit: DepositSummary
   folioBalance: number | null
   canCollect?: boolean
+  hold?: (action: CheckOutAction) => Promise<void>
+  savedIds?: number[]
 }>()
 const emit = defineEmits<{ changed: [] }>()
 
@@ -78,6 +83,26 @@ function cancel() {
   action.value = null
 }
 
+function heldAction(kind: Exclude<Action, 'collect'>): CheckOutAction {
+  const sum = money(Number(amount.value))
+  const data = { amount: amount.value, reason: reason.value.trim() || null, idempotency_key: key.value }
+  if (kind === 'refund') {
+    return {
+      type: 'deposit_refund',
+      data: { ...data, mode: mode.value, reference: reference.value.trim() || null, money_returned: moneyReturned.value },
+      label: `Refund ${sum} of the deposit (${mode.value})`,
+    }
+  }
+  if (kind === 'apply') return { type: 'deposit_apply', data, label: `Put ${sum} of the deposit toward the bill` }
+  if (kind === 'withhold') return { type: 'deposit_withhold', data, label: `Keep ${sum} of the deposit for damage` }
+  const entry = props.deposit.transactions.find((item) => item.id === undoId.value)
+  return {
+    type: 'deposit_undo',
+    data: { transaction: undoId.value, reason: reason.value.trim() },
+    label: `Undo a deposit entry of ${money(entry?.amount ?? 0)}`,
+  }
+}
+
 async function submit() {
   if (!action.value) return
   saving.value = true
@@ -87,6 +112,11 @@ async function submit() {
   const headers = { 'Idempotency-Key': key.value }
 
   try {
+    if (props.hold && action.value !== 'collect') {
+      await props.hold(heldAction(action.value))
+      action.value = null
+      return
+    }
     if (action.value === 'collect') {
       await api.post(base, { amount: amount.value, mode: mode.value, reference: reference.value.trim() || null }, { headers })
     } else if (action.value === 'refund') {
@@ -131,7 +161,7 @@ async function submit() {
         <span class="flex items-center gap-3">
           <span class="text-ink" :class="{ 'line-through': entry.reversed }">{{ money(entry.amount) }}</span>
           <button
-            v-if="can('folio.adjust') && entry.kind !== 'Reversal' && !entry.reversed"
+            v-if="can('folio.adjust') && entry.kind !== 'Reversal' && !entry.reversed && (!savedIds || savedIds.includes(entry.id))"
             type="button"
             class="text-xs text-brand hover:underline"
             @click="open('undo', entry.id)"
@@ -215,7 +245,7 @@ async function submit() {
           :disabled="saving || (action === 'refund' && !moneyReturned)"
           class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {{ saving ? 'Saving…' : 'Confirm' }}
+          {{ saving ? (hold ? 'Checking…' : 'Saving…') : hold ? 'Add to check-out' : 'Confirm' }}
         </button>
         <button type="button" :class="buttonClass" :disabled="saving" @click="cancel">Cancel</button>
       </div>

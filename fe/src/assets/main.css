@@ -71,3 +71,35 @@
     outline-offset: 2px;
   }
 }
+
+/*
+ * A table whose full page fills the screen: put fit-table on the box around the table, inside a column of fixed height,
+ * and fit-row on each row. --fit-rows is the number of rows on a full page, and --fit-extra the height of anything else
+ * between them, such as date headings. The 2rem heading (h-8) stays in view.
+ * On a short screen the rows stop shrinking at --fit-min and the list scrolls. A page with fewer rows keeps their height.
+ */
+@layer components {
+  .fit-row {
+    height: 3rem;
+  }
+
+  .fit-empty {
+    height: 20rem;
+  }
+
+  @media (min-width: 48rem) {
+    .fit-table {
+      container-type: size;
+      flex: 1;
+      min-height: 0;
+    }
+
+    .fit-row {
+      height: max(var(--fit-min, 2.75rem), calc((100cqh - 2rem - 4px - var(--fit-extra, 0px)) / var(--fit-rows, 10)));
+    }
+
+    .fit-empty {
+      height: max(8rem, calc(100cqh - 2rem - 4px));
+    }
+  }
+}

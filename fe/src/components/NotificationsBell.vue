@@ -83,10 +83,10 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
       <Icon name="bell" />
       <span
         v-if="count"
-        class="absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-600 px-1 text-xs font-semibold text-white"
+        class="absolute right-0 top-0 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-xs font-semibold text-white"
         data-test="bell-count"
       >
-        {{ count }}
+        {{ count > 99 ? '99+' : count }}
       </span>
     </button>
 

@@ -56,6 +56,41 @@ final class StayGuests
     }
 
     /**
+     * The other people named when a stay is booked. Every name is optional, and IDs are taken at check-in.
+     *
+     * @return array<string, list<mixed>>
+     */
+    public static function bookingRules(): array
+    {
+        return [
+            'nationality' => ['nullable', 'string', 'max:100'],
+            'occupants' => ['sometimes', 'array', 'max:19'],
+            'occupants.*.full_name' => ['required', 'string', 'max:255'],
+            'occupants.*.age' => ['nullable', 'integer', 'min:0', 'max:120'],
+        ];
+    }
+
+    /**
+     * Saves the people named with a new booking, for check-in to fill in. Call inside the booking transaction.
+     *
+     * @param  array<string, mixed>  $validated  Booking fields that have passed the booking validation.
+     */
+    public function saveBooked(int $reservationId, array $validated): void
+    {
+        $occupants = $validated['occupants'] ?? [];
+
+        if ($occupants === []) {
+            return;
+        }
+
+        if (count($occupants) + 1 > (int) $validated['adults'] + (int) ($validated['children'] ?? 0)) {
+            throw ValidationException::withMessages(['occupants' => 'There are more names than people on this booking. Raise the number of adults or children, or remove a name.']);
+        }
+
+        $this->saveOccupants((object) ['id' => $reservationId, 'room_type_id' => (int) $validated['room_type_id']], $occupants);
+    }
+
+    /**
      * @param  object  $stay  With id, code and guest_id.
      * @param  array<string, mixed>  $identity
      */
@@ -82,8 +117,10 @@ final class StayGuests
     {
         $others = DB::table('stay_occupants')->where('reservation_id', $stay->id)->get(['age', 'id_number']);
 
-        return $others->count() + 1 < (int) $stay->adults
-            || $others->contains(fn (object $other): bool => blank($other->id_number) && ($other->age === null || (int) $other->age >= self::ADULT_AGE));
+        $adults = $others->filter(fn (object $other): bool => $other->age === null || (int) $other->age >= self::ADULT_AGE);
+
+        return $adults->count() + 1 < (int) $stay->adults
+            || $adults->contains(fn (object $other): bool => blank($other->id_number));
     }
 
     /**

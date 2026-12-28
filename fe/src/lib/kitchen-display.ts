@@ -28,7 +28,8 @@ export function kitchenUrl(path: string): string {
   return `/properties/${workingProperty.id}/fb/kitchen/${path}`
 }
 
-/** The HH:MM part of a server timestamp, shown as the time the ticket was sent. */
+/** When the ticket was sent, by the hotel's clock. The server stores it in UTC. */
 export function sentTime(sentAt: string): string {
-  return sentAt.slice(11, 16)
+  const timeZone = workingProperty.list.find((property) => property.id === workingProperty.id)?.timezone || undefined
+  return new Date(`${sentAt.slice(0, 19).replace(' ', 'T')}Z`).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone })
 }

@@ -6,7 +6,7 @@ import { workingProperty } from '@/lib/properties'
 import { can } from '@/lib/session'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
-import { formatMoney, requestKey } from '@/lib/reservation-detail'
+import { clockTime, formatMoney, requestKey } from '@/lib/reservation-detail'
 
 // The night-audit checks endpoint is the only source for this screen. The server decides what blocks the close.
 type Severity = 'blocker' | 'warning' | 'recoverable' | 'passed' | 'not_implemented'
@@ -156,7 +156,9 @@ function money(amount: number): string {
 
 // A server timestamp shown in the property's own timezone, so the hotel's clock is what staff see.
 function formatTime(iso: string, timezone: string): string {
-  return new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: timezone })
+  const at = new Date(iso)
+  const day = at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: timezone })
+  return `${day}, ${at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: timezone })}`
 }
 
 function countOf(checks: AuditChecks, key: string): number {
@@ -415,7 +417,7 @@ onMounted(() => {
           </thead>
           <tbody>
             <tr v-for="(row, index) in closeResult.journal" :key="index" class="border-b border-brand-line last:border-0">
-              <td class="px-3 py-2 text-muted">{{ row.time }}</td>
+              <td class="px-3 py-2 text-muted">{{ clockTime(row.time) }}</td>
               <td class="px-3 py-2 text-ink">{{ row.room }}</td>
               <td class="px-3 py-2 text-ink">{{ row.guest }}</td>
               <td class="px-3 py-2 text-ink">{{ row.code }}</td>

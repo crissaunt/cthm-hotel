@@ -149,6 +149,17 @@ export interface MoneyDraft {
   reference: string
 }
 
+/**
+ * One thing done to the bill during a check-out. It is held in the dialog and saved with the check-out itself.
+ * Types and data match App\\Support\\Reservations\\CheckOutActions.
+ */
+export interface CheckOutAction {
+  type: 'room_night' | 'payer' | 'payment' | 'deposit_refund' | 'deposit_apply' | 'deposit_withhold' | 'deposit_undo'
+  data?: Record<string, unknown>
+  /** What staff see in the list of unsaved changes. */
+  label: string
+}
+
 /** A fresh key for one money request, so a retried click is recorded once. */
 export function requestKey(): string {
   return typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
@@ -173,7 +184,14 @@ export function formatMoney(amount: number, currency: string): string {
 
 /** A server timestamp (UTC, with or without a zone) in the reader's own time. */
 export function dateTime(value: string): string {
-  return new Date(value.replace(' ', 'T') + (value.endsWith('Z') ? '' : 'Z')).toLocaleString()
+  return new Date(value.replace(' ', 'T') + (value.endsWith('Z') ? '' : 'Z')).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', hour12: true })
+}
+
+/** A stored time of day such as 15:30 or 15:30:00, as staff read it: 3:30 PM. */
+export function clockTime(time: string | null | undefined): string {
+  const [hour, minute] = (time ?? '').split(':').map(Number)
+  if (hour === undefined || minute === undefined || Number.isNaN(hour) || Number.isNaN(minute)) return ''
+  return `${hour % 12 || 12}:${String(minute).padStart(2, '0')} ${hour < 12 ? 'AM' : 'PM'}`
 }
 
 export function shortDate(iso: string): string {

@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { api, errorMessage } from '@/lib/api'
 import { workingProperty } from '@/lib/properties'
-import { formatMoney, GENDERS, ID_TYPES, shortDate, type ReservationDetail, type SignatureDraft } from '@/lib/reservation-detail'
+import { clockTime, formatMoney, GENDERS, ID_TYPES, shortDate, type ReservationDetail, type SignatureDraft } from '@/lib/reservation-detail'
 import type { HotelSummary } from '@/types'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
@@ -353,13 +353,13 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
               <div class="flex justify-between gap-4 border-b border-gray-200 py-2.5">
                 <dt class="text-muted">Check-in</dt>
                 <dd class="text-right tabular-nums text-ink">
-                  {{ shortDate(detail.stay.arrival) }}{{ detail.stay.planned_check_in ? `, ${detail.stay.planned_check_in}` : '' }}
+                  {{ shortDate(detail.stay.arrival) }}{{ detail.stay.planned_check_in ? `, ${clockTime(detail.stay.planned_check_in)}` : '' }}
                 </dd>
               </div>
               <div class="flex justify-between gap-4 border-b border-gray-200 py-2.5">
                 <dt class="text-muted">Check-out</dt>
                 <dd class="text-right tabular-nums text-ink">
-                  {{ shortDate(detail.stay.departure) }}{{ detail.stay.planned_check_out ? `, ${detail.stay.planned_check_out}` : '' }}
+                  {{ shortDate(detail.stay.departure) }}{{ detail.stay.planned_check_out ? `, ${clockTime(detail.stay.planned_check_out)}` : '' }}
                 </dd>
               </div>
               <div class="flex justify-between gap-4 border-b border-gray-200 py-2.5">

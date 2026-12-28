@@ -340,12 +340,12 @@ onMounted(load)
         </header>
 
         <div v-for="group in bookingGroups" :key="group.title" class="border-b border-brand-line last:border-0">
-          <h3 class="px-5 pb-1 pt-4 text-sm font-semibold text-ink">{{ group.title }}</h3>
+          <h3 class="px-5 pt-3 text-sm font-semibold text-ink">{{ group.title }}</h3>
           <ul class="divide-y divide-gray-100 pb-1">
             <li v-for="booking in group.bookings" :key="booking.id">
               <button
                 type="button"
-                class="flex w-full items-center gap-3 px-5 py-3 text-left hover:bg-gray-200 focus-visible:-outline-offset-2 sm:gap-5"
+                class="flex w-full items-center gap-3 px-5 py-2 text-left hover:bg-gray-200 focus-visible:-outline-offset-2 sm:gap-5"
                 @click="selectedReservationId = booking.id"
               >
                 <span
@@ -376,8 +376,9 @@ onMounted(load)
   </template>
 
   <!-- Guest list -->
-  <section v-else class="flex flex-col overflow-hidden rounded-sm border border-brand-line bg-white md:min-h-[calc(100dvh-6rem)]" :aria-busy="loading">
-    <div class="flex flex-wrap items-center justify-between gap-3 px-6 pb-3 pt-5">
+  <!-- Exactly as tall as the screen below the header (4rem) and the page padding (2rem). -->
+  <section v-else class="flex flex-col overflow-hidden rounded-sm border border-brand-line bg-white md:h-[calc(100dvh-6rem)]" :aria-busy="loading">
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 px-6 pb-1 pt-3">
       <h1 class="font-semibold text-ink">Guests</h1>
       <div class="flex w-full flex-wrap items-center gap-3 sm:w-auto">
         <div class="relative w-full sm:w-80">
@@ -406,7 +407,7 @@ onMounted(load)
         v-for="item in tabs"
         :key="item.key"
         type="button"
-        class="flex h-12 shrink-0 items-center gap-2.5 border-b-2 px-4 text-sm transition-colors focus-visible:-outline-offset-2"
+        class="flex h-10 shrink-0 items-center gap-2.5 border-b-2 px-4 text-sm transition-colors focus-visible:-outline-offset-2"
         :class="item.key === tab ? 'border-brand font-semibold text-brand' : 'border-transparent text-muted hover:border-brand/30 hover:text-brand'"
         :aria-pressed="item.key === tab"
         @click="tab = item.key"
@@ -422,10 +423,10 @@ onMounted(load)
       </button>
     </div>
 
-    <div class="overflow-x-auto transition-opacity" :class="{ 'opacity-60': loading && loaded }">
+    <div class="fit-table overflow-x-auto transition-opacity" :class="{ 'opacity-60': loading && loaded }">
       <table class="w-full min-w-[62rem] table-fixed text-left text-sm">
-        <thead class="text-xs text-muted">
-          <tr class="h-10 border-b border-brand-line">
+        <thead class="sticky top-0 z-10 bg-white text-xs text-muted">
+          <tr class="h-8 border-b border-brand-line">
             <th scope="col" class="pl-6 pr-4 font-semibold">Guest</th>
             <th scope="col" class="px-4 font-semibold">Contact</th>
             <th scope="col" class="w-72 px-4 font-semibold">Bookings, oldest to newest</th>
@@ -437,10 +438,10 @@ onMounted(load)
           <tr
             v-for="guest in pageRows"
             :key="guest.key"
-            class="h-16 cursor-pointer border-b border-gray-100 transition-colors hover:bg-gray-200"
+            class="fit-row cursor-pointer border-b border-gray-100 transition-colors hover:bg-gray-200"
             @click="openGuest(guest)"
           >
-            <td class="py-2 pl-6 pr-4">
+            <td class="py-1 pl-6 pr-4">
               <button
                 type="button"
                 class="block max-w-full truncate text-left font-semibold text-ink underline-offset-4 hover:text-brand hover:underline focus-visible:-outline-offset-2"
@@ -452,11 +453,11 @@ onMounted(load)
                 <Icon name="crown" class="mr-1 text-amber-600" />{{ guest.vip_level ? `VIP, ${guest.vip_level}` : 'VIP' }}
               </p>
             </td>
-            <td class="px-4 py-2">
+            <td class="px-4 py-1">
               <p class="truncate" :class="guest.phone ? 'text-ink' : 'text-muted'">{{ guest.phone || 'No phone' }}</p>
               <p v-if="guest.email" class="truncate text-xs text-muted" :title="guest.email">{{ guest.email }}</p>
             </td>
-            <td class="px-4 py-2">
+            <td class="px-4 py-1">
               <!-- One key tag for each booking, so a regular and a first-time guest look different at a glance. -->
               <div class="flex items-center gap-1" aria-hidden="true">
                 <span v-if="keysOf(guest).earlier" class="mr-1 text-xs tabular-nums text-muted">+{{ keysOf(guest).earlier }}</span>
@@ -468,11 +469,11 @@ onMounted(load)
                   :title="`${booking.status}, ${shortDate(booking.arrival)} to ${shortDate(booking.departure)}`"
                 />
               </div>
-              <p class="mt-1 text-xs text-muted">
+              <p class="mt-0.5 text-xs text-muted">
                 {{ staysOf(guest).length ? `${plural(staysOf(guest).length, 'stay')}, ${plural(nightCount(guest), 'night')}` : 'Has not stayed yet' }}
               </p>
             </td>
-            <td class="px-4 py-2">
+            <td class="px-4 py-1">
               <template v-if="currentStay(guest)">
                 <p class="font-semibold text-emerald-700">In the hotel</p>
                 <p class="text-xs text-muted">Room {{ currentStay(guest)?.room_number ?? 'not recorded' }}</p>
@@ -482,12 +483,12 @@ onMounted(load)
                 <p v-if="nextStay(guest)" class="text-xs text-muted">Next: {{ shortDate(nextStay(guest)!.arrival) }}</p>
               </template>
             </td>
-            <td class="py-2 pl-4 pr-6 text-right tabular-nums" :class="lifetime(guest) ? 'font-semibold text-ink' : 'text-muted'">
+            <td class="py-1 pl-4 pr-6 text-right tabular-nums" :class="lifetime(guest) ? 'font-semibold text-ink' : 'text-muted'">
               {{ lifetime(guest) ? money(lifetime(guest)) : '—' }}
             </td>
           </tr>
           <tr v-if="!pageRows.length">
-            <td colspan="5" class="h-80 px-6 text-center text-muted">
+            <td colspan="5" class="fit-empty px-6 text-center text-muted">
               <div v-if="loading" class="flex justify-center"><Spinner /></div>
               <template v-else-if="loaded">{{ emptyText }}</template>
             </td>
@@ -496,13 +497,13 @@ onMounted(load)
       </table>
     </div>
 
-    <div v-if="rows.length" class="mt-auto">
-      <ul class="flex flex-wrap gap-x-5 gap-y-1 px-6 py-3 text-xs text-muted" aria-label="What the keys mean">
+    <div v-if="rows.length" class="mt-auto shrink-0 border-t border-brand-line">
+      <ul class="flex flex-wrap gap-x-5 gap-y-1 px-6 py-2 text-xs text-muted" aria-label="What the keys mean">
         <li v-for="item in keyLegend" :key="item.kind" class="inline-flex items-center gap-2">
           <span class="h-3 w-5 rounded-l-full rounded-r-xs border" :class="keyStyles[item.kind]" aria-hidden="true" /> {{ item.label }}
         </li>
       </ul>
-      <TablePager v-model:page="page" class="px-6 py-2" label="Guest pages" :page-size="PAGE_SIZE" :total="rows.length" />
+      <TablePager v-model:page="page" class="px-6 py-1.5" label="Guest pages" :page-size="PAGE_SIZE" :total="rows.length" />
     </div>
   </section>
 

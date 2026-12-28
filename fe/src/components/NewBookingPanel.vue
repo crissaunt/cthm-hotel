@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { api, errorMessage, fieldErrors } from '@/lib/api'
 import { workingProperty } from '@/lib/properties'
-import { MODES_NEEDING_REFERENCE, shortDate, type ReservationDetail } from '@/lib/reservation-detail'
+import { MODES_NEEDING_REFERENCE, clockTime, shortDate, type ReservationDetail } from '@/lib/reservation-detail'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 import Spinner from '@/components/Spinner.vue'
@@ -25,8 +25,6 @@ interface Prefill {
 
 const props = defineProps<{ open: boolean; currency: string; prefill?: Prefill }>()
 const emit = defineEmits<{ close: []; created: [id: number] }>()
-
-type Mode = 'reservation' | 'walkin'
 
 interface NamedOption {
   id: number
@@ -84,7 +82,6 @@ interface AvailabilityCheck {
   can_waitlist: boolean
 }
 
-const idTypes = ['Passport', 'National ID', "Driver's licence", 'Other']
 const bookedViaOptions = ['Direct', 'Phone', 'Walk-in', 'OTA', 'Website', 'Agent']
 const purposes = ['Leisure', 'Business', 'Event / Wedding', 'Medical', 'Pilgrimage', 'Crew', 'Other']
 const titles = ['Mr', 'Mrs', 'Ms', 'Dr', 'Prof', 'Other']
@@ -102,12 +99,25 @@ const marketSegments = [
   'Complimentary',
   'House Use',
 ]
-const checkboxClass = 'h-4 w-4 rounded border-brand-line text-brand focus:ring-brand/30'
+// The most the server accepts. What fits in a room is shown on each room type.
+const MAX_ADULTS = 20
+const MAX_CHILDREN = 10
 
+const sectionClass = 'grid gap-x-6 gap-y-4 py-6 md:grid-cols-[7.5rem_minmax(0,1fr)]'
+const askClass = 'mt-1 text-xs text-muted'
+const labelClass = 'block text-sm font-medium text-ink'
+const errorClass = 'mt-1 block text-xs font-normal text-red-700'
+const checkLabel = 'flex items-start gap-2 text-sm text-ink'
+const checkboxClass = 'mt-0.5 h-4 w-4 shrink-0 rounded border-brand-line accent-brand'
 const inputClass =
-  'mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand/30 disabled:bg-gray-50 disabled:text-muted'
+  'mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand disabled:bg-gray-50 disabled:text-muted'
+const stepperClass = 'mt-1 flex h-9 items-center rounded-xs bg-white ring-1 ring-brand-line'
 const stepperButton =
-  'flex h-9 w-9 items-center justify-center rounded-xs bg-white text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-40'
+  'flex h-9 w-10 items-center justify-center rounded-xs text-xs text-ink hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent'
+const primaryButton =
+  'h-10 w-full rounded-xs bg-brand px-4 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50'
+const secondaryButton =
+  'inline-flex min-h-9 items-center justify-center gap-2 rounded-xs bg-white px-3 py-1.5 text-sm font-medium text-ink ring-1 ring-brand-line hover:ring-brand disabled:cursor-not-allowed disabled:opacity-50'
 
 function isoDate(date: Date): string {
   const offset = date.getTimezoneOffset() * 60000
@@ -125,39 +135,39 @@ function dayDifference(from: string, to: string): number {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000)
 }
 
+const property = computed(() => workingProperty.list.find((item) => item.id === workingProperty.id) ?? null)
+// The hotel's own date, which can be behind the calendar until End of Day is closed.
+const hotelDate = computed(() => property.value?.business_date ?? '')
+
 function blankBooking() {
-  const today = new Date()
+  const today = hotelDate.value || isoDate(new Date())
   return {
     first_name: '',
     last_name: '',
     phone: '',
     email: '',
-    others: '',
+    nationality: '',
+    // One place for everyone the form allows. Only the people counted under Stay are shown and sent, so lowering
+    // the count and raising it again brings a name back.
+    other_adults: Array.from({ length: MAX_ADULTS - 1 }, () => ''),
+    child_guests: Array.from({ length: MAX_CHILDREN }, () => ({ name: '', age: '' as number | '' })),
     room_type_id: '',
     rate_plan_id: '',
-    stay: 'overnight' as 'overnight' | 'day',
-    check_in_date: isoDate(today),
-    check_out_date: isoDate(new Date(today.getTime() + 86_400_000)),
+    check_in_date: today,
+    check_out_date: addDays(today, 1),
     adults: 1,
     children: 0,
-    arrival_time: '14:00',
-    departure_time: '11:00',
-    meal_plan: 'Room only',
-    voucher: '',
+    arrival_time: property.value?.checkin_time?.slice(0, 5) || '14:00',
+    departure_time: property.value?.checkout_time?.slice(0, 5) || '12:00',
     booked_via: 'Direct',
     company: '',
     travel_agent: '',
     market_segment: '',
-    whatsapp_consent: false,
-    booked_on_behalf: false,
     special_requests: '',
-    airport_pickup: false,
     valet_parking: false,
     early_checkin: false,
     late_checkout: false,
-    accessible_room: false,
     purpose_of_visit: '',
-    guest_category: 'Standard',
     title: '',
     address_line: '',
     city: '',
@@ -166,11 +176,6 @@ function blankBooking() {
     special_needs: '',
     other_services: '',
     vip_level_id: '',
-    id_type: '',
-    id_number: '',
-    nationality: '',
-    payment: 'Cash',
-    amount_collected: '',
     // Reservation payment: a booking defaults to paying at the hotel, so no money is taken by accident.
     payment_arrangement: 'Pay at hotel',
     advance_amount: '',
@@ -183,7 +188,6 @@ function blankBooking() {
   }
 }
 
-const mode = ref<Mode>('reservation')
 const booking = ref(blankBooking())
 const guestName = computed(() => `${booking.value.first_name.trim()} ${booking.value.last_name.trim()}`.trim())
 
@@ -324,9 +328,7 @@ const saving = ref(false)
 const error = ref('')
 const errors = ref<Record<string, string>>({})
 
-const propertyName = computed(
-  () => workingProperty.list.find((property) => property.id === workingProperty.id)?.property_name ?? '',
-)
+const propertyName = computed(() => property.value?.property_name ?? '')
 
 function money(amount: number): string {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: props.currency }).format(amount)
@@ -337,29 +339,16 @@ const nights = computed(() => dayDifference(booking.value.check_in_date, booking
 const selectedRoomType = computed(
   () => roomTypes.value.find((roomType) => String(roomType.id) === booking.value.room_type_id) ?? null,
 )
-const maxAdults = computed(() => selectedRoomType.value?.adults_capacity ?? 20)
-const maxChildren = computed(() => selectedRoomType.value?.children_capacity ?? 10)
-
-// A room type with a smaller capacity pulls the guest counts down to what it holds.
-watch(selectedRoomType, () => {
-  booking.value.adults = Math.min(Math.max(booking.value.adults, 1), maxAdults.value)
-  booking.value.children = Math.min(Math.max(booking.value.children, 0), maxChildren.value)
-})
-
 // Prices and availability come from the server, which uses the same rules it saves with.
 const quote = ref<RateQuote | null>(null)
 const quoteError = ref('')
 const quoteLoading = ref(false)
-// Shows the Quote column's spinner while the room types or the quote are loading.
-const sidebarLoading = computed(() => quoteLoading.value || roomTypesLoading.value)
 const availability = ref<AvailabilityCheck | null>(null)
 const checksFailed = ref(false)
 const ratePlans = ref<RatePlanOption[]>([])
 let checkSequence = 0
 let quoteTimer: ReturnType<typeof setTimeout> | undefined
 
-const roomCharge = computed(() => quote.value?.before_tax ?? 0)
-const tax = computed(() => quote.value?.tax ?? 0)
 const total = computed(() => quote.value?.total ?? 0)
 // Only a fully booked room type blocks Confirm. When the checks cannot load, the server decides on save.
 const fullyBooked = computed(() => (availability.value?.requested?.free_rooms ?? 1) < 1)
@@ -373,7 +362,7 @@ function planLabel(plan: RatePlanOption): string {
 async function refreshQuote(): Promise<void> {
   const sequence = ++checkSequence
 
-  if (!props.open || workingProperty.id === null || selectedRoomType.value === null || nights.value < 1) {
+  if (!props.open || workingProperty.id === null || nights.value < 1) {
     quote.value = null
     availability.value = null
     quoteError.value = ''
@@ -389,21 +378,24 @@ async function refreshQuote(): Promise<void> {
     check_out_date: booking.value.check_out_date,
     adults: booking.value.adults,
     children: booking.value.children,
-    room_type_id: Number(booking.value.room_type_id),
+    room_type_id: selectedRoomType.value?.id,
   }
 
   try {
     const [quoteResponse, availabilityResponse] = await Promise.all([
-      api.get<{ data: RateQuote }>(`/properties/${workingProperty.id}/rate-quote`, {
-        params: { ...stay, rate_plan_id: booking.value.rate_plan_id ? Number(booking.value.rate_plan_id) : undefined },
-      }),
+      // Free rooms show before a room type is chosen. A price needs the room type.
+      stay.room_type_id === undefined
+        ? null
+        : api.get<{ data: RateQuote }>(`/properties/${workingProperty.id}/rate-quote`, {
+            params: { ...stay, rate_plan_id: booking.value.rate_plan_id ? Number(booking.value.rate_plan_id) : undefined },
+          }),
       api.get<{ data: AvailabilityCheck }>(`/properties/${workingProperty.id}/availability`, { params: stay }),
     ])
 
     // A newer request has started since this one, so its answer is out of date.
     if (sequence !== checkSequence) return
 
-    quote.value = quoteResponse.data.data
+    quote.value = quoteResponse?.data.data ?? null
     availability.value = availabilityResponse.data.data
     quoteError.value = ''
     checksFailed.value = false
@@ -435,7 +427,7 @@ watch(
   () => {
     clearTimeout(quoteTimer)
     // Show loading during the debounce too, so the sidebar never shows a stale total while a new quote is pending.
-    quoteLoading.value = props.open && booking.value.room_type_id !== '' && nights.value >= 1
+    quoteLoading.value = props.open && nights.value >= 1
     quoteTimer = setTimeout(refreshQuote, 250)
   },
 )
@@ -444,6 +436,101 @@ function setNights(count: number) {
   if (!booking.value.check_in_date) return
   booking.value.check_out_date = addDays(booking.value.check_in_date, Math.max(count, 1))
 }
+
+// Moving check-in past check-out keeps the stay valid instead of showing an error.
+function keepNights() {
+  if (booking.value.check_in_date && nights.value < 1) setNights(1)
+}
+
+function useDates(dates: { check_in_date: string; check_out_date: string }) {
+  booking.value.check_in_date = dates.check_in_date
+  booking.value.check_out_date = dates.check_out_date
+}
+
+// ---- The room rack: every room type with its free rooms ----
+interface RackRoom {
+  id: number
+  name: string
+  price: number
+  capacity: string
+  fits: boolean
+  full: boolean
+  chosen: boolean
+  tag: string
+}
+
+const people = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
+
+function capacityText(room: RoomTypeOption): string {
+  const parts = [
+    room.adults_capacity === null ? '' : people(room.adults_capacity, 'adult', 'adults'),
+    room.children_capacity ? people(room.children_capacity, 'child', 'children') : '',
+  ].filter(Boolean)
+  return parts.length ? `Holds ${parts.join(' and ')}` : 'No guest limit set'
+}
+
+const rack = computed<RackRoom[]>(() =>
+  roomTypes.value.map((room) => {
+    const option = availability.value?.room_types.find((item) => item.id === room.id)
+    const fits =
+      (room.adults_capacity === null || booking.value.adults <= room.adults_capacity) &&
+      (room.children_capacity === null || booking.value.children <= room.children_capacity)
+    const full = option !== undefined && option.free_rooms < 1
+    return {
+      id: room.id,
+      name: room.name,
+      price: room.base_price,
+      capacity: fits ? capacityText(room) : `Too small. ${capacityText(room)}`,
+      fits,
+      full,
+      chosen: String(room.id) === booking.value.room_type_id,
+      tag: option === undefined ? '…' : full ? 'Full' : `${option.free_rooms} free`,
+    }
+  }),
+)
+const roomTooSmall = computed(() => rack.value.some((room) => room.chosen && !room.fits))
+
+function tagClass(room: RackRoom): string {
+  if (room.full) return 'border-dashed border-rose-700 bg-white text-rose-800'
+  if (room.chosen) return 'border-brand bg-brand text-white'
+  return room.fits ? 'border-brand bg-white text-brand' : 'border-gray-300 bg-white text-muted'
+}
+
+// ---- Others staying: optional names, filled in again at check-in ----
+const shownAdults = computed(() => booking.value.adults - 1)
+const shownChildren = computed(() => booking.value.child_guests.slice(0, booking.value.children))
+const childAgeOk = (age: number | '') => age !== '' && Number.isInteger(age) && age >= 0 && age < 18
+
+const companions = computed(() => [
+  ...booking.value.other_adults
+    .slice(0, shownAdults.value)
+    .filter((name) => name.trim())
+    .map((name) => ({ full_name: name.trim(), age: null as number | null })),
+  ...shownChildren.value.filter((child) => child.name.trim()).map((child) => ({ full_name: child.name.trim(), age: child.age === '' ? null : child.age })),
+])
+
+// ---- The booking slip ----
+const dayAndTime = (day: string, time: string) => (time ? `${shortDate(day)}, ${clockTime(time)}` : shortDate(day))
+const partyText = computed(() =>
+  [
+    people(Math.max(nights.value, 0), 'night', 'nights'),
+    people(booking.value.adults, 'adult', 'adults'),
+    booking.value.children ? people(booking.value.children, 'child', 'children') : '',
+  ]
+    .filter(Boolean)
+    .join(', '),
+)
+
+// Nights in a row at the same rate share one line, so a long stay stays readable.
+const rateLines = computed(() => {
+  const groups: { from: string; nights: number; rate: number; season: string | null }[] = []
+  for (const line of quote.value?.lines ?? []) {
+    const last = groups[groups.length - 1]
+    if (last && last.rate === line.rate && last.season === line.season) last.nights++
+    else groups.push({ from: line.date, nights: 1, rate: line.rate, season: line.season })
+  }
+  return groups
+})
 
 async function loadRoomTypes() {
   if (workingProperty.id === null) return
@@ -502,7 +589,6 @@ watch(
   () => props.open,
   (isOpen) => {
     if (!isOpen) return
-    mode.value = 'reservation'
     const next = blankBooking()
     if (props.prefill?.checkIn) {
       next.check_in_date = props.prefill.checkIn
@@ -516,12 +602,16 @@ watch(
     error.value = ''
     errors.value = {}
     notice.value = ''
+    waitlisted.value = false
+    guestSearchOpen.value = false
+    guestResults.value = []
     createdId.value = null
     createdDetail.value = null
     confirmationOpen.value = false
     confirmedNewGuest.value = false
     submissionKey.value = crypto.randomUUID()
     loadVipLevels()
+    nextTick(() => panel.value?.focus())
   },
 )
 
@@ -537,53 +627,62 @@ watch(
   { immediate: true },
 )
 
-// Day use is not built yet, so every booking needs at least one night.
+// Every booking needs at least one night.
 const datesInvalid = computed(() => Boolean(booking.value.check_in_date && booking.value.check_out_date) && nights.value < 1)
 
-// The server refuses these too. Checking them here keeps the Confirm button honest about why it is off.
-const paymentIncomplete = computed(() => {
-  if (booking.value.payment_arrangement === 'Deposit paid') {
-    return (
-      !(Number(booking.value.advance_amount) > 0) ||
-      !booking.value.payment_mode ||
-      (MODES_NEEDING_REFERENCE.includes(booking.value.payment_mode) && !booking.value.payment_reference.trim())
-    )
+// What the desk still has to do, each with the field it belongs to. The server refuses these too.
+const missing = computed<{ label: string; target: string }[]>(() => {
+  const form = booking.value
+  const list: { label: string; target: string }[] = []
+  const need = (isMissing: boolean, label: string, target: string) => {
+    if (isMissing) list.push({ label, target })
   }
-  if (booking.value.payment_arrangement === 'Bill to company') return !booking.value.company
-  return false
+
+  need(!form.check_in_date, 'Check-in date', 'nb-check-in')
+  need(!form.check_out_date || datesInvalid.value, 'Check-out date', 'nb-check-out')
+  need(selectedRoomType.value === null, 'Room', 'nb-first-room')
+  need(roomTooSmall.value, 'A room that fits everyone', 'nb-first-room')
+  need(!form.first_name.trim(), 'First name', 'nb-first-name')
+  need(!form.phone.trim() && !form.email.trim(), 'Phone or email', 'nb-phone')
+  // A child may be left out, but half a child's details would be lost or read as an adult at check-in.
+  shownChildren.value.forEach((child, index) => {
+    need(child.age !== '' && !child.name.trim(), `Name of child ${index + 1}`, `nb-child-name-${index}`)
+    need((child.age !== '' || child.name.trim() !== '') && !childAgeOk(child.age), `Age of child ${index + 1}, 0 to 17`, `nb-child-age-${index}`)
+  })
+  // The waitlist needs only a stay and a way to reach the guest.
+  if (fullyBooked.value) return list
+
+  // A phone used under other names needs staff to pick one of them, or confirm a new guest.
+  need(otherGuests.value.length > 0 && !confirmedNewGuest.value, 'Whose phone this is', 'nb-phone-match')
+  need(!form.guest_history_reviewed, 'Guest history check', 'nb-history')
+  need(!form.special_requests_reviewed, 'Special requests check', 'nb-requests-reviewed')
+  if (form.payment_arrangement === 'Deposit paid') {
+    need(!(Number(form.advance_amount) > 0), 'Deposit amount', 'nb-deposit')
+    need(MODES_NEEDING_REFERENCE.includes(form.payment_mode) && !form.payment_reference.trim(), 'Payment reference', 'nb-reference')
+  }
+  need(form.payment_arrangement === 'Bill to company' && !form.company, 'Company to bill', 'nb-company')
+  return list
 })
 
-const canConfirm = computed(
-  () =>
-    mode.value === 'reservation' &&
-    createdId.value === null &&
-    !saving.value &&
-    !datesInvalid.value &&
-    Boolean(booking.value.first_name.trim()) &&
-    Boolean(booking.value.phone.trim() || booking.value.email.trim()) &&
-    selectedRoomType.value !== null &&
-    !fullyBooked.value &&
-    booking.value.guest_history_reviewed &&
-    booking.value.special_requests_reviewed &&
-    !paymentIncomplete.value &&
-    // A phone used under other names needs staff to pick one of them, or confirm a new guest.
-    !(otherGuests.value.length > 0 && !confirmedNewGuest.value),
-)
+const canConfirm = computed(() => createdId.value === null && !saving.value && !fullyBooked.value && missing.value.length === 0)
+
+const panel = ref<HTMLElement | null>(null)
+
+function goToField(target: string) {
+  const field = document.getElementById(target)
+  // The first room can be too small to pick, and a disabled field takes no focus, so its row still scrolls into view.
+  ;(field?.closest('label') ?? field)?.scrollIntoView({ block: 'center' })
+  field?.focus({ preventScroll: true })
+}
 
 const notice = ref('')
 const waitlisting = ref(false)
+// The guest is on the waitlist, so the form is finished and cannot add them twice.
+const waitlisted = ref(false)
 
 // Only a stay that is fully booked can go on the waitlist, and the guest must be reachable.
 const canWaitlist = computed(
-  () =>
-    mode.value === 'reservation' &&
-    !waitlisting.value &&
-    !saving.value &&
-    fullyBooked.value &&
-    availability.value?.can_waitlist === true &&
-    Boolean(booking.value.first_name.trim()) &&
-    Boolean(booking.value.phone.trim() || booking.value.email.trim()) &&
-    selectedRoomType.value !== null,
+  () => !waitlisting.value && !waitlisted.value && fullyBooked.value && availability.value?.can_waitlist === true && missing.value.length === 0,
 )
 
 async function joinWaitlist() {
@@ -609,7 +708,12 @@ async function joinWaitlist() {
       market_segment: booking.value.market_segment || null,
       purpose: booking.value.purpose_of_visit || null,
       special_requests: booking.value.special_requests || null,
+      nationality: booking.value.nationality.trim() || null,
+      occupants: companions.value,
+      arrival_time: booking.value.arrival_time || null,
+      departure_time: booking.value.departure_time || null,
     })
+    waitlisted.value = true
     notice.value = `${guestName.value} is on the waitlist for ${shortDate(booking.value.check_in_date)}. Book them from the Waitlist screen when a room opens.`
   } catch (e) {
     errors.value = fieldErrors(e)
@@ -667,6 +771,8 @@ async function submit() {
       last_name: booking.value.last_name.trim() || null,
       phone: booking.value.phone || null,
       email: booking.value.email || null,
+      nationality: booking.value.nationality.trim() || null,
+      occupants: companions.value,
       room_type_id: Number(booking.value.room_type_id),
       check_in_date: booking.value.check_in_date,
       check_out_date: booking.value.check_out_date,
@@ -717,682 +823,559 @@ async function submit() {
 
   <aside
     v-if="open"
-    class="fixed inset-y-0 right-0 z-50 flex w-full max-w-6xl"
+    ref="panel"
+    tabindex="-1"
+    class="fixed inset-y-0 right-0 z-50 flex w-full max-w-6xl outline-none"
     role="dialog"
+    aria-modal="true"
     aria-labelledby="new-booking-title"
     @keydown.esc="emit('close')"
   >
-    <form
-      class="flex h-full w-full flex-col overflow-hidden bg-white shadow-2xl ring-1 ring-brand-line"
-      @submit.prevent="submit"
-    >
-      <header class="flex items-start justify-between gap-4 border-b border-brand-line px-6 py-4">
+    <form class="flex h-full w-full flex-col overflow-hidden bg-white shadow-2xl ring-1 ring-brand-line" @submit.prevent="submit">
+      <header class="flex items-center justify-between gap-4 border-b border-brand-line px-6 py-4">
         <div>
-          <h2 id="new-booking-title" class="text-lg font-semibold text-ink">
-            {{ mode === 'reservation' ? 'New booking' : 'Walk-in' }}
-          </h2>
-          <p class="mt-1 text-sm text-muted">
-            {{ propertyName }}
-            <span v-if="mode === 'walkin'"> · Book, check in and collect in one step</span>
-            <span v-else> · Live quote as you type</span>
-          </p>
+          <h2 id="new-booking-title" class="font-bold text-ink">New booking</h2>
+          <p class="text-sm text-muted">{{ propertyName }}</p>
         </div>
-
-        <div class="flex items-center gap-3">
-          <div class="flex rounded-xs bg-gray-100 p-1 text-sm">
-            <button
-              type="button"
-              :aria-pressed="mode === 'reservation'"
-              class="rounded-xs px-3 py-2"
-              :class="mode === 'reservation' ? 'bg-white text-ink shadow-sm' : 'text-muted'"
-              @click="mode = 'reservation'"
-            >
-              Reservation
-            </button>
-            <button
-              type="button"
-              :aria-pressed="mode === 'walkin'"
-              class="rounded-xs px-3 py-2"
-              :class="mode === 'walkin' ? 'bg-white text-ink shadow-sm' : 'text-muted'"
-              @click="mode = 'walkin'"
-            >
-              Walk-in
-            </button>
-          </div>
-          <button
-            type="button"
-            aria-label="Close"
-            class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
-            @click="emit('close')"
-          >
-            <Icon name="xmark" />
-          </button>
-        </div>
+        <button
+          type="button"
+          aria-label="Close"
+          class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
+          @click="emit('close')"
+        >
+          <Icon name="xmark" />
+        </button>
       </header>
 
-      <div class="min-h-0 flex-1 flex flex-row">
-        <div class="min-h-0 overflow-y-auto px-6 py-6">
-          <Alert :message="error" />
-          <Alert v-if="notice" :message="notice" tone="success" />
-          <p v-if="checksFailed && !error" class="mb-3 rounded-xs bg-amber-50 px-3 py-2 text-sm text-amber-800">
-            Availability and prices could not be checked here. The server checks again when you confirm.
+      <div class="min-h-0 flex-1 overflow-y-auto lg:grid lg:grid-cols-[minmax(0,1fr)_21rem] lg:overflow-hidden">
+        <!-- The form follows the order of a booking call: when, which room, who, what they need, how they pay. -->
+        <div class="min-h-0 px-6 lg:overflow-y-auto">
+          <p v-if="checksFailed" class="mt-4 rounded-xs bg-amber-50 p-3 text-sm text-amber-900">
+            Free rooms and prices could not be checked. {{ quoteError }} The server checks again when you confirm.
           </p>
 
-          <div class="grid gap-4 sm:grid-cols-2">
-            <label class="block text-sm font-medium text-ink">
-              First name
-              <input v-model="booking.first_name" required maxlength="120" autocomplete="off" :class="inputClass" />
-              <span v-if="errors.first_name || errors.guest_name" class="mt-1 block text-xs text-red-700">{{ errors.first_name ?? errors.guest_name }}</span>
-            </label>
-
-            <label class="block text-sm font-medium text-ink">
-              Last name
-              <input v-model="booking.last_name" maxlength="120" autocomplete="off" placeholder="Leave empty if the guest has one name" :class="inputClass" />
-              <span v-if="errors.last_name" class="mt-1 block text-xs text-red-700">{{ errors.last_name }}</span>
-            </label>
-
-            <label class="block text-sm font-medium text-ink">
-              Phone
-              <input v-model="booking.phone" maxlength="50" placeholder="e.g. 91488 69914" :class="inputClass" />
-              <span v-if="errors.phone" class="mt-1 block text-xs text-red-700">{{ errors.phone }}</span>
-            </label>
-
-            <label class="block text-sm font-medium text-ink">
-              Email
-              <input v-model="booking.email" type="email" maxlength="255" :class="inputClass" />
-              <span v-if="errors.email" class="mt-1 block text-xs text-red-700">{{ errors.email }}</span>
-            </label>
-
-            <p v-if="sameGuest" class="rounded-xs bg-emerald-50 px-3 py-2 text-xs text-emerald-800 ring-1 ring-emerald-200 sm:col-span-2" data-test="returning-guest">
-              <Icon name="circle-check" /> Returning guest {{ sameGuest.code }}. This stay is added to their history.
-            </p>
-            <div v-else-if="otherGuests.length" class="rounded-xs bg-amber-50 px-3 py-2 text-xs text-amber-900 ring-1 ring-amber-200 sm:col-span-2" data-test="phone-match">
-              <p class="font-medium">This phone was used before by another name. Is the guest one of these?</p>
-              <ul class="mt-2 flex flex-wrap gap-2">
-                <li v-for="guest in otherGuests" :key="guest.id">
-                  <button type="button" class="rounded-xs bg-white px-2 py-1 text-ink ring-1 ring-amber-300 hover:ring-brand" @click="useKnownGuest(guest)">
-                    Use {{ guest.name }} ({{ guest.code }})
-                  </button>
-                </li>
-              </ul>
-              <div class="mt-2 flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  :aria-pressed="confirmedNewGuest"
-                  class="rounded-xs px-2 py-1 ring-1 ring-amber-300 hover:ring-brand"
-                  :class="confirmedNewGuest ? 'bg-amber-200 text-amber-950' : 'bg-white text-ink'"
-                  @click="confirmedNewGuest = !confirmedNewGuest"
-                >
-                  {{ confirmedNewGuest ? 'Kept as a new guest' : 'None of them: new guest' }}
-                </button>
-                <span class="text-amber-800">Choose one, or confirm a new guest, before you confirm the booking.</span>
+          <!-- A saved booking is changed from Bookings, not here. -->
+          <fieldset :disabled="createdId !== null || waitlisted" class="min-w-0 divide-y divide-brand-line">
+            <section :class="sectionClass" aria-labelledby="nb-stay">
+              <div>
+                <h3 id="nb-stay" class="text-sm font-bold text-ink">Stay</h3>
+                <p :class="askClass">When do they arrive and leave, and how many people?</p>
               </div>
-            </div>
-
-            <div class="sm:col-span-2" data-test="guest-search">
-              <div class="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm font-medium text-ink ring-1 ring-brand-line hover:ring-brand"
-                  :disabled="guestSearchLoading"
-                  @click="searchGuests"
-                >
-                  <Icon name="magnifying-glass" />
-                  {{ guestSearchLoading ? 'Searching…' : 'Search existing guests' }}
-                </button>
-                <span class="text-xs text-muted">Looks for this name, phone or email in the hotel's guest history.</span>
-              </div>
-
-              <div v-if="guestSearchOpen && !guestSearchLoading" class="mt-3 rounded-xs bg-white p-3 ring-1 ring-brand-line" data-test="guest-search-results">
-                <p v-if="guestSearchError" class="text-sm text-red-700">{{ guestSearchError }}</p>
-                <p v-else-if="!guestResults.length" class="text-sm text-muted">
-                  No earlier guest matches. Keep the details above to book them as a new guest.
-                </p>
-                <ul v-else class="divide-y divide-brand-line">
-                  <li v-for="guest in guestResults" :key="guest.id" class="flex flex-wrap items-center justify-between gap-3 py-2 text-sm">
-                    <div>
-                      <p class="font-medium text-ink">
-                        {{ guest.name }} <span class="font-normal text-muted">({{ guest.code }})</span>
-                        <span v-if="guest.vip" class="ml-1 rounded-xs bg-brand-soft px-1.5 py-0.5 text-xs text-brand">{{ guest.vip_level ?? 'VIP' }}</span>
-                      </p>
-                      <p class="text-xs text-muted">
-                        {{ [guest.phone, guest.email].filter(Boolean).join(' · ') || 'No contact details' }}
-                      </p>
-                      <p class="text-xs text-muted">
-                        {{ guest.stays }} {{ guest.stays === 1 ? 'stay' : 'stays' }} here ·
-                        <span v-if="guest.upcoming" class="font-medium text-emerald-800">{{ guest.upcoming }} upcoming</span>
-                        <span v-else>no upcoming booking</span>
-                        · {{ stayLine(guest) }}
-                      </p>
+              <div class="min-w-0 space-y-4">
+                <div class="grid gap-4 sm:grid-cols-3">
+                  <label :class="labelClass">
+                    Check-in
+                    <input id="nb-check-in" v-model="booking.check_in_date" type="date" required :class="inputClass" @change="keepNights" />
+                    <span v-if="errors.check_in_date" :class="errorClass">{{ errors.check_in_date }}</span>
+                  </label>
+                  <label :class="labelClass">
+                    Check-out
+                    <input
+                      id="nb-check-out"
+                      v-model="booking.check_out_date"
+                      type="date"
+                      required
+                      :min="booking.check_in_date ? addDays(booking.check_in_date, 1) : undefined"
+                      :class="inputClass"
+                    />
+                    <span v-if="errors.check_out_date" :class="errorClass">{{ errors.check_out_date }}</span>
+                    <span v-else-if="datesInvalid" :class="errorClass">Check-out must be after check-in.</span>
+                  </label>
+                  <div role="group" aria-labelledby="nb-nights">
+                    <span id="nb-nights" class="block text-sm font-medium text-ink">Nights</span>
+                    <div :class="stepperClass">
+                      <button type="button" :class="stepperButton" :disabled="nights <= 1" aria-label="Fewer nights" @click="setNights(nights - 1)">
+                        <Icon name="minus" />
+                      </button>
+                      <output class="flex-1 text-center text-sm font-semibold tabular-nums text-ink">{{ Math.max(nights, 0) }}</output>
+                      <button type="button" :class="stepperButton" aria-label="More nights" @click="setNights(nights + 1)"><Icon name="plus" /></button>
                     </div>
-                    <button type="button" class="rounded-xs bg-brand px-3 py-1.5 text-xs font-medium text-white hover:opacity-90" @click="useSearchedGuest(guest)">
-                      Use this guest
+                  </div>
+                </div>
+
+                <div class="grid gap-4 sm:grid-cols-3">
+                  <label :class="labelClass">
+                    Arrival time
+                    <input v-model="booking.arrival_time" type="time" :class="inputClass" />
+                    <span v-if="errors.arrival_time" :class="errorClass">{{ errors.arrival_time }}</span>
+                  </label>
+                  <label :class="labelClass">
+                    Departure time
+                    <input v-model="booking.departure_time" type="time" :class="inputClass" />
+                    <span v-if="errors.departure_time" :class="errorClass">{{ errors.departure_time }}</span>
+                  </label>
+                </div>
+
+                <template v-if="hotelDate && booking.check_in_date">
+                  <p v-if="booking.check_in_date < hotelDate" class="text-xs font-medium text-amber-800">
+                    Check-in is before the hotel's date, {{ shortDate(hotelDate) }}.
+                  </p>
+                  <p v-else-if="booking.check_in_date > hotelDate" class="text-xs text-muted">
+                    The hotel's date is {{ shortDate(hotelDate) }}. This guest can check in once it reaches {{ shortDate(booking.check_in_date) }}.
+                  </p>
+                  <p v-else class="text-xs text-muted">Arriving today, by the hotel's date.</p>
+                </template>
+
+                <div class="grid gap-4 sm:grid-cols-3">
+                  <div role="group" aria-labelledby="nb-adults">
+                    <span id="nb-adults" class="block text-sm font-medium text-ink">Adults</span>
+                    <div :class="stepperClass">
+                      <button type="button" :class="stepperButton" :disabled="booking.adults <= 1" aria-label="Fewer adults" @click="booking.adults--">
+                        <Icon name="minus" />
+                      </button>
+                      <output class="flex-1 text-center text-sm font-semibold tabular-nums text-ink">{{ booking.adults }}</output>
+                      <button type="button" :class="stepperButton" :disabled="booking.adults >= MAX_ADULTS" aria-label="More adults" @click="booking.adults++">
+                        <Icon name="plus" />
+                      </button>
+                    </div>
+                    <span v-if="errors.adults" :class="errorClass">{{ errors.adults }}</span>
+                  </div>
+                  <div role="group" aria-labelledby="nb-children">
+                    <span id="nb-children" class="block text-sm font-medium text-ink">Children</span>
+                    <div :class="stepperClass">
+                      <button type="button" :class="stepperButton" :disabled="booking.children <= 0" aria-label="Fewer children" @click="booking.children--">
+                        <Icon name="minus" />
+                      </button>
+                      <output class="flex-1 text-center text-sm font-semibold tabular-nums text-ink">{{ booking.children }}</output>
+                      <button type="button" :class="stepperButton" :disabled="booking.children >= MAX_CHILDREN" aria-label="More children" @click="booking.children++">
+                        <Icon name="plus" />
+                      </button>
+                    </div>
+                    <span v-if="errors.children" :class="errorClass">{{ errors.children }}</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section :class="sectionClass" aria-labelledby="nb-room">
+              <div>
+                <h3 id="nb-room" class="text-sm font-bold text-ink">Room</h3>
+                <p :class="askClass">Offer what is free on these dates.</p>
+              </div>
+              <div class="min-w-0 space-y-4">
+                <div v-if="roomTypesLoading" class="flex justify-center py-8"><Spinner /></div>
+                <p v-else-if="!roomTypes.length" class="text-sm text-muted">This hotel has no room types yet. Add them in the hotel's configuration.</p>
+                <!-- The key rack: one tag per room type, with how many rooms are left. A full type can still be picked, for the waitlist. -->
+                <div v-else role="radiogroup" aria-labelledby="nb-room" class="divide-y divide-brand-line rounded-sm ring-1 ring-brand-line">
+                  <label
+                    v-for="(room, index) in rack"
+                    :key="room.id"
+                    class="relative flex items-center gap-3 px-3 py-3 sm:gap-4 transition-colors first:rounded-t-sm last:rounded-b-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-brand"
+                    :class="[room.chosen ? 'bg-brand-soft' : room.fits ? 'hover:bg-gray-100' : '', room.fits || room.chosen ? 'cursor-pointer' : 'cursor-not-allowed']"
+                  >
+                    <input
+                      :id="index === 0 ? 'nb-first-room' : undefined"
+                      v-model="booking.room_type_id"
+                      type="radio"
+                      name="room-type"
+                      :value="String(room.id)"
+                      :disabled="!room.fits && !room.chosen"
+                      class="sr-only"
+                    />
+                    <span
+                      class="inline-flex h-7 w-20 shrink-0 sm:w-24 items-center gap-2.5 rounded-l-full rounded-r-xs border pl-2.5 text-xs font-semibold tabular-nums transition-opacity"
+                      :class="[tagClass(room), { 'opacity-50': quoteLoading }]"
+                    >
+                      <!-- The hole the key ring goes through. -->
+                      <span class="size-2 shrink-0 rounded-full" :class="room.chosen && !room.full ? 'bg-white' : 'border border-current'" aria-hidden="true" />
+                      {{ room.tag }}
+                    </span>
+                    <span class="min-w-0 flex-1">
+                      <span class="block truncate text-sm font-semibold" :class="room.fits ? 'text-ink' : 'text-muted'">{{ room.name }}</span>
+                      <span class="block text-xs" :class="room.fits ? 'text-muted' : 'font-medium text-amber-800'">{{ room.capacity }}</span>
+                    </span>
+                    <span class="shrink-0 text-right text-sm tabular-nums" :class="room.fits ? 'text-ink' : 'text-muted'">
+                      {{ money(room.price) }}
+                      <span class="block text-xs text-muted"><span class="hidden sm:inline">base price </span>a night</span>
+                    </span>
+                    <Icon name="check" class="hidden! text-brand sm:inline-block!" :class="{ invisible: !room.chosen }" />
+                  </label>
+                </div>
+                <span v-if="errors.room_type_id" :class="errorClass">{{ errors.room_type_id }}</span>
+
+                <div v-if="fullyBooked && availability?.alternatives" class="rounded-sm bg-amber-50 p-4 text-sm text-amber-950">
+                  <h4 class="font-semibold">{{ selectedRoomType?.name }} is full on these dates</h4>
+                  <ul v-if="availability.alternatives.room_types.length || availability.alternatives.dates.length" class="mt-2 divide-y divide-amber-200">
+                    <li v-for="option in availability.alternatives.room_types" :key="option.id" class="flex items-center justify-between gap-3 py-2">
+                      <span>{{ option.name }}, {{ option.free_rooms }} free, {{ money(option.total) }} in total</span>
+                      <button type="button" class="shrink-0 font-semibold text-brand underline underline-offset-4" @click="booking.room_type_id = String(option.id)">
+                        Use this room
+                      </button>
+                    </li>
+                    <li v-for="date in availability.alternatives.dates" :key="date.check_in_date" class="flex items-center justify-between gap-3 py-2">
+                      <span>{{ shortDate(date.check_in_date) }} to {{ shortDate(date.check_out_date) }}, {{ date.free_rooms }} free</span>
+                      <button type="button" class="shrink-0 font-semibold text-brand underline underline-offset-4" @click="useDates(date)">Use these dates</button>
+                    </li>
+                  </ul>
+                  <p v-else class="mt-1">No other room or nearby date is free. You can add the guest to the waitlist.</p>
+                </div>
+
+                <label v-if="ratePlans.length" :class="labelClass">
+                  Rate plan
+                  <select v-model="booking.rate_plan_id" :class="inputClass">
+                    <option v-for="plan in ratePlans" :key="plan.id" :value="String(plan.id)">{{ plan.name }} ({{ planLabel(plan) }})</option>
+                  </select>
+                  <span v-if="quote?.rate_plan?.cancellation_policy" class="mt-1 block text-xs font-normal text-muted">
+                    Cancellation: {{ quote.rate_plan.cancellation_policy }}
+                  </span>
+                  <span v-if="quote?.non_refundable" class="mt-1 block text-xs font-semibold text-red-700">This rate is non-refundable. Tell the guest.</span>
+                </label>
+              </div>
+            </section>
+
+            <section :class="sectionClass" aria-labelledby="nb-guest">
+              <div>
+                <h3 id="nb-guest" class="text-sm font-bold text-ink">Guest</h3>
+                <p :class="askClass">Who is staying, and have they stayed before?</p>
+              </div>
+              <div class="min-w-0 space-y-4">
+                <div class="grid gap-4 sm:grid-cols-2">
+                  <label :class="labelClass">
+                    First name
+                    <input id="nb-first-name" v-model="booking.first_name" required maxlength="120" autocomplete="off" :class="inputClass" />
+                    <span v-if="errors.first_name || errors.guest_name" :class="errorClass">{{ errors.first_name ?? errors.guest_name }}</span>
+                  </label>
+                  <label :class="labelClass">
+                    Last name
+                    <input v-model="booking.last_name" maxlength="120" autocomplete="off" placeholder="Leave empty if one name" :class="inputClass" />
+                    <span v-if="errors.last_name" :class="errorClass">{{ errors.last_name }}</span>
+                  </label>
+                  <label :class="labelClass">
+                    Phone
+                    <input id="nb-phone" v-model="booking.phone" type="tel" maxlength="50" autocomplete="off" placeholder="e.g. 0917 123 4567" :class="inputClass" />
+                    <span v-if="errors.phone" :class="errorClass">{{ errors.phone }}</span>
+                  </label>
+                  <label :class="labelClass">
+                    Email
+                    <input v-model="booking.email" type="email" maxlength="255" autocomplete="off" :class="inputClass" />
+                    <span v-if="errors.email" :class="errorClass">{{ errors.email }}</span>
+                  </label>
+                  <label :class="labelClass">
+                    Nationality (optional)
+                    <input v-model="booking.nationality" maxlength="100" autocomplete="off" :class="inputClass" />
+                    <span v-if="errors.nationality" :class="errorClass">{{ errors.nationality }}</span>
+                  </label>
+                </div>
+
+                <p v-if="sameGuest" class="rounded-xs bg-emerald-50 px-3 py-2 text-sm text-emerald-900" data-test="returning-guest">
+                  <Icon name="circle-check" /> Returning guest {{ sameGuest.code }}. This stay is added to their history.
+                </p>
+                <div v-else-if="otherGuests.length" id="nb-phone-match" tabindex="-1" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-950" data-test="phone-match">
+                  <p class="font-semibold">This phone was used under another name. Is it one of these guests?</p>
+                  <div class="mt-2 flex flex-wrap gap-2">
+                    <button v-for="guest in otherGuests" :key="guest.id" type="button" :class="secondaryButton" @click="useKnownGuest(guest)">
+                      {{ guest.name }} ({{ guest.code }})
+                    </button>
+                    <button
+                      type="button"
+                      :aria-pressed="confirmedNewGuest"
+                      :class="[secondaryButton, { 'bg-amber-200! ring-amber-700!': confirmedNewGuest }]"
+                      @click="confirmedNewGuest = !confirmedNewGuest"
+                    >
+                      <Icon v-if="confirmedNewGuest" name="check" />
+                      No, this is a new guest
+                    </button>
+                  </div>
+                </div>
+
+                <div data-test="guest-search">
+                  <button type="button" :class="secondaryButton" :disabled="guestSearchLoading" @click="searchGuests">
+                    <Icon name="magnifying-glass" />
+                    {{ guestSearchLoading ? 'Searching…' : 'Search past guests' }}
+                  </button>
+
+                  <div v-if="guestSearchOpen && !guestSearchLoading" class="mt-3 rounded-sm px-3 ring-1 ring-brand-line" data-test="guest-search-results">
+                    <p v-if="guestSearchError" class="py-3 text-sm text-red-700">{{ guestSearchError }}</p>
+                    <p v-else-if="!guestResults.length" class="py-3 text-sm text-muted">No past guest matches. Keep these details to book a new guest.</p>
+                    <ul v-else class="divide-y divide-brand-line">
+                      <li v-for="guest in guestResults" :key="guest.id" class="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                        <div class="min-w-0">
+                          <p class="font-semibold text-ink">
+                            {{ guest.name }} <span class="font-normal text-muted">({{ guest.code }})</span>
+                            <span v-if="guest.vip" class="ml-1 rounded-xs bg-brand-soft px-1.5 py-0.5 text-xs text-brand">{{ guest.vip_level ?? 'VIP' }}</span>
+                          </p>
+                          <p class="text-xs text-muted">{{ [guest.phone, guest.email].filter(Boolean).join(', ') || 'No contact details' }}</p>
+                          <p class="text-xs text-muted">
+                            {{ people(guest.stays, 'stay', 'stays') }}<template v-if="guest.upcoming">, {{ guest.upcoming }} upcoming</template>. {{ stayLine(guest) }}.
+                          </p>
+                        </div>
+                        <button type="button" :class="secondaryButton" @click="useSearchedGuest(guest)">Use this guest</button>
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+
+                <label :class="checkLabel">
+                  <input id="nb-history" v-model="booking.guest_history_reviewed" type="checkbox" :class="checkboxClass" />
+                  <span>
+                    I checked the guest's history
+                    <span v-if="errors.guest_history_reviewed" :class="errorClass">{{ errors.guest_history_reviewed }}</span>
+                  </span>
+                </label>
+
+                <div v-if="shownAdults + booking.children > 0" role="group" aria-labelledby="nb-others" class="border-t border-brand-line pt-4" data-test="others-staying">
+                  <h4 id="nb-others" class="text-sm font-semibold text-ink">Others staying (optional)</h4>
+                  <p class="mt-0.5 text-xs text-muted">Names given here are filled in at check-in. IDs are taken then.</p>
+                  <div class="mt-3 grid gap-4 sm:grid-cols-2">
+                    <label v-for="number in shownAdults" :key="`adult-${number}`" :class="labelClass">
+                      Adult {{ number + 1 }}
+                      <input v-model="booking.other_adults[number - 1]" maxlength="255" autocomplete="off" placeholder="Full name" :class="inputClass" />
+                    </label>
+                    <div v-for="(child, index) in shownChildren" :key="`child-${index}`" class="grid grid-cols-[minmax(0,1fr)_5rem] gap-2">
+                      <label :class="labelClass">
+                        Child {{ index + 1 }}
+                        <input :id="`nb-child-name-${index}`" v-model="child.name" maxlength="255" autocomplete="off" placeholder="Full name" :class="inputClass" />
+                      </label>
+                      <label :class="labelClass">
+                        Age
+                        <input :id="`nb-child-age-${index}`" v-model.number="child.age" type="number" min="0" max="17" :class="inputClass" />
+                      </label>
+                    </div>
+                  </div>
+                  <span v-if="errors.occupants" :class="errorClass">{{ errors.occupants }}</span>
+                </div>
+              </div>
+            </section>
+
+            <section :class="sectionClass" aria-labelledby="nb-requests">
+              <div>
+                <h3 id="nb-requests" class="text-sm font-bold text-ink">Requests</h3>
+                <p :class="askClass">Is there anything they need for the stay?</p>
+              </div>
+              <div class="min-w-0 space-y-4">
+                <label :class="labelClass">
+                  Special requests
+                  <textarea v-model="booking.special_requests" rows="2" maxlength="2000" placeholder="e.g. high floor, quiet room, extra pillows" :class="inputClass" />
+                  <span v-if="errors.special_requests" :class="errorClass">{{ errors.special_requests }}</span>
+                </label>
+                <div class="grid gap-4 sm:grid-cols-2">
+                  <label :class="labelClass">
+                    Special needs
+                    <input v-model="booking.special_needs" maxlength="2000" placeholder="e.g. wheelchair access, allergies" :class="inputClass" />
+                  </label>
+                  <label :class="labelClass">
+                    Other services
+                    <input v-model="booking.other_services" maxlength="2000" placeholder="e.g. airport pickup, spa" :class="inputClass" />
+                  </label>
+                </div>
+                <div class="flex flex-wrap gap-x-6 gap-y-2">
+                  <label :class="checkLabel"><input v-model="booking.early_checkin" type="checkbox" :class="checkboxClass" /> Early check-in</label>
+                  <label :class="checkLabel"><input v-model="booking.late_checkout" type="checkbox" :class="checkboxClass" /> Late check-out</label>
+                  <label :class="checkLabel"><input v-model="booking.valet_parking" type="checkbox" :class="checkboxClass" /> Valet parking</label>
+                </div>
+                <label :class="checkLabel">
+                  <input id="nb-requests-reviewed" v-model="booking.special_requests_reviewed" type="checkbox" :class="checkboxClass" />
+                  <span>
+                    I asked about special requests and told the guest they are not guaranteed
+                    <span v-if="errors.special_requests_reviewed" :class="errorClass">{{ errors.special_requests_reviewed }}</span>
+                  </span>
+                </label>
+              </div>
+            </section>
+
+            <section :class="sectionClass" aria-labelledby="nb-payment">
+              <div>
+                <h3 id="nb-payment" class="text-sm font-bold text-ink">Payment</h3>
+                <p :class="askClass">How will the stay be paid?</p>
+              </div>
+              <div class="min-w-0 space-y-4">
+                <div class="grid gap-4 sm:grid-cols-2">
+                  <label :class="labelClass">
+                    Payment arrangement
+                    <select v-model="booking.payment_arrangement" :class="inputClass">
+                      <option v-for="arrangement in paymentArrangements" :key="arrangement">{{ arrangement }}</option>
+                    </select>
+                    <span v-if="errors.payment_arrangement" :class="errorClass">{{ errors.payment_arrangement }}</span>
+                  </label>
+                  <label :class="labelClass">
+                    Company{{ booking.payment_arrangement === 'Bill to company' ? '' : ' (optional)' }}
+                    <select id="nb-company" v-model="booking.company" :class="inputClass">
+                      <option value="">None</option>
+                      <option v-for="company in companies" :key="company.id" :value="String(company.id)">{{ company.name }}</option>
+                    </select>
+                    <span v-if="errors.company_id" :class="errorClass">{{ errors.company_id }}</span>
+                  </label>
+                </div>
+                <div v-if="booking.payment_arrangement === 'Deposit paid'" class="grid gap-4 sm:grid-cols-3">
+                  <label :class="labelClass">
+                    Deposit amount
+                    <input id="nb-deposit" v-model="booking.advance_amount" inputmode="decimal" placeholder="0.00" :class="inputClass" />
+                    <span v-if="errors.advance_amount" :class="errorClass">{{ errors.advance_amount }}</span>
+                    <span v-else-if="total > 0" class="mt-1 block text-xs font-normal text-muted">20% to 30%: {{ money(total * 0.2) }} to {{ money(total * 0.3) }}</span>
+                  </label>
+                  <label :class="labelClass">
+                    Paid by
+                    <select v-model="booking.payment_mode" :class="inputClass">
+                      <option v-for="modeOption in paymentModes" :key="modeOption">{{ modeOption }}</option>
+                    </select>
+                    <span v-if="errors.payment_mode" :class="errorClass">{{ errors.payment_mode }}</span>
+                  </label>
+                  <label :class="labelClass">
+                    Reference{{ MODES_NEEDING_REFERENCE.includes(booking.payment_mode) ? '' : ' (optional)' }}
+                    <input id="nb-reference" v-model="booking.payment_reference" maxlength="255" placeholder="Receipt number" :class="inputClass" />
+                    <span v-if="errors.payment_reference" :class="errorClass">{{ errors.payment_reference }}</span>
+                  </label>
+                </div>
+              </div>
+            </section>
+
+            <details class="group py-4" data-test="customer-profile">
+              <summary class="flex cursor-pointer list-none items-center justify-between gap-4 rounded-xs py-2 text-sm">
+                <span>
+                  <span class="mr-3 font-bold text-ink">More details</span>
+                  <span class="text-muted">Address, VIP level, travel agent and how they booked. All optional.</span>
+                </span>
+                <Icon name="chevron-down" class="text-muted transition group-open:rotate-180 motion-reduce:transition-none" />
+              </summary>
+              <div class="grid gap-4 pb-4 pt-4 sm:grid-cols-2 md:pl-36">
+                <label :class="labelClass">
+                  Title
+                  <select v-model="booking.title" :class="inputClass">
+                    <option value="">None</option>
+                    <option v-for="title in titles" :key="title" :value="title">{{ title }}</option>
+                  </select>
+                </label>
+                <label :class="labelClass">
+                  VIP level
+                  <select v-model="booking.vip_level_id" :class="inputClass">
+                    <option value="">None</option>
+                    <option v-for="level in vipLevels" :key="level.id" :value="String(level.id)">{{ level.name }}</option>
+                  </select>
+                </label>
+                <label :class="labelClass">
+                  Address
+                  <input v-model="booking.address_line" maxlength="255" :class="inputClass" />
+                </label>
+                <label :class="labelClass">
+                  City
+                  <input v-model="booking.city" maxlength="255" :class="inputClass" />
+                </label>
+                <label :class="[labelClass, 'sm:col-span-2']">
+                  Other contact details
+                  <textarea v-model="booking.other_contacts" rows="2" maxlength="1000" :class="inputClass" />
+                </label>
+                <label :class="labelClass">
+                  Booked via
+                  <select v-model="booking.booked_via" :class="inputClass">
+                    <option v-for="channel in bookedViaOptions" :key="channel">{{ channel }}</option>
+                  </select>
+                  <span v-if="booking.booked_via === 'Walk-in'" class="mt-1 block text-xs font-normal text-muted">After saving, check the guest in from Guests in Hotel.</span>
+                </label>
+                <label :class="labelClass">
+                  Travel agent
+                  <select v-model="booking.travel_agent" :class="inputClass">
+                    <option value="">None</option>
+                    <option v-for="agent in travelAgents" :key="agent.id" :value="String(agent.id)">{{ agent.name }}</option>
+                  </select>
+                </label>
+                <label :class="labelClass">
+                  Customer type
+                  <select v-model="booking.customer_type" :class="inputClass">
+                    <option value="">Not set</option>
+                    <option v-for="customerType in customerTypes" :key="customerType" :value="customerType">{{ customerType }}</option>
+                  </select>
+                </label>
+                <label :class="labelClass">
+                  Market segment
+                  <select v-model="booking.market_segment" :class="inputClass">
+                    <option value="">Not set</option>
+                    <option v-for="segment in marketSegments" :key="segment" :value="segment">{{ segment }}</option>
+                  </select>
+                </label>
+                <label :class="labelClass">
+                  Purpose of visit
+                  <select v-model="booking.purpose_of_visit" :class="inputClass">
+                    <option value="">Not set</option>
+                    <option v-for="purpose in purposes" :key="purpose">{{ purpose }}</option>
+                  </select>
+                </label>
+              </div>
+            </details>
+          </fieldset>
+        </div>
+
+        <!-- The booking slip fills in as the call goes on, then says what is still missing. -->
+        <aside class="flex min-h-0 flex-col border-t border-brand-line bg-gray-50 lg:border-l lg:border-t-0" aria-labelledby="nb-slip">
+          <div class="min-h-0 flex-1 px-6 py-5 lg:overflow-y-auto">
+            <h3 id="nb-slip" class="break-words font-bold text-ink">{{ guestName || 'Booking slip' }}</h3>
+            <dl v-if="booking.check_in_date && booking.check_out_date" class="mt-2 grid grid-cols-[4.5rem_minmax(0,1fr)] gap-y-0.5 text-sm tabular-nums">
+              <dt class="text-muted">Arrives</dt>
+              <dd class="text-ink">{{ dayAndTime(booking.check_in_date, booking.arrival_time) }}</dd>
+              <dt class="text-muted">Leaves</dt>
+              <dd class="text-ink">{{ dayAndTime(booking.check_out_date, booking.departure_time) }}</dd>
+            </dl>
+            <p v-else class="mt-1 text-sm text-ink">No dates yet</p>
+            <p class="mt-1 text-sm text-muted">{{ partyText }}</p>
+
+            <div class="mt-5 border-t border-brand-line pt-4 text-sm">
+              <p v-if="!selectedRoomType" class="text-muted">Choose a room to see the price.</p>
+              <div v-else-if="quoteLoading" class="flex items-center gap-3 text-muted" role="status"><Spinner size="sm" /> Working out the price…</div>
+              <template v-else-if="quote">
+                <p class="font-semibold text-ink">{{ selectedRoomType.name }}</p>
+                <dl class="mt-2 space-y-2 tabular-nums">
+                  <div v-for="line in rateLines" :key="line.from" class="flex justify-between gap-3">
+                    <dt class="text-muted">
+                      {{ people(line.nights, 'night', 'nights') }} at {{ money(line.rate) }}
+                      <span v-if="line.season" class="block text-xs">{{ line.season }}, from {{ shortDate(line.from) }}</span>
+                    </dt>
+                    <dd class="text-ink">{{ money(line.rate * line.nights) }}</dd>
+                  </div>
+                  <div class="flex justify-between gap-3">
+                    <dt class="text-muted">Tax ({{ quote.tax_percent }}%)</dt>
+                    <dd class="text-ink">{{ money(quote.tax) }}</dd>
+                  </div>
+                  <div class="flex items-baseline justify-between gap-3 border-t border-ink pt-3 font-bold text-ink">
+                    <dt>Total</dt>
+                    <!-- The double line an accountant draws under a finished sum, as on the bill. -->
+                    <dd class="border-b-4 border-double border-ink pb-0.5 text-base">{{ money(quote.total) }}</dd>
+                  </div>
+                </dl>
+                <details v-if="quote.not_included.length" class="mt-4 text-xs text-muted">
+                  <summary class="cursor-pointer">What this price leaves out</summary>
+                  <ul class="mt-2 list-disc space-y-1 pl-4">
+                    <li v-for="item in quote.not_included" :key="item">{{ item }}</li>
+                  </ul>
+                </details>
+              </template>
+              <p v-else class="text-red-700">{{ quoteError || 'Choose valid dates to see the price.' }}</p>
+            </div>
+          </div>
+
+          <div class="space-y-3 border-t border-brand-line bg-white px-6 py-4">
+            <!-- Results show beside the button that caused them, wherever the form is scrolled to. -->
+            <div aria-live="polite" class="empty:hidden *:mb-0!"><Alert :message="error" /><Alert :message="notice" tone="success" /></div>
+            <template v-if="createdId !== null">
+              <button type="button" :disabled="openingConfirmation" :class="primaryButton" @click="openConfirmation">
+                {{ openingConfirmation ? 'Opening…' : 'Booking confirmation' }}
+              </button>
+              <button type="button" :class="[secondaryButton, 'w-full']" @click="finishBooking">Done</button>
+            </template>
+
+            <button v-else-if="waitlisted" type="button" :class="primaryButton" @click="emit('close')">Done</button>
+
+            <template v-else>
+              <div v-if="missing.length" data-test="still-needed">
+                <p class="text-sm font-semibold text-ink">Still needed</p>
+                <ul class="mt-1">
+                  <li v-for="item in missing" :key="item.label">
+                    <button
+                      type="button"
+                      class="flex w-full items-center gap-2.5 rounded-xs py-1 text-left text-sm text-muted hover:text-brand hover:underline"
+                      @click="goToField(item.target)"
+                    >
+                      <span class="size-2.5 shrink-0 rounded-full border border-current" aria-hidden="true" />
+                      {{ item.label }}
                     </button>
                   </li>
                 </ul>
               </div>
-            </div>
+              <p v-else-if="!fullyBooked" class="flex items-center gap-2 text-sm font-medium text-emerald-800"><Icon name="circle-check" /> Ready to confirm</p>
 
-            <label class="block text-sm font-medium text-ink">
-              VIP level
-              <select v-model="booking.vip_level_id" :class="inputClass">
-                <option value="">None</option>
-                <option v-for="level in vipLevels" :key="level.id" :value="String(level.id)">{{ level.name }}</option>
-              </select>
-            </label>
-
-            <label class="block text-sm font-medium text-ink">
-              Others staying (optional)
-              <input
-                v-model="booking.others"
-                placeholder="e.g. Ravi Sharma; Meera Sharma - their IDs are taken at check-in"
-                :class="inputClass"
-              />
-            </label>
-          </div>
-
-          <div class="mt-4 grid gap-4 sm:grid-cols-2" data-test="customer-profile">
-            <label class="block text-sm font-medium text-ink">
-              Title
-              <select v-model="booking.title" :class="inputClass">
-                <option value="">Select</option>
-                <option v-for="title in titles" :key="title" :value="title">{{ title }}</option>
-              </select>
-            </label>
-
-            <label class="block text-sm font-medium text-ink">
-              Customer type
-              <select v-model="booking.customer_type" :class="inputClass">
-                <option value="">Select</option>
-                <option v-for="customerType in customerTypes" :key="customerType" :value="customerType">{{ customerType }}</option>
-              </select>
-            </label>
-
-            <label class="block text-sm font-medium text-ink sm:col-span-2">
-              Address
-              <input v-model="booking.address_line" maxlength="255" :class="inputClass" />
-            </label>
-
-            <label class="block text-sm font-medium text-ink sm:col-span-2">
-              City
-              <input v-model="booking.city" maxlength="255" :class="inputClass" />
-            </label>
-
-            <label class="block text-sm font-medium text-ink sm:col-span-2">
-              Other contact details
-              <textarea v-model="booking.other_contacts" rows="2" maxlength="1000" :class="inputClass" />
-            </label>
-
-            <label class="block text-sm font-medium text-ink sm:col-span-2">
-              Special needs
-              <input v-model="booking.special_needs" maxlength="2000" :class="inputClass" />
-            </label>
-
-            <label class="block text-sm font-medium text-ink sm:col-span-2">
-              Other services to be used
-              <input v-model="booking.other_services" maxlength="2000" placeholder="e.g. airport transfer, spa, meeting room" :class="inputClass" />
-            </label>
-          </div>
-
-          <div v-if="mode === 'walkin'" class="mt-4 grid gap-4 sm:grid-cols-3">
-            <label class="block text-sm font-medium text-ink">
-              ID type
-              <select v-model="booking.id_type" :class="inputClass">
-                <option value="">Select</option>
-                <option v-for="idType in idTypes" :key="idType" :value="idType">{{ idType }}</option>
-              </select>
-            </label>
-            <label class="block text-sm font-medium text-ink">
-              ID number
-              <input v-model="booking.id_number" :class="inputClass" />
-            </label>
-            <label class="block text-sm font-medium text-ink">
-              Nationality
-              <input v-model="booking.nationality" :class="inputClass" />
-            </label>
-          </div>
-
-          <div class="mt-4 inline-flex rounded-xs bg-gray-100 p-1 text-sm">
-            <button
-              type="button"
-              :aria-pressed="booking.stay === 'overnight'"
-              class="rounded-xs px-3 py-2"
-              :class="booking.stay === 'overnight' ? 'bg-white text-ink shadow-sm' : 'text-muted'"
-              @click="booking.stay = 'overnight'"
-            >
-              Overnight
-            </button>
-            <button
-              type="button"
-              :aria-pressed="booking.stay === 'day'"
-              class="rounded-xs px-3 py-2"
-              :class="booking.stay === 'day' ? 'bg-white text-ink shadow-sm' : 'text-muted'"
-              @click="booking.stay = 'day'"
-            >
-              Day use
-            </button>
-          </div>
-
-          <div class="mt-4 grid gap-4 sm:grid-cols-3">
-            <label class="block text-sm font-medium text-ink">
-              Check-in
-              <input
-                v-model="booking.check_in_date"
-                type="date"
-                required
-                :disabled="mode === 'walkin'"
-                :class="inputClass"
-              />
-              <span v-if="errors.check_in_date" class="mt-1 block text-xs text-red-700">{{ errors.check_in_date }}</span>
-            </label>
-
-            <label class="block text-sm font-medium text-ink">
-              Check-out
-              <input
-                v-model="booking.check_out_date"
-                type="date"
-                required
-                :min="booking.check_in_date ? addDays(booking.check_in_date, 1) : undefined"
-                :class="inputClass"
-              />
-              <span v-if="errors.check_out_date" class="mt-1 block text-xs text-red-700">{{ errors.check_out_date }}</span>
-              <span v-else-if="datesInvalid" class="mt-1 block text-xs text-red-700">Check-out must be after check-in.</span>
-            </label>
-
-            <div>
-              <span class="block text-sm font-medium text-ink">Nights</span>
-              <div class="mt-1 flex items-center gap-2">
-                <button type="button" :class="stepperButton" :disabled="nights <= 1" aria-label="Fewer nights" @click="setNights(nights - 1)">−</button>
-                <input :value="nights" readonly aria-label="Nights" class="w-full rounded-xs bg-white px-3 py-2 text-center text-sm text-ink ring-1 ring-brand-line" />
-                <button type="button" :class="stepperButton" aria-label="More nights" @click="setNights(nights + 1)">+</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="mt-4 grid gap-4 sm:grid-cols-2">
-            <label class="block text-sm font-medium text-ink">
-              Room type
-              <select v-model="booking.room_type_id" required :class="inputClass">
-                <option value="" disabled>{{ roomTypesLoading ? 'Loading room types…' : roomTypes.length ? 'Choose a room type' : 'No room types yet' }}</option>
-                <option v-for="roomType in roomTypes" :key="roomType.id" :value="String(roomType.id)">
-                  {{ roomType.name }} · {{ money(roomType.base_price) }}/night
-                </option>
-              </select>
-              <span v-if="errors.room_type_id" class="mt-1 block text-xs text-red-700">{{ errors.room_type_id }}</span>
-            </label>
-
-            <label v-if="mode === 'walkin'" class="block text-sm font-medium text-ink">
-              Room
-              <select disabled :class="inputClass" title="Rooms are assigned at check-in">
-                <option>Assigned at check-in</option>
-              </select>
-            </label>
-          </div>
-
-          <div v-if="availability?.requested" class="mt-2 text-sm">
-            <p v-if="fullyBooked" class="font-medium text-red-700">Fully booked for these dates.</p>
-            <p v-else class="text-ink">
-              {{ availability.requested.free_rooms }} {{ availability.requested.free_rooms === 1 ? 'room' : 'rooms' }} free for these dates.
-            </p>
-          </div>
-
-          <div v-if="fullyBooked && availability?.alternatives" class="mt-3 rounded-sm border border-brand-line p-4 text-sm">
-            <h4 class="font-semibold text-ink">Other options</h4>
-            <ul v-if="availability?.alternatives?.room_types.length" class="mt-2 space-y-2">
-              <li v-for="option in availability?.alternatives?.room_types ?? []" :key="option.id" class="flex items-center justify-between gap-3">
-                <span class="text-ink">{{ option.name }} · {{ option.free_rooms }} free · {{ money(option.total) }} for {{ option.nights }} nights</span>
-                <button type="button" class="text-brand hover:underline" @click="booking.room_type_id = String(option.id)">Use this room</button>
-              </li>
-            </ul>
-            <ul v-if="availability?.alternatives?.dates.length" class="mt-2 space-y-2">
-              <li v-for="date in availability?.alternatives?.dates ?? []" :key="date.check_in_date" class="flex items-center justify-between gap-3">
-                <span class="text-ink">{{ shortDate(date.check_in_date) }} → {{ shortDate(date.check_out_date) }} · {{ date.free_rooms }} free</span>
-                <button
-                  type="button"
-                  class="text-brand hover:underline"
-                  @click="booking.check_in_date = date.check_in_date; booking.check_out_date = date.check_out_date"
-                >
-                  Use these dates
-                </button>
-              </li>
-            </ul>
-            <p v-if="!availability?.alternatives?.room_types.length && !availability?.alternatives?.dates.length" class="mt-2 text-muted">
-              No other rooms or nearby dates are free. You can add the guest to the waitlist.
-            </p>
-          </div>
-
-          <label v-if="ratePlans.length" class="mt-4 block text-sm font-medium text-ink">
-            Rate plan
-            <select v-model="booking.rate_plan_id" :class="inputClass">
-              <option v-for="plan in ratePlans" :key="plan.id" :value="String(plan.id)">{{ plan.name }} · {{ planLabel(plan) }}</option>
-            </select>
-          </label>
-
-          <div class="mt-4 grid gap-4 sm:grid-cols-2">
-            <div>
-              <span class="block text-sm font-medium text-ink">Adults</span>
-              <div class="mt-1 flex items-center gap-2">
-                <button type="button" :class="stepperButton" :disabled="booking.adults <= 1" aria-label="Fewer adults" @click="booking.adults--">−</button>
-                <input v-model.number="booking.adults" type="number" :min="1" :max="maxAdults" aria-label="Adults" class="w-full rounded-xs bg-white px-3 py-2 text-center text-sm text-ink ring-1 ring-brand-line" />
-                <button type="button" :class="stepperButton" :disabled="booking.adults >= maxAdults" aria-label="More adults" @click="booking.adults++">+</button>
-              </div>
-              <span v-if="errors.adults" class="mt-1 block text-xs text-red-700">{{ errors.adults }}</span>
-              <span v-else-if="selectedRoomType" class="mt-1 block text-xs text-muted">Up to {{ maxAdults }} in this room</span>
-            </div>
-
-            <div>
-              <span class="block text-sm font-medium text-ink">Children</span>
-              <div class="mt-1 flex items-center gap-2">
-                <button type="button" :class="stepperButton" :disabled="booking.children <= 0" aria-label="Fewer children" @click="booking.children--">−</button>
-                <input v-model.number="booking.children" type="number" :min="0" :max="maxChildren" aria-label="Children" class="w-full rounded-xs bg-white px-3 py-2 text-center text-sm text-ink ring-1 ring-brand-line" />
-                <button type="button" :class="stepperButton" :disabled="booking.children >= maxChildren" aria-label="More children" @click="booking.children++">+</button>
-              </div>
-              <span v-if="errors.children" class="mt-1 block text-xs text-red-700">{{ errors.children }}</span>
-              <span v-else-if="selectedRoomType" class="mt-1 block text-xs text-muted">Up to {{ maxChildren }} in this room</span>
-            </div>
-          </div>
-
-          <div class="mt-4 grid gap-4 sm:grid-cols-3">
-            <label class="block text-sm font-medium text-ink">
-              Arrival time
-              <select v-model="booking.arrival_time" :class="inputClass">
-                <option v-for="hour in ['12:00', '13:00', '14:00', '15:00', '16:00']" :key="hour" :value="hour">{{ hour }}</option>
-              </select>
-            </label>
-            <label class="block text-sm font-medium text-ink">
-              Departure time
-              <select v-model="booking.departure_time" :class="inputClass">
-                <option v-for="hour in ['10:00', '11:00', '12:00']" :key="hour" :value="hour">{{ hour }}</option>
-              </select>
-            </label>
-            <p class="self-end pb-2 text-xs text-muted">Times are saved with the booking once the backend supports them.</p>
-          </div>
-
-          <div class="mt-4 grid gap-4 sm:grid-cols-2">
-            <label class="block text-sm font-medium text-ink">
-              Meal plan
-              <select v-model="booking.meal_plan" :class="inputClass">
-                <option>Room only</option>
-                <option>Breakfast</option>
-                <option>Half board</option>
-                <option>Full board</option>
-              </select>
-            </label>
-            <label class="block text-sm font-medium text-ink">
-              Voucher
-              <input v-model="booking.voucher" placeholder="Optional code" :class="inputClass" />
-            </label>
-          </div>
-
-          <section class="mt-6 rounded-sm border border-brand-line p-4">
-            <h3 class="text-sm font-semibold text-ink">Rates for these dates</h3>
-            <ul v-if="quote && selectedRoomType" class="mt-3 divide-y divide-brand-line text-sm">
-              <li v-for="line in quote.lines" :key="line.date" class="flex justify-between gap-3 py-2">
-                <span class="text-muted">
-                  {{ shortDate(line.date) }}
-                  <span v-if="line.season" class="text-ink"> · {{ line.season }}</span>
-                </span>
-                <span class="text-ink">{{ money(line.rate) }}</span>
-              </li>
-            </ul>
-            <p v-else-if="quoteError" class="mt-3 text-sm text-red-700">{{ quoteError }}</p>
-            <p v-else class="mt-3 text-sm text-muted">Choose a room type and dates to see the rates.</p>
-            <p v-if="quote?.rate_plan?.cancellation_policy" class="mt-3 text-sm text-ink">Cancellation: {{ quote.rate_plan.cancellation_policy }}</p>
-            <p v-if="quote?.non_refundable" class="mt-1 text-sm font-medium text-red-700">Non-refundable rate.</p>
-            <p v-if="quote?.not_included?.length" class="mt-3 text-xs text-muted">Not included in this price: {{ quote.not_included.join('; ') }}.</p>
-          </section>
-
-          <div v-if="mode === 'reservation'" class="mt-4 flex flex-wrap items-center gap-4 text-sm">
-            <button type="button" disabled title="Multiple rooms are not built yet" class="rounded-xs border border-dashed border-brand-line px-4 py-2 text-muted disabled:cursor-not-allowed">
-              + Add another room
-            </button>
-            <button type="button" disabled title="Group bookings are not built yet" class="text-brand disabled:cursor-not-allowed disabled:opacity-50">
-              Group booking with a main room
-            </button>
-          </div>
-
-          <div class="mt-4 grid gap-4 sm:grid-cols-2">
-            <label class="block text-sm font-medium text-ink">
-              Booked via
-              <select v-model="booking.booked_via" :class="inputClass">
-                <option v-for="channel in bookedViaOptions" :key="channel">{{ channel }}</option>
-              </select>
-            </label>
-          </div>
-
-          <div v-if="mode === 'reservation'" class="mt-6 rounded-sm border border-brand-line p-4">
-            <h3 class="text-sm font-semibold text-ink">Payment and review</h3>
-            <label class="mt-3 block text-sm font-medium text-ink">
-              Payment arrangement
-              <select v-model="booking.payment_arrangement" :class="inputClass">
-                <option v-for="arrangement in paymentArrangements" :key="arrangement">{{ arrangement }}</option>
-              </select>
-              <span v-if="errors.payment_arrangement" class="mt-1 block text-xs text-red-700">{{ errors.payment_arrangement }}</span>
-            </label>
-            <div v-if="booking.payment_arrangement === 'Deposit paid'" class="mt-3 grid gap-4 sm:grid-cols-3">
-              <label class="block text-sm font-medium text-ink">
-                Deposit amount
-                <input v-model="booking.advance_amount" inputmode="decimal" placeholder="0.00" :class="inputClass" />
-                <span v-if="total > 0" class="mt-1 block text-xs text-muted">Between 20% and 30% of the total: {{ money(total * 0.2) }} to {{ money(total * 0.3) }}</span>
-                <span v-if="errors.advance_amount" class="mt-1 block text-xs text-red-700">{{ errors.advance_amount }}</span>
-              </label>
-              <label class="block text-sm font-medium text-ink">
-                Paid by
-                <select v-model="booking.payment_mode" :class="inputClass">
-                  <option v-for="modeOption in paymentModes" :key="modeOption">{{ modeOption }}</option>
-                </select>
-                <span v-if="errors.payment_mode" class="mt-1 block text-xs text-red-700">{{ errors.payment_mode }}</span>
-              </label>
-              <label class="block text-sm font-medium text-ink">
-                Reference{{ MODES_NEEDING_REFERENCE.includes(booking.payment_mode) ? ` (required for ${booking.payment_mode})` : '' }}
-                <input v-model="booking.payment_reference" placeholder="Receipt or card reference" :class="inputClass" />
-                <span v-if="errors.payment_reference" class="mt-1 block text-xs text-red-700">{{ errors.payment_reference }}</span>
-              </label>
-            </div>
-            <div class="mt-4 space-y-2 text-sm text-ink">
-              <label class="flex items-center gap-2">
-                <input v-model="booking.guest_history_reviewed" type="checkbox" :class="checkboxClass" />
-                Guest history reviewed
-                <span v-if="errors.guest_history_reviewed" class="text-xs text-red-700">{{ errors.guest_history_reviewed }}</span>
-              </label>
-              <label class="flex items-center gap-2">
-                <input v-model="booking.special_requests_reviewed" type="checkbox" :class="checkboxClass" />
-                Special requests reviewed with the guest. They are not guaranteed unless the hotel confirms them.
-                <span v-if="errors.special_requests_reviewed" class="text-xs text-red-700">{{ errors.special_requests_reviewed }}</span>
-              </label>
-            </div>
-          </div>
-
-          <div v-if="mode === 'walkin'" class="mt-6 rounded-sm border border-brand-line p-4">
-            <h3 class="text-sm font-semibold text-ink">Payment</h3>
-            <div class="mt-3 flex flex-wrap gap-2">
-              <button
-                v-for="method in paymentModes"
-                :key="method"
-                type="button"
-                :aria-pressed="booking.payment === method"
-                class="rounded-xs px-3 py-2 text-sm ring-1"
-                :class="booking.payment === method ? 'bg-brand-soft text-brand ring-brand' : 'bg-white text-ink ring-brand-line hover:bg-gray-200'"
-                @click="booking.payment = method"
-              >
-                {{ method }}
+              <button v-if="fullyBooked" type="button" :disabled="!canWaitlist" :class="primaryButton" @click="joinWaitlist">
+                {{ waitlisting ? 'Adding…' : 'Add to waitlist' }}
               </button>
-            </div>
-            <label class="mt-3 block text-sm font-medium text-ink">
-              Amount collected
-              <input v-model="booking.amount_collected" inputmode="decimal" placeholder="0.00" :class="inputClass" />
-            </label>
-          </div>
-
-          <details class="group mt-6 rounded-sm border border-brand-line">
-            <summary class="flex cursor-pointer list-none items-center justify-between px-4 py-3 text-sm font-semibold text-ink">
-              Company, add-ons &amp; arrival details
-              <Icon name="chevron-down" class="text-muted transition group-open:rotate-180" />
-            </summary>
-
-            <div class="space-y-4 border-t border-brand-line p-4">
-              <div class="grid gap-4 sm:grid-cols-2">
-                <label class="block text-sm font-medium text-ink">
-                  Company (bill corporate)
-                  <select v-model="booking.company" :class="inputClass">
-                    <option value="">-</option>
-                    <option v-for="company in companies" :key="company.id" :value="String(company.id)">{{ company.name }}</option>
-                  </select>
-                </label>
-                <label class="block text-sm font-medium text-ink">
-                  Travel agent
-                  <select v-model="booking.travel_agent" :class="inputClass">
-                    <option value="">-</option>
-                    <option v-for="agent in travelAgents" :key="agent.id" :value="String(agent.id)">{{ agent.name }}</option>
-                  </select>
-                </label>
-              </div>
-
-              <label class="block text-sm font-medium text-ink sm:w-1/2 sm:pr-2">
-                Market segment
-                <select v-model="booking.market_segment" :class="inputClass">
-                  <option value="">-</option>
-                  <option v-for="segment in marketSegments" :key="segment" :value="segment">{{ segment }}</option>
-                </select>
-              </label>
-
-              <label class="flex items-center gap-2 text-sm text-ink">
-                <input v-model="booking.whatsapp_consent" type="checkbox" :class="checkboxClass" />
-                Guest agrees to offers on WhatsApp
-              </label>
-              <label class="flex items-center gap-2 text-sm text-ink">
-                <input v-model="booking.booked_on_behalf" type="checkbox" :class="checkboxClass" />
-                Booked on someone's behalf
-              </label>
-
-              <label class="block text-sm font-medium text-ink">
-                Special requests
-                <textarea
-                  v-model="booking.special_requests"
-                  rows="3"
-                  placeholder="e.g. prayer mat, high floor, allergy notes"
-                  :class="inputClass"
-                />
-              </label>
-
-              <div class="flex flex-wrap gap-x-6 gap-y-2 text-sm text-ink">
-                <label class="flex items-center gap-2">
-                  <input v-model="booking.airport_pickup" type="checkbox" :class="checkboxClass" />
-                  Airport pickup
-                </label>
-                <label class="flex items-center gap-2">
-                  <input v-model="booking.valet_parking" type="checkbox" :class="checkboxClass" />
-                  Valet parking
-                </label>
-                <label class="flex items-center gap-2">
-                  <input v-model="booking.early_checkin" type="checkbox" :class="checkboxClass" />
-                  Early check-in
-                </label>
-                <label class="flex items-center gap-2">
-                  <input v-model="booking.late_checkout" type="checkbox" :class="checkboxClass" />
-                  Late check-out
-                </label>
-                <label class="flex items-center gap-2">
-                  <input v-model="booking.accessible_room" type="checkbox" :class="checkboxClass" />
-                  Accessible room
-                </label>
-              </div>
-
-              <div class="grid gap-4 sm:grid-cols-2">
-                <label class="block text-sm font-medium text-ink">
-                  Purpose of visit
-                  <select v-model="booking.purpose_of_visit" :class="inputClass">
-                    <option value="">-</option>
-                    <option v-for="purpose in purposes" :key="purpose">{{ purpose }}</option>
-                  </select>
-                </label>
-                <label class="block text-sm font-medium text-ink">
-                  Guest category
-                  <select v-model="booking.guest_category" :class="inputClass">
-                    <option>Standard</option>
-                    <option>VIP</option>
-                  </select>
-                </label>
-              </div>
-            </div>
-          </details>
-        </div>
-
-        <aside class="flex min-h-0 flex-col border-t border-brand-line bg-gray-50 px-6 py-6 lg:border-l lg:border-t-0">
-          <h3 class="text-xs font-semibold uppercase tracking-wider text-muted">Quote</h3>
-
-          <div v-if="sidebarLoading" class="mt-6 flex flex-col items-center gap-2" role="status">
-            <Spinner />
-            <span class="text-sm text-muted">Loading quote…</span>
-          </div>
-
-          <div v-else-if="!sidebarLoading" class="mt-4 space-y-2 text-sm">
-            <div class="flex justify-between gap-3">
-              <span class="truncate text-ink/80">{{ selectedRoomType?.name ?? 'No room type chosen' }}</span>
-              <span class="text-ink">{{ money(roomCharge) }}</span>
-            </div>
-            <div class="flex justify-between gap-3">
-              <span class="text-ink/80">Tax ({{ selectedRoomType?.tax_percent ?? 0 }}%)</span>
-              <span class="text-ink">{{ money(tax) }}</span>
-            </div>
-          </div>
-
-          <div v-if="!sidebarLoading" class="mt-4 rounded-sm bg-white p-4 ring-1 ring-brand-line">
-            <div class="flex items-end justify-between gap-3">
-              <span class="text-sm text-ink">Total</span>
-              <span class="text-2xl font-semibold text-ink">{{ money(total) }}</span>
-            </div>
-            <p class="mt-1 text-xs text-muted">{{ booking.check_in_date }} → {{ booking.check_out_date }} · {{ nights }} night{{ nights === 1 ? '' : 's' }}</p>
-          </div>
-
-          <p class="mt-3 text-xs text-muted">This is an estimate. The server calculates the saved price when you confirm.</p>
-
-          <div class="mt-auto space-y-2 pt-6">
-            <template v-if="mode === 'reservation' && createdId === null">
-              <button
-                type="submit"
-                :disabled="!canConfirm"
-                class="w-full rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {{ saving ? 'Saving…' : 'Confirm booking' }}
-              </button>
-              <div class="grid grid-cols-2 gap-2">
-                <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="emit('close')">
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  :disabled="!canWaitlist"
-                  :title="fullyBooked ? 'Add this guest to the waitlist for these dates' : 'Waitlist is for stays that are fully booked'"
-                  class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
-                  @click="joinWaitlist"
-                >
-                  {{ waitlisting ? 'Adding…' : 'Waitlist' }}
-                </button>
-              </div>
-            </template>
-
-            <template v-else-if="mode === 'reservation'">
-              <button
-                type="button"
-                :disabled="openingConfirmation"
-                class="w-full rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
-                @click="openConfirmation"
-              >
-                {{ openingConfirmation ? 'Opening…' : 'Booking confirmation' }}
-              </button>
-              <button type="button" class="w-full rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="finishBooking">
-                Done
-              </button>
-            </template>
-
-            <template v-else>
-              <button type="button" disabled title="Walk-in check-in is not built yet" class="w-full rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
-                Collect {{ money(total) }} and continue to check-in
-              </button>
-              <button type="button" class="w-full rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="emit('close')">
-                Cancel
-              </button>
+              <button v-else type="submit" :disabled="!canConfirm" :class="primaryButton">{{ saving ? 'Saving…' : 'Confirm booking' }}</button>
+              <button type="button" :class="[secondaryButton, 'w-full']" @click="emit('close')">Cancel</button>
             </template>
           </div>
         </aside>

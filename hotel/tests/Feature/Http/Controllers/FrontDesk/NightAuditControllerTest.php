@@ -152,3 +152,14 @@ it('refuses check-in while the assigned room is dirty or out of order', function
         ->assertOk()
         ->assertJsonPath('data.status', 'Checked In');
 });
+
+it('lists the postings by the hotel clock', function () {
+    DB::table('properties')->where('id', $this->hotel->id)->update(['timezone' => 'Asia/Manila']);
+    auditStay();
+    Sanctum::actingAs($this->desk);
+    $this->travelTo('2026-12-11 18:05:00');
+
+    $this->postJson("/api/properties/{$this->hotel->id}/night-audit/close", ['business_date' => '2026-12-11'])
+        ->assertOk()
+        ->assertJsonPath('data.journal.0.time', '02:05');
+});

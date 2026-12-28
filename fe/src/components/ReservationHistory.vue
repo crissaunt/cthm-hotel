@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { api, errorMessage } from '@/lib/api'
+import { dateTime } from '@/lib/reservation-detail'
 
 /** The booking's recorded changes, newest first: what changed, who did it, and at whose request. */
 const props = defineProps<{ propertyId: number; reservationId: number; refreshKey?: unknown }>()
@@ -58,7 +59,7 @@ watch(() => [props.reservationId, props.refreshKey], load)
           <span v-if="change.reason" class="text-muted"> · {{ change.reason }}</span>
         </p>
         <p class="text-xs text-muted">
-          {{ new Date(change.at.replace(' ', 'T') + (change.at.endsWith('Z') ? '' : 'Z')).toLocaleString() }}
+          {{ dateTime(change.at) }}
           <template v-if="change.by"> · by {{ change.by }}</template>
           <template v-if="change.requested_by"> · asked by {{ change.requested_by }}</template>
           <template v-if="change.channel"> via {{ change.channel }}</template>

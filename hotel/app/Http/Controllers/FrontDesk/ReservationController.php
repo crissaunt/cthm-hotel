@@ -21,6 +21,7 @@ use App\Support\Money;
 use App\Support\Pricing\RateEngine;
 use App\Support\Reservations\CancellationPolicy;
 use App\Support\Reservations\CardSignature;
+use App\Support\Reservations\CheckOutActions;
 use App\Support\Reservations\History;
 use App\Support\Reservations\IdWaiver;
 use App\Support\Reservations\NoShows;
@@ -219,7 +220,10 @@ class ReservationController extends Controller
             'departure_time' => ['nullable', 'date_format:H:i'],
             'special_needs' => ['nullable', 'string', 'max:2000'],
             'other_services' => ['nullable', 'string', 'max:2000'],
-        ]);
+            ...StayGuests::bookingRules(),
+        ], [
+            'occupants.*.full_name.required' => 'Enter a name for every guest you added.',
+        ], ['occupants.*.age' => 'age']);
 
         [$reservation, $created, $advance] = DB::transaction(function () use ($request, $validated, $property): array {
             // Serialises bookings for this property so two requests cannot both take the last room.
@@ -289,6 +293,8 @@ class ReservationController extends Controller
                 'special_requests_reviewed_by_id' => $userId,
                 'special_requests_guaranteed' => (bool) ($validated['special_requests_guaranteed'] ?? false),
             ]);
+
+            $this->guests->saveBooked($reservationId, $validated);
 
             // The cancellation policy in force now is kept with the booking, so a later policy change does not alter it.
             DB::table('reservations')->where('id', $reservationId)->update([
@@ -556,6 +562,8 @@ class ReservationController extends Controller
             'reservations.advance_paid',
             'reservations.planned_check_in_time',
             'reservations.planned_check_out_time',
+            'reservations.arrival_time',
+            'reservations.departure_time',
             'room_types.room_type_name',
             'rooms.room_number',
         ];
@@ -665,6 +673,9 @@ class ReservationController extends Controller
         DB::table('reservations')->where('id', $reservation)->update([
             'planned_check_in_time' => $validated['planned_check_in_time'] ?? null,
             'planned_check_out_time' => $validated['planned_check_out_time'] ?? null,
+            // The times given at booking follow, so a cleared time does not come back from them.
+            'arrival_time' => $validated['planned_check_in_time'] ?? null,
+            'departure_time' => $validated['planned_check_out_time'] ?? null,
             'updated_at' => now(),
         ]);
 
@@ -812,7 +823,7 @@ class ReservationController extends Controller
                 'reservations.channel', 'reservations.booking_type', 'reservations.check_in_date', 'reservations.check_out_date',
                 'reservations.nights', 'reservations.adults', 'reservations.children', 'reservations.amount_before_tax',
                 'reservations.tax_amount', 'reservations.amount_after_tax', 'reservations.special_requests',
-                'reservations.planned_check_in_time', 'reservations.planned_check_out_time', 'reservations.guest_id',
+                'reservations.planned_check_in_time', 'reservations.planned_check_out_time', 'reservations.arrival_time', 'reservations.departure_time', 'reservations.guest_id',
                 'room_types.room_type_name', 'rooms.room_number', 'guests.phone', 'guests.email', 'vip_levels.name as vip_level',
                 'guests.id_number', 'guests.nationality', 'guests.id_type',
                 'reservations.room_charges_allowed', 'rooms.housekeeping_status',
@@ -881,8 +892,8 @@ class ReservationController extends Controller
                 'adults' => (int) $record->adults,
                 'children' => (int) ($record->children ?? 0),
                 'rate_per_night' => round((float) $record->amount_before_tax / $nights, 2),
-                'planned_check_in' => $record->planned_check_in_time ? substr((string) $record->planned_check_in_time, 0, 5) : null,
-                'planned_check_out' => $record->planned_check_out_time ? substr((string) $record->planned_check_out_time, 0, 5) : null,
+                'planned_check_in' => self::clock($record->planned_check_in_time ?? $record->arrival_time),
+                'planned_check_out' => self::clock($record->planned_check_out_time ?? $record->departure_time),
             ],
             'special_requests' => $record->special_requests,
             'special_requests_guaranteed' => (bool) $record->special_requests_guaranteed,
@@ -1100,15 +1111,42 @@ class ReservationController extends Controller
 
     /**
      * Checks an in-house guest out. The folio must be settled and any held security deposit returned or applied.
+     * What the desk did to the bill during the check-out comes as actions, and is saved with it or not at all.
      */
-    public function checkOut(Request $request, Property $property, int $reservation): JsonResponse
+    public function checkOut(Request $request, Property $property, int $reservation, CheckOutActions $actions): JsonResponse
     {
-        return DB::transaction(function () use ($request, $property, $reservation): JsonResponse {
+        $validated = $request->validate(CheckOutActions::rules());
+
+        return DB::transaction(function () use ($request, $property, $reservation, $actions, $validated): JsonResponse {
             // Exclusive lock: check-out changes the room and the folio, so it cannot overlap the audit.
             $this->businessDate->lockForClose($property);
+            // Before the actions, so a check-out sent twice says so instead of failing on the closed bill.
+            $this->assertCheckedIn($this->findReservation($property, $reservation));
+            $actions->run($request, $property, $reservation, $validated['actions'] ?? []);
 
             return $this->checkOutLocked($request, $property, $reservation);
         });
+    }
+
+    /**
+     * The stay as it would be after these check-out actions. They run for real and are then undone, so the desk sees
+     * the exact bill, or the reason an action is refused, and nothing is saved.
+     */
+    public function previewCheckOut(Request $request, Property $property, int $reservation, CheckOutActions $actions): JsonResponse
+    {
+        $validated = $request->validate(CheckOutActions::rules());
+
+        DB::beginTransaction();
+
+        try {
+            $this->businessDate->lockForClose($property);
+            $this->assertCheckedIn($this->findReservation($property, $reservation));
+            $actions->run($request, $property, $reservation, $validated['actions'] ?? []);
+
+            return $this->show($property, $reservation);
+        } finally {
+            DB::rollBack();
+        }
     }
 
     /**
@@ -1124,14 +1162,26 @@ class ReservationController extends Controller
         return response()->json(['data' => ['charge_id' => $chargeId]], Response::HTTP_CREATED);
     }
 
+    /** A stored time as 15:30. Older bookings only have the time given at booking, so callers fall back to it. */
+    private static function clock(?string $time): ?string
+    {
+        return blank($time) ? null : substr($time, 0, 5);
+    }
+
+    private function assertCheckedIn(object $record): void
+    {
+        if ($record->status !== 'Checked In') {
+            throw ValidationException::withMessages(['status' => $record->status === 'Checked Out'
+                ? 'This guest is already checked out.'
+                : 'Only guests who are checked in can check out.']);
+        }
+    }
+
     private function checkOutLocked(Request $request, Property $property, int $reservation): JsonResponse
     {
         $validated = $request->validate(['no_room_charge_reason' => ['nullable', 'string', 'max:255']]);
         $record = $this->findReservation($property, $reservation);
-
-        if ($record->status !== 'Checked In') {
-            throw ValidationException::withMessages(['status' => 'Only guests who are checked in can check out.']);
-        }
+        $this->assertCheckedIn($record);
 
         $folioId = DB::table('folios')->where('reservation_id', $reservation)->value('id');
         $folio = $folioId === null ? null : $this->ledger->lockFolio($property, (int) $folioId);
@@ -1227,13 +1277,17 @@ class ReservationController extends Controller
 
         // What each guest owes is the folio balance less what a company or travel agent pays, as check-out shows it.
         $balances = [];
+        // A balance of zero is not "paid" while nothing has been charged or paid yet.
+        $started = [];
 
         foreach (DB::table('folios')->whereIn('reservation_id', $rows->pluck('id'))->get() as $folio) {
             $balances[(int) $folio->reservation_id] = ($balances[(int) $folio->reservation_id] ?? 0) + $this->payers->dueFromGuest($folio);
+            $started[(int) $folio->reservation_id] = ($started[(int) $folio->reservation_id] ?? false) || (float) $folio->grand_total != 0 || (float) $folio->payments_total != 0;
         }
 
         return $rows->map(fn (object $row): array => $this->row($row) + [
             'balance' => isset($balances[(int) $row->id]) ? Money::float($balances[(int) $row->id]) : null,
+            'bill_empty' => ! ($started[(int) $row->id] ?? false),
         ])->values()->all();
     }
 
@@ -1245,8 +1299,8 @@ class ReservationController extends Controller
     private function row(object $row): array
     {
         return [
-            'planned_check_in' => $row->planned_check_in_time ? substr((string) $row->planned_check_in_time, 0, 5) : null,
-            'planned_check_out' => $row->planned_check_out_time ? substr((string) $row->planned_check_out_time, 0, 5) : null,
+            'planned_check_in' => self::clock($row->planned_check_in_time ?? $row->arrival_time),
+            'planned_check_out' => self::clock($row->planned_check_out_time ?? $row->departure_time),
             'id' => (int) $row->id,
             'ref' => (string) $row->code,
             'guest' => (string) ($row->guest_name ?? ''),

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { formatMoney, shortDate, type ReservationDetail } from '@/lib/reservation-detail'
+import { clockTime, formatMoney, shortDate, type ReservationDetail } from '@/lib/reservation-detail'
 import { workingProperty } from '@/lib/properties'
 import Icon from '@/components/Icon.vue'
 
@@ -94,11 +94,11 @@ onMounted(() => dialogEl.value?.focus())
               </div>
               <div class="flex justify-between gap-4">
                 <dt class="text-muted">Check-in</dt>
-                <dd class="text-ink">{{ shortDate(detail.stay.arrival) }}{{ detail.stay.planned_check_in ? ` (${detail.stay.planned_check_in})` : '' }}</dd>
+                <dd class="text-ink">{{ shortDate(detail.stay.arrival) }}{{ detail.stay.planned_check_in ? ` (${clockTime(detail.stay.planned_check_in)})` : '' }}</dd>
               </div>
               <div class="flex justify-between gap-4">
                 <dt class="text-muted">Check-out</dt>
-                <dd class="text-ink">{{ shortDate(detail.stay.departure) }}{{ detail.stay.planned_check_out ? ` (${detail.stay.planned_check_out})` : '' }}</dd>
+                <dd class="text-ink">{{ shortDate(detail.stay.departure) }}{{ detail.stay.planned_check_out ? ` (${clockTime(detail.stay.planned_check_out)})` : '' }}</dd>
               </div>
               <div class="flex justify-between gap-4"><dt class="text-muted">Nights</dt><dd class="text-ink">{{ detail.stay.nights }}</dd></div>
               <div class="flex justify-between gap-4"><dt class="text-muted">Guests</dt><dd class="text-ink">{{ guestCount }}</dd></div>

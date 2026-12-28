@@ -269,6 +269,7 @@ Route::middleware(['auth:sanctum', 'property.access'])->prefix('properties/{prop
         Route::post('/cashbox/open', [CashboxController::class, 'open'])->middleware('permission:folio.post')->name('front-desk.cashbox.open');
         Route::post('/cashbox/close', [CashboxController::class, 'close'])->middleware('permission:folio.post')->name('front-desk.cashbox.close');
         Route::post('/reservations/{reservation}/room-night', [ReservationController::class, 'chargeRoomNight'])->whereNumber('reservation')->middleware('permission:folio.post')->name('front-desk.reservations.room-night');
+        Route::post('/reservations/{reservation}/check-out-preview', [ReservationController::class, 'previewCheckOut'])->whereNumber('reservation')->name('front-desk.reservations.check-out-preview');
         Route::post('/reservations/{reservation}/check-out', [ReservationController::class, 'checkOut'])->whereNumber('reservation')->name('front-desk.reservations.check-out');
         Route::post('/reservations/{reservation}/instructions', [ReservationController::class, 'addInstruction'])->whereNumber('reservation')->name('front-desk.reservations.instructions.store');
         Route::patch('/reservations/{reservation}/instructions/{instruction}', [ReservationController::class, 'setInstructionDone'])->whereNumber(['reservation', 'instruction'])->name('front-desk.reservations.instructions.done');

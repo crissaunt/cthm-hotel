@@ -10,7 +10,7 @@ import Spinner from '@/components/Spinner.vue'
 import TablePager from '@/components/TablePager.vue'
 import { bookingsChanged } from '@/lib/booking-form'
 import ReservationDetailPanel from '@/components/ReservationDetailPanel.vue'
-import { BOOKING_FILE_LABELS, isUnconfirmed, type BookingFileState } from '@/lib/reservation-detail'
+import { BOOKING_FILE_LABELS, clockTime, isUnconfirmed, type BookingFileState } from '@/lib/reservation-detail'
 
 type Status = 'Confirmed' | 'Pending Payment' | 'Held' | 'Requested'
 
@@ -30,7 +30,10 @@ interface Reservation {
   advance: number
   adults: number
   balance: number | null
+  /** Nothing charged or paid yet, so a balance of zero does not mean paid. */
+  bill_empty: boolean
   planned_check_in: string | null
+  planned_check_out: string | null
   file: BookingFileState | null
 }
 
@@ -278,40 +281,12 @@ onMounted(() => {
   <Alert :message="listState === 'error' && !reservations.length ? '' : error" />
   <p role="status" class="sr-only">{{ loading ? 'Loading reservations' : '' }}</p>
 
-  <!-- Fills the screen below the header (4rem) and the page padding (2rem), and grows with a longer list. -->
-  <section class="flex flex-col rounded-sm bg-white p-6 ring-1 ring-brand-line md:min-h-[calc(100dvh-6rem)]">
-    <div class="flex flex-wrap items-end justify-between gap-4">
-      <div>
-        <h1 class="text-lg font-semibold text-ink">Reservations</h1>
-        <p class="mt-1 text-sm text-muted">
-          Bookings that have not checked in yet, in order of arrival.
-          <template v-if="businessDate"> Business date {{ longDate(businessDate) }}.</template>
-        </p>
-      </div>
+  <!-- Exactly as tall as the screen below the header (4rem) and the page padding (2rem). -->
+  <section class="flex flex-col overflow-hidden rounded-sm border border-brand-line bg-white md:h-[calc(100dvh-6rem)]">
+    <div class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 px-6 pb-1 pt-3">
+      <h1 class="font-semibold text-ink">Reservations</h1>
+      <p v-if="businessDate" class="mr-auto text-xs text-muted">Business date {{ longDate(businessDate) }}</p>
 
-      <div class="flex gap-2">
-        <button
-          type="button"
-          disabled
-          title="Export is not built yet"
-          class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink/80 ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          <Icon name="download" />
-          Export
-        </button>
-        <button
-          type="button"
-          disabled
-          title="Choosing columns is not built yet"
-          class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink/80 ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          <Icon name="table-columns" />
-          Columns
-        </button>
-      </div>
-    </div>
-
-    <div class="mt-5 flex flex-wrap items-center gap-3">
       <div class="relative w-full sm:w-80">
         <Icon name="magnifying-glass" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
         <input
@@ -341,26 +316,26 @@ onMounted(() => {
       </div>
     </div>
 
-    <div class="mt-4 flex flex-wrap gap-2" role="group" aria-label="Show">
+    <div class="flex shrink-0 overflow-x-auto border-b border-brand-line px-2" role="group" aria-label="Show">
       <button
         v-for="item in views"
         :key="item.key"
         type="button"
         :aria-pressed="view === item.key"
-        class="inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-sm ring-1 transition-colors"
-        :class="view === item.key ? 'bg-brand text-white ring-brand' : 'bg-white text-ink ring-brand-line hover:bg-gray-200'"
+        class="flex h-10 shrink-0 items-center gap-2 border-b-2 px-3.5 text-sm transition-colors focus-visible:-outline-offset-2"
+        :class="view === item.key ? 'border-brand font-semibold text-brand' : 'border-transparent text-muted hover:border-brand/30 hover:text-brand'"
         @click="view = item.key"
       >
         {{ item.label }}
         <span
-          class="min-w-5 rounded-full px-1.5 text-xs font-semibold tabular-nums"
+          class="min-w-6 rounded-xs px-1.5 py-0.5 text-center text-xs font-semibold tabular-nums"
           :class="
-            view === item.key
-              ? 'bg-white/20 text-white'
-              : item.tone === 'danger' && viewCounts[item.key] > 0
-                ? 'bg-rose-100 text-rose-800'
-                : item.tone === 'warn' && viewCounts[item.key] > 0
-                  ? 'bg-amber-100 text-amber-900'
+            item.tone === 'danger' && viewCounts[item.key] > 0
+              ? 'bg-rose-100 text-rose-800'
+              : item.tone === 'warn' && viewCounts[item.key] > 0
+                ? 'bg-amber-100 text-amber-900'
+                : view === item.key
+                  ? 'bg-brand-soft text-brand'
                   : 'bg-gray-100 text-muted'
           "
         >
@@ -371,29 +346,30 @@ onMounted(() => {
 
     <!-- On a refresh the old rows stay and dim, so the table never jumps to blank. -->
     <div
-      class="mt-5 overflow-x-auto rounded-sm ring-1 ring-brand-line transition-opacity"
+      class="fit-table overflow-x-auto transition-opacity"
+      :style="{ '--fit-min': '2.5rem', '--fit-extra': `${pageGroups.length * 1.5}rem` }"
       :class="{ 'opacity-60': loading && listState === 'ready' }"
       :aria-busy="loading"
     >
       <table class="w-full min-w-[64rem] text-left text-sm">
-        <thead class="bg-gray-50 text-xs text-muted">
-          <tr class="border-b border-brand-line">
-            <th scope="col" class="px-4 py-3 font-medium">Guest</th>
-            <th scope="col" class="px-4 py-3 font-medium">Stay</th>
-            <th scope="col" class="px-4 py-3 font-medium">Room</th>
-            <th scope="col" class="px-4 py-3 font-medium">Source</th>
-            <th scope="col" class="px-4 py-3 font-medium">Booking file</th>
-            <th scope="col" class="px-4 py-3 text-right font-medium">Payment</th>
-            <th scope="col" class="w-10 px-2 py-3"><span class="sr-only">Open</span></th>
+        <thead class="sticky top-0 z-10 bg-white text-xs text-muted">
+          <tr class="h-8 border-b border-brand-line">
+            <th scope="col" class="pl-6 pr-4 font-semibold">Guest</th>
+            <th scope="col" class="px-4 font-semibold">Stay</th>
+            <th scope="col" class="px-4 font-semibold">Room</th>
+            <th scope="col" class="px-4 font-semibold">Source</th>
+            <th scope="col" class="px-4 font-semibold">Booking file</th>
+            <th scope="col" class="px-4 text-right font-semibold">Payment</th>
+            <th scope="col" class="w-12 pl-2 pr-6"><span class="sr-only">Open</span></th>
           </tr>
         </thead>
 
         <tbody v-for="group in pageGroups" :key="group.date">
-          <tr class="border-b border-brand-line">
+          <tr class="h-6 border-b border-brand-line">
             <th
               colspan="7"
               scope="colgroup"
-              class="px-4 py-2 text-left text-xs font-semibold"
+              class="px-6 text-left text-xs font-semibold"
               :class="{
                 'bg-rose-50 text-rose-800': dateHeading(group.date).tone === 'danger',
                 'bg-brand-soft text-brand': dateHeading(group.date).tone === 'today',
@@ -411,56 +387,57 @@ onMounted(() => {
           <tr
             v-for="reservation in group.rows"
             :key="reservation.id"
-            class="group cursor-pointer border-b border-brand-line last:border-0 hover:bg-gray-200 focus:bg-brand-soft/40 focus:outline-none"
+            class="fit-row group cursor-pointer border-b border-brand-line last:border-0 hover:bg-gray-200 focus:bg-brand-soft/40 focus:outline-none"
             tabindex="0"
             @click="selectedId = reservation.id"
             @keydown.enter="selectedId = reservation.id"
           >
-            <td class="px-4 py-3">
+            <td class="py-0.5 pl-6 pr-4">
               <div class="flex items-center gap-2">
                 <span class="font-semibold text-ink">{{ reservation.guest || 'No name' }}</span>
                 <span
                   v-if="reservation.type !== 'Individual'"
-                  class="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-800 ring-1 ring-indigo-200"
+                  class="rounded-full bg-indigo-50 px-2 text-xs font-medium text-indigo-800 ring-1 ring-indigo-200"
                 >
                   {{ reservation.type }}
                 </span>
                 <span
                   v-if="isUnconfirmed(reservation.status)"
-                  class="whitespace-nowrap rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900 ring-1 ring-amber-300"
+                  class="whitespace-nowrap rounded-full bg-amber-50 px-2 text-xs font-medium text-amber-900 ring-1 ring-amber-300"
                 >
                   {{ reservation.status }}
                 </span>
               </div>
-              <div class="mt-0.5 font-mono text-xs text-muted">{{ reservation.ref }}</div>
+              <div class="font-mono text-xs text-muted">{{ reservation.ref }}</div>
             </td>
 
-            <td class="px-4 py-3">
+            <td class="px-4 py-0.5">
               <div class="whitespace-nowrap text-ink">
                 {{ shortDate(reservation.arrival) }}
                 <span class="mx-1 text-muted">→</span>
                 {{ shortDate(reservation.departure) }}
               </div>
-              <div class="mt-0.5 text-xs text-muted">
+              <div class="text-xs text-muted">
                 {{ plural(nights(reservation), 'night') }} · {{ plural(reservation.adults, 'adult') }}
-                <template v-if="reservation.planned_check_in"> · arrives {{ reservation.planned_check_in }}</template>
+                <template v-if="reservation.planned_check_in"> · arrives {{ clockTime(reservation.planned_check_in) }}</template>
+                <template v-if="reservation.planned_check_out"> · leaves {{ clockTime(reservation.planned_check_out) }}</template>
               </div>
             </td>
 
-            <td class="px-4 py-3">
+            <td class="px-4 py-0.5">
               <div v-if="reservation.room_number" class="font-semibold text-ink">Room {{ reservation.room_number }}</div>
               <span
                 v-else
-                class="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900 ring-1 ring-amber-300"
+                class="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 text-xs font-medium text-amber-900 ring-1 ring-amber-300"
               >
                 Needs a room
               </span>
-              <div class="mt-0.5 text-xs text-muted">{{ reservation.room_type }}</div>
+              <div class="text-xs text-muted">{{ reservation.room_type }}</div>
             </td>
 
-            <td class="px-4 py-3 text-ink/80">{{ reservation.source }}</td>
+            <td class="px-4 py-0.5 text-ink/80">{{ reservation.source }}</td>
 
-            <td class="px-4 py-3">
+            <td class="px-4 py-0.5">
               <span v-if="!reservation.file" class="text-xs text-muted">—</span>
               <span v-else-if="reservation.file.complete" class="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
                 <Icon name="circle-check" />
@@ -476,22 +453,23 @@ onMounted(() => {
               </span>
             </td>
 
-            <td class="px-4 py-3 text-right">
+            <td class="px-4 py-0.5 text-right">
               <Spinner v-if="!currencyReady" size="sm" class="ml-auto" />
               <template v-else>
                 <div class="font-semibold tabular-nums text-ink">{{ money(reservation.total) }}</div>
-                <div class="mt-1 flex items-center justify-end gap-2 text-xs">
+                <div class="flex items-center justify-end gap-2 text-xs">
                   <span class="h-1.5 w-16 overflow-hidden rounded-full bg-gray-200" aria-hidden="true">
                     <span class="block h-full rounded-full bg-emerald-600" :style="{ width: `${paidShare(reservation)}%` }" />
                   </span>
-                  <span v-if="due(reservation) <= 0" class="font-medium text-emerald-700">Paid</span>
+                  <span v-if="due(reservation) <= 0 && reservation.bill_empty" class="text-muted">No charges yet</span>
+                  <span v-else-if="due(reservation) <= 0" class="font-medium text-emerald-700">Paid</span>
                   <span v-else-if="reservation.advance > 0" class="tabular-nums text-muted">{{ money(due(reservation)) }} due</span>
                   <span v-else class="text-muted">Nothing paid</span>
                 </div>
               </template>
             </td>
 
-            <td class="px-2 py-3 text-muted group-hover:text-brand">
+            <td class="py-0.5 pl-2 pr-6 text-muted group-hover:text-brand">
               <Icon name="chevron-right" />
             </td>
           </tr>
@@ -499,17 +477,17 @@ onMounted(() => {
 
         <tbody v-if="!pageRows.length">
           <tr v-if="listState === 'loading'">
-            <td colspan="7" class="px-4 py-14">
+            <td colspan="7" class="fit-empty px-4">
               <div class="flex justify-center">
                 <Spinner />
               </div>
             </td>
           </tr>
           <tr v-else-if="listState === 'error' && !reservations.length">
-            <td colspan="7" class="px-4 py-12 text-center text-sm text-rose-800">{{ error }}</td>
+            <td colspan="7" class="fit-empty px-4 text-center text-sm text-rose-800">{{ error }}</td>
           </tr>
           <tr v-else>
-            <td colspan="7" class="px-4 py-12 text-center text-sm text-muted">{{ emptyText }}</td>
+            <td colspan="7" class="fit-empty px-4 text-center text-sm text-muted">{{ emptyText }}</td>
           </tr>
         </tbody>
       </table>
@@ -518,7 +496,7 @@ onMounted(() => {
     <TablePager
       v-if="shown.length"
       v-model:page="page"
-      class="mt-auto pt-4"
+      class="mt-auto shrink-0 px-6 py-1.5"
       label="Reservation pages"
       :page-size="PAGE_SIZE"
       :total="shown.length"

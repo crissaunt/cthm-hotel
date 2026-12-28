@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api, errorMessage } from '@/lib/api'
 import { can } from '@/lib/session'
-import { MODES_NEEDING_REFERENCE, PAYMENT_MODES, formatMoney, requestKey, type ReservationDetail } from '@/lib/reservation-detail'
+import { MODES_NEEDING_REFERENCE, PAYMENT_MODES, formatMoney, requestKey, type CheckOutAction, type ReservationDetail } from '@/lib/reservation-detail'
 import CashboxNotice from '@/components/CashboxNotice.vue'
 import PayerForm from '@/components/PayerForm.vue'
 import DepositPanel from '@/components/DepositPanel.vue'
@@ -21,7 +21,7 @@ const steps: { key: Exclude<Step, 'done'>; label: string }[] = [
   { key: 'checkout', label: 'Check out' },
 ]
 
-// The detail is copied once when the dialog opens; payments refresh this copy.
+// The stay as it will be after the actions below. The server works it out; nothing is saved until the last step.
 const current = ref<ReservationDetail>(props.detail)
 const step = ref<Step>('bill')
 const error = ref('')
@@ -31,6 +31,11 @@ const paymentAmount = ref('')
 const paymentMode = ref(PAYMENT_MODES[0])
 const paymentReference = ref('')
 const paymentKey = ref(requestKey())
+
+// What was done to the bill in this dialog, in order. All of it is saved with the check-out, or none of it.
+const actions = ref<CheckOutAction[]>([])
+const savedDepositIds = props.detail.security_deposit.transactions.map((entry) => entry.id)
+const closeWarning = ref(false)
 
 // What the guest owes: the folio balance less the room, when a company or travel agent pays for it.
 const balance = computed(() => current.value.payer.guest_owes)
@@ -53,23 +58,45 @@ const primaryButton =
 const secondaryButton =
   'rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50'
 
-async function refresh() {
-  const res = await api.get<{ data: ReservationDetail }>(`/properties/${props.propertyId}/reservations/${current.value.id}`)
-  current.value = res.data.data
-}
+const stayUrl = `/properties/${props.propertyId}/reservations/${props.detail.id}`
+const sendable = (list: CheckOutAction[]) => list.map(({ type, data }) => ({ type, data: data ?? {} }))
 
-async function onPayerSaved() {
-  changingPayer.value = false
-  await refreshQuietly()
-}
-
-async function refreshQuietly() {
+/** Asks the server for the bill with these actions on it. They are kept only when the server accepts all of them. */
+async function tryActions(next: CheckOutAction[]) {
+  busy.value = true
   error.value = ''
+  closeWarning.value = false
   try {
-    await refresh()
+    const res = await api.post<{ data: ReservationDetail }>(`${stayUrl}/check-out-preview`, { actions: sendable(next) })
+    current.value = res.data.data
+    actions.value = next
+    paymentAmount.value = guestOwes.value.toFixed(2)
+  } finally {
+    busy.value = false
+  }
+}
+
+/** Used by the forms here and in the panels below, which show their own errors. */
+const hold = (action: CheckOutAction) =>
+  // Only the last choice of who pays counts.
+  tryActions([...actions.value.filter((item) => action.type !== 'payer' || item.type !== 'payer'), action])
+
+async function removeAction(action: CheckOutAction) {
+  try {
+    await tryActions(actions.value.filter((item) => item !== action))
   } catch (e) {
     error.value = errorMessage(e)
   }
+}
+
+// Closing with unsaved changes only warns, however often it is pressed. "Leave without saving" is the way out.
+function requestClose() {
+  if (busy.value) return
+  if (step.value !== 'done' && actions.value.length > 0) {
+    closeWarning.value = true
+    return
+  }
+  emit('close')
 }
 
 function goToPayment() {
@@ -78,43 +105,34 @@ function goToPayment() {
   step.value = 'payment'
 }
 
-async function recordPayment() {
-  if (current.value.folio === null) return
-  busy.value = true
-  error.value = ''
+async function addPayment() {
+  const amount = Number(paymentAmount.value)
   try {
-    await api.post(
-      `/properties/${props.propertyId}/folios/${current.value.folio.id}/payments`,
-      {
+    await hold({
+      type: 'payment',
+      data: {
         mode: paymentMode.value,
-        amount: Number(paymentAmount.value),
+        amount,
         reference: paymentReference.value.trim() || null,
         payment_kind: 'Payment',
+        idempotency_key: paymentKey.value,
       },
-      { headers: { 'Idempotency-Key': paymentKey.value } },
-    )
+      label: `${paymentMode.value} payment of ${money(amount)}`,
+    })
     paymentReference.value = ''
     paymentKey.value = requestKey()
-    await refresh()
-    paymentAmount.value = guestOwes.value.toFixed(2)
   } catch (e) {
     error.value = errorMessage(e)
-  } finally {
-    busy.value = false
   }
 }
 
 async function chargeNight() {
-  busy.value = true
-  error.value = ''
+  if (!nightDue.value) return
   try {
-    await api.post(`/properties/${props.propertyId}/reservations/${current.value.id}/room-night`)
+    await hold({ type: 'room_night', label: `Charge one night, ${money(nightDue.value.total)}` })
     noChargeReason.value = ''
-    await refresh()
   } catch (e) {
     error.value = errorMessage(e)
-  } finally {
-    busy.value = false
   }
 }
 
@@ -122,13 +140,29 @@ async function checkOut() {
   busy.value = true
   error.value = ''
   try {
-    await api.post(`/properties/${props.propertyId}/reservations/${current.value.id}/check-out`, {
+    await api.post(`${stayUrl}/check-out`, {
+      actions: sendable(actions.value),
       no_room_charge_reason: nightDue.value === null ? null : noChargeReason.value.trim(),
     })
     step.value = 'done'
     emit('checked-out')
+    // The receipt needs the saved bill, not the preview. A failure here does not undo the check-out.
+    try {
+      const res = await api.get<{ data: ReservationDetail }>(stayUrl)
+      current.value = res.data.data
+    } catch {
+      current.value = { ...current.value, folio: props.detail.folio }
+    }
   } catch (e) {
-    error.value = errorMessage(e)
+    // The bill may have changed since the preview, such as a restaurant charge, so show it as it is now.
+    const refusal = errorMessage(e)
+    try {
+      await tryActions(actions.value)
+      if (guestOwes.value > 0) step.value = 'payment'
+    } catch {
+      // The refusal says what is wrong.
+    }
+    error.value = refusal
   } finally {
     busy.value = false
   }
@@ -137,6 +171,12 @@ async function checkOut() {
 // Take focus when opened, so Esc closes this dialog and not the panel behind it.
 const dialogEl = ref<HTMLElement | null>(null)
 onMounted(() => dialogEl.value?.focus())
+
+// A button that goes away or is turned off takes the focus with it. Bring it back, so Esc keeps working.
+watch([busy, step, changingPayer, closeWarning, showReceipt, () => actions.value.length], async () => {
+  await nextTick()
+  if (!showReceipt.value && !dialogEl.value?.contains(document.activeElement)) dialogEl.value?.focus()
+})
 </script>
 
 <template>
@@ -147,7 +187,7 @@ onMounted(() => dialogEl.value?.focus())
     role="dialog"
     aria-modal="true"
     aria-labelledby="check-out-title"
-    @keydown.esc.stop="emit('close')"
+    @keydown.esc.stop="requestClose"
   >
     <div class="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-sm bg-white shadow-xl">
       <header class="flex items-start justify-between gap-4 border-b border-brand-line px-6 py-4">
@@ -161,7 +201,7 @@ onMounted(() => dialogEl.value?.focus())
           type="button"
           aria-label="Close"
           class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
-          @click="emit('close')"
+          @click="requestClose"
         >
           <Icon name="xmark" />
         </button>
@@ -187,6 +227,19 @@ onMounted(() => dialogEl.value?.focus())
 
       <div class="flex-1 space-y-4 overflow-y-auto p-6">
         <Alert :message="error" />
+
+        <section v-if="step !== 'done' && actions.length" class="rounded-sm bg-brand-soft p-4 text-sm" aria-labelledby="check-out-pending">
+          <h3 id="check-out-pending" class="font-semibold text-ink">Not saved yet</h3>
+          <p class="text-xs text-muted">These are saved when you press Check out guest on the last step.</p>
+          <ul class="mt-2 space-y-1">
+            <li v-for="(item, index) in actions" :key="index" class="flex items-center justify-between gap-3">
+              <span class="text-ink">{{ item.label }}</span>
+              <button v-if="(item.type === 'payment') === (step === 'payment') && step !== 'checkout'" type="button" :disabled="busy" class="text-brand hover:underline disabled:opacity-50" @click="removeAction(item)">
+                Remove
+              </button>
+            </li>
+          </ul>
+        </section>
 
         <!-- Bill -->
         <template v-if="step === 'bill'">
@@ -268,7 +321,8 @@ onMounted(() => dialogEl.value?.focus())
               :reservation-id="current.id"
               :payer="current.payer"
               :currency="currency"
-              @saved="onPayerSaved"
+              :hold="hold"
+              @saved="changingPayer = false"
             />
           </section>
 
@@ -278,7 +332,9 @@ onMounted(() => dialogEl.value?.focus())
             :currency="currency"
             :deposit="current.security_deposit"
             :folio-balance="current.payer.guest_owes"
-            @changed="refreshQuietly"
+            :can-collect="false"
+            :hold="hold"
+            :saved-ids="savedDepositIds"
           />
           <p v-if="depositHeld > 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
             Settle the security deposit before check-out: return it, put it toward the bill or withhold it for damage.
@@ -288,13 +344,14 @@ onMounted(() => dialogEl.value?.focus())
         <!-- Payment -->
         <template v-else-if="step === 'payment'">
           <p v-if="guestOwes === 0" class="text-sm text-muted">Nothing to collect. The bill is settled.</p>
-          <form v-else class="grid gap-4 sm:grid-cols-2" @submit.prevent="recordPayment">
+          <form v-else class="grid gap-4 sm:grid-cols-2" @submit.prevent="addPayment">
             <label class="block text-sm font-medium text-ink">
               Amount
               <input
                 v-model="paymentAmount"
                 type="number"
                 min="0.01"
+                :max="guestOwes"
                 step="0.01"
                 class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
               />
@@ -321,7 +378,7 @@ onMounted(() => dialogEl.value?.focus())
             <div class="flex items-center justify-between gap-3 sm:col-span-2">
               <p class="text-sm text-muted">Still owed {{ money(guestOwes) }}</p>
               <button type="submit" :disabled="busy || !(Number(paymentAmount) > 0) || (needsReference && paymentReference.trim() === '')" :class="primaryButton">
-                {{ busy ? 'Recording…' : 'Record payment' }}
+                {{ busy ? 'Checking…' : 'Add payment' }}
               </button>
             </div>
           </form>
@@ -365,15 +422,23 @@ onMounted(() => dialogEl.value?.focus())
         </div>
       </div>
 
+      <div v-if="closeWarning" class="flex flex-wrap items-center justify-between gap-3 border-t border-amber-300 bg-amber-50 px-6 py-3 text-sm text-amber-900" role="alert">
+        <p class="min-w-0 flex-1">Leave without checking out? Nothing listed above will be saved. If the guest already gave you money, hand it back.</p>
+        <div class="flex gap-2">
+          <button type="button" :class="secondaryButton" @click="closeWarning = false">Stay here</button>
+          <button type="button" :class="secondaryButton" @click="emit('close')">Leave without saving</button>
+        </div>
+      </div>
+
       <footer class="flex items-center justify-between gap-3 border-t border-brand-line bg-gray-50 px-6 py-4">
-        <button v-if="step === 'bill'" type="button" :class="secondaryButton" @click="emit('close')">Cancel</button>
+        <button v-if="step === 'bill'" type="button" :class="secondaryButton" @click="requestClose">Cancel</button>
         <button v-else-if="step === 'payment'" type="button" :class="secondaryButton" @click="step = 'bill'">Back</button>
         <button v-else-if="step === 'checkout'" type="button" :class="secondaryButton" @click="step = 'payment'">Back</button>
         <span v-else />
 
         <div class="flex gap-2">
           <button v-if="step === 'bill'" type="button" :disabled="busy || nightUnsettled" :class="primaryButton" @click="goToPayment">Continue</button>
-          <button v-else-if="step === 'payment'" type="button" :disabled="guestOwes > 0" :class="primaryButton" @click="step = 'checkout'">
+          <button v-else-if="step === 'payment'" type="button" :disabled="busy || guestOwes > 0" :class="primaryButton" @click="step = 'checkout'">
             Continue
           </button>
           <button v-else-if="step === 'checkout'" type="button" :disabled="busy || guestOwes > 0 || depositHeld > 0 || nightUnsettled" :class="primaryButton" @click="checkOut">

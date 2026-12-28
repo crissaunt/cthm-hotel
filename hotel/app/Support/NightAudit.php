@@ -253,11 +253,11 @@ final class NightAudit
         $warnings = [];
 
         if ($isEarly) {
-            $warnings[] = "It is before the recommended audit time of {$recommended->format('Y-m-d H:i')} ({$timezone}). You can still close the day, but the usual time is after it.";
+            $warnings[] = "It is before the recommended audit time of {$recommended->format('Y-m-d g:i A')} ({$timezone}). You can still close the day, but the usual time is after it.";
         }
 
         if ($isOverdue) {
-            $warnings[] = "This business date was due to be closed by {$overdueAt->format('Y-m-d H:i')} ({$timezone}). Close it as soon as the checks allow.";
+            $warnings[] = "This business date was due to be closed by {$overdueAt->format('Y-m-d g:i A')} ({$timezone}). Close it as soon as the checks allow.";
         }
 
         return [
@@ -755,11 +755,13 @@ final class NightAudit
             ->orderBy('folio_payments.id')
             ->get(['folio_payments.created_at', 'folio_payments.payment_kind', 'folio_payments.mode', 'folio_payments.amount', 'folios.guest_name']);
 
+        // Stored in UTC, shown by the hotel's clock.
+        $clock = fn (mixed $at): string => CarbonImmutable::parse((string) $at, 'UTC')->setTimezone($property->timezone ?: 'UTC')->format('H:i');
         $rows = [];
 
         foreach ($charges as $charge) {
             $rows[] = [
-                'time' => substr((string) $charge->created_at, 11, 5),
+                'time' => $clock($charge->created_at),
                 'room' => (string) ($charge->room_number ?? ''),
                 'guest' => (string) ($charge->guest_name ?? ''),
                 'code' => (string) $charge->charge_type,
@@ -771,7 +773,7 @@ final class NightAudit
 
         foreach ($payments as $payment) {
             $rows[] = [
-                'time' => substr((string) $payment->created_at, 11, 5),
+                'time' => $clock($payment->created_at),
                 'room' => '',
                 'guest' => (string) ($payment->guest_name ?? ''),
                 'code' => (string) $payment->payment_kind,

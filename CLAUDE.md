@@ -19,9 +19,11 @@ Booking rates apply the room type price, the matching season and the chosen rate
 
 Who pays: a stay's room (and its tax) can be billed to a company or travel agent approved for billing; the guest pays the extras. The choice is kept on the folio and can change until check-out, when `App\Support\Folio\Payers` moves the room off the folio as a "Billed to Account" credit and records an Invoice in `city_ledger_entries`. What the guest owes is `payer.guest_owes`, not the folio balance. Recording an account's payments, credit limits, commission, emailed invoices and billing a group booking to an account are not built.
 
-Desk controls, all enforced on the server: check-in (single or group) needs the main guest's ID number on file or an `id_waiver_reason` from any desk user. Check-out needs a room night on the bill (`App\Support\Folio\UnchargedStay`): the desk charges the first night with `POST /reservations/{id}/room-night`, or a user with `folio.waive_room_charge` gives a `no_room_charge_reason`. Both reasons are kept in `reservation_changes` and the audit log. When `room_charges_allowed` is off, `App\Support\Folio\RoomCharges` keeps food, minibar, laundry, spa and taxi off the bill, at the front desk and at the restaurant POS. The people in a room are limited by the room type's adults plus children capacity when both are set.
+Desk controls, all enforced on the server: check-in (single or group) needs the main guest's ID number on file or an `id_waiver_reason` from any desk user. Check-out needs a room night on the bill (`App\Support\Folio\UnchargedStay`): the desk charges the first night with `POST /reservations/{id}/room-night`, or a user with `folio.waive_room_charge` gives a `no_room_charge_reason`. Both reasons are kept in `reservation_changes` and the audit log. The check-out dialog saves nothing until its last step: the night, payer, payments and deposit moves are held there, shown through `POST /reservations/{id}/check-out-preview` (which runs them and rolls back), and sent as `actions` with `POST /reservations/{id}/check-out` (`App\Support\Reservations\CheckOutActions`). When `room_charges_allowed` is off, `App\Support\Folio\RoomCharges` keeps food, minibar, laundry, spa and taxi off the bill, at the front desk and at the restaurant POS. The people in a room are limited by the room type's adults plus children capacity when both are set.
 
 The cashbox (`App\Support\Cashbox`, stored in `cashier_sessions` and `cashier_transactions`) is one per hotel and shared by the shift. `Ledger` and `Deposits` add every cash movement to it as they post, so nothing else should write to it. Cash posted while it is closed is allowed and not listed. Restaurant POS cash is not in it.
+
+The other people in a room are rows in `stay_occupants`. New booking and the waitlist save the names given (optional, with children's ages) through `StayGuests::saveBooked`, and check-in opens one card per person booked with those names filled in. IDs are taken at check-in. A card left empty is not saved, and an adult it stands for needs a reason.
 
 Unconfirmed bookings (Requested, Held, Pending Payment) hold a room, so Bookings and Room Plan show them. `POST /reservations/{id}/confirm` (`App\Support\Reservations\Unconfirmed`, needs `reservations.amend`) makes one Confirmed; until then it cannot be given a room, checked in or marked a no-show. End of Day warns about the ones due. No screen creates these statuses yet, only the sample data, and a hold does not expire by itself.
 
@@ -35,7 +37,8 @@ The Early Arrival Queue is a different thing: a Confirmed booking for today whos
 hotel/   Laravel 13 API on PHP 8.5, Sanctum auth, PostgreSQL in dev, SQLite in tests
 fe/      Vue 3 + TypeScript + Vite + Tailwind 4 + FontAwesome (the front-end app)
 context/ background notes (mostly empty)
-docs/    system notes and configuration notes (system-context.md is stale)
+docs/    system notes and configuration notes (system-context.md is stale); deployment.md is the free hosting guide
+render.yaml  Render blueprint for the API (hotel/Dockerfile, hotel/docker/start.sh)
 skills/  content-writing skill
 scripts/ validation: validate-on-edit.sh (the edit hook) and validate.sh (run every check by hand, --watch to loop)
 ```

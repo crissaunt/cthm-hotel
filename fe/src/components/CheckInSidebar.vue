@@ -27,6 +27,8 @@ const emit = defineEmits<{ close: []; changed: []; 'checked-in': [] }>()
 
 /** Keep in step with CheckInDetailsController::syncOccupants: used when the room type has no limit set. */
 const MAX_OCCUPANTS = 19
+/** Children are not asked for an ID. Keep in step with StayGuests::ADULT_AGE. */
+const ADULT_AGE = 18
 
 interface OccupantRow {
   full_name: string
@@ -35,6 +37,8 @@ interface OccupantRow {
   nationality: string
   id_type: string
   id_number: string
+  /** Opened for a child on the booking, until an age says otherwise. Not saved. */
+  child: boolean
 }
 
 type StepKey = 'guest' | 'pays' | 'room' | 'deposit' | 'card' | 'charges' | 'summary'
@@ -91,6 +95,17 @@ function ageOrNull(value: number | null): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
+const blankRow = (child = false): OccupantRow => ({ full_name: '', age: null, gender: '', nationality: '', id_type: '', id_number: '', child })
+const isChild = (row: OccupantRow) => (ageOrNull(row.age) === null ? row.child : Number(row.age) < ADULT_AGE)
+/** A card nobody typed in is not a guest yet: it is not saved, and an adult it stands for still needs a reason. */
+const isFilled = (row: OccupantRow) =>
+  ageOrNull(row.age) !== null || [row.full_name, row.gender, row.nationality, row.id_type, row.id_number].some((value) => value.trim() !== '')
+
+// The main guest takes one of the room's places.
+const maxOccupants = computed(() =>
+  current.value.room.capacity === null ? MAX_OCCUPANTS : Math.max(Math.min(current.value.room.capacity - 1, MAX_OCCUPANTS), 0),
+)
+
 // The guests are kept here while the check-in is filled in, and saved with it at the end. They are read from the booking
 // once, so saving another step never clears what has been typed.
 function syncGuests() {
@@ -109,7 +124,16 @@ function syncGuests() {
     nationality: occupant.nationality ?? '',
     id_type: occupant.id_type ?? '',
     id_number: occupant.id_number ?? '',
+    child: false,
   }))
+  // One card for everyone booked: those named at booking are filled in, the rest are empty.
+  const children = rows.value.filter(isChild).length
+  const adults = rows.value.length - children
+  const open = (count: number, child: boolean) => {
+    for (let i = 0; i < count && rows.value.length < maxOccupants.value; i++) rows.value.push(blankRow(child))
+  }
+  open(detail.stay.adults - 1 - adults, false)
+  open(detail.stay.children - children, true)
   savedGuests = JSON.stringify([identity.value, rows.value])
 }
 
@@ -237,21 +261,15 @@ function goTo(index: number) {
 }
 
 // Guest and IDs
-// The main guest takes one of the room's places.
-const maxOccupants = computed(() =>
-  current.value.room.capacity === null ? MAX_OCCUPANTS : Math.max(Math.min(current.value.room.capacity - 1, MAX_OCCUPANTS), 0),
-)
 const listedPeople = computed(() => 1 + rows.value.length)
-const unlistedAdults = computed(() => Math.max(current.value.stay.adults - listedPeople.value, 0))
+const filledRows = computed(() => rows.value.filter(isFilled))
+const unlistedAdults = computed(() => Math.max(current.value.stay.adults - 1 - filledRows.value.filter((row) => !isChild(row)).length, 0))
 const hasId = computed(() => identity.value.id_number.trim() !== '')
-const ADULT_AGE = 18
 const missingIdNames = computed(() => {
   const names: string[] = []
   if (!hasId.value) names.push(current.value.guest.name)
   for (const row of rows.value) {
-    // Children are not asked for an ID.
-    const child = ageOrNull(row.age) !== null && Number(row.age) < ADULT_AGE
-    if (!child && row.full_name.trim() !== '' && row.id_number.trim() === '') names.push(row.full_name.trim())
+    if (!isChild(row) && row.full_name.trim() !== '' && row.id_number.trim() === '') names.push(row.full_name.trim())
   }
   return names
 })
@@ -285,7 +303,7 @@ const cardDetail = computed<ReservationDetail>(() => ({
 }))
 
 function typedOccupants() {
-  return rows.value.map((row) => ({
+  return filledRows.value.map((row) => ({
     full_name: row.full_name.trim(),
     age: ageOrNull(row.age),
     gender: row.gender || null,
@@ -307,7 +325,7 @@ function typedIdentity() {
 
 function addOccupant() {
   if (rows.value.length >= maxOccupants.value) return
-  rows.value.push({ full_name: '', age: null, gender: '', nationality: '', id_type: '', id_number: '' })
+  rows.value.push(blankRow())
 }
 
 function removeOccupant(index: number) {
@@ -470,6 +488,7 @@ const missing = computed<Record<StepKey, string[]>>(() => {
   if (identity.value.nationality.trim() === '') guest.push('nationality')
   if (hasId.value && identity.value.id_type === '') guest.push('ID type')
   rows.value.forEach((row, index) => {
+    if (!isFilled(row)) return
     const who = `Guest ${index + 2}`
     if (row.full_name.trim() === '') guest.push(`${who}'s name`)
     if (ageOrNull(row.age) === null) guest.push(`${who}'s age`)
@@ -666,13 +685,15 @@ function openCard() {
             This room type holds up to {{ current.room.capacity }} {{ current.room.capacity === 1 ? 'person' : 'people' }}.
           </p>
 
+          <p v-if="rows.length" class="text-xs text-muted">Names given at booking are filled in. If an adult has not arrived, leave the card empty and give a reason below.</p>
+
           <div
             v-for="(row, index) in rows"
             :key="index"
             class="space-y-3 rounded-sm bg-white p-4 ring-1 ring-brand-line"
           >
             <div class="flex items-center justify-between gap-3">
-              <p class="text-sm font-semibold text-ink">Guest {{ index + 2 }}</p>
+              <p class="text-sm font-semibold text-ink">Guest {{ index + 2 }}<span v-if="isChild(row)" class="font-normal text-muted"> (child, no ID needed)</span></p>
               <button type="button" class="text-sm text-red-700 hover:underline" @click="removeOccupant(index)">
                 Remove
               </button>

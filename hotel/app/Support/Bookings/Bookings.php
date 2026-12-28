@@ -116,6 +116,9 @@ class Bookings
             'special_requests' => $validated['special_requests'] ?? null,
             'arrival_time' => $validated['arrival_time'] ?? null,
             'departure_time' => $validated['departure_time'] ?? null,
+            // The screens show and change these two; they start as the times given at booking.
+            'planned_check_in_time' => $validated['arrival_time'] ?? null,
+            'planned_check_out_time' => $validated['departure_time'] ?? null,
             'special_needs' => $validated['special_needs'] ?? null,
             'other_services' => $validated['other_services'] ?? null,
             'payment_mode' => $validated['payment_mode'] ?? null,
@@ -153,6 +156,7 @@ class Bookings
             'other_contacts' => $validated['other_contacts'] ?? null,
             'customer_type' => $validated['customer_type'] ?? null,
             'company_id' => $validated['company_id'] ?? null,
+            'nationality' => $validated['nationality'] ?? null,
         ];
     }
 

@@ -5,6 +5,7 @@ import type { IconName } from '@fortawesome/fontawesome-svg-core'
 import { api, errorMessage } from '@/lib/api'
 import { can, session } from '@/lib/session'
 import { workingProperty } from '@/lib/properties'
+import { clockTime } from '@/lib/reservation-detail'
 import type { HotelSummary } from '@/types'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
@@ -90,7 +91,7 @@ onMounted(load)
           <p class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-white/70">
             <span>{{ summary.property.property_kind ?? 'Hotel' }}</span>
             <span v-if="summary.property.city">{{ summary.property.city }}, {{ summary.property.country }}</span>
-            <span>Check-in {{ summary.property.checkin_time?.slice(0, 5) }} · Check-out {{ summary.property.checkout_time?.slice(0, 5) }}</span>
+            <span>Check-in {{ clockTime(summary.property.checkin_time) }} · Check-out {{ clockTime(summary.property.checkout_time) }}</span>
           </p>
         </div>
 

@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api, errorMessage } from '@/lib/api'
-import { BOOKING_FILE_LABELS, dateTime, formatMoney, isUnconfirmed, shortDate, type Instruction, type ReservationDetail } from '@/lib/reservation-detail'
+import { clockTime, BOOKING_FILE_LABELS, dateTime, formatMoney, isUnconfirmed, shortDate, type Instruction, type ReservationDetail } from '@/lib/reservation-detail'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 import CheckInSidebar from '@/components/CheckInSidebar.vue'
@@ -320,11 +320,11 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
               <dl class="mt-3 grid grid-cols-2 gap-3 text-sm">
                 <div>
                   <dt class="text-xs text-muted">Check-in</dt>
-                  <dd class="text-ink">{{ shortDate(detail.stay.arrival) }}</dd>
+                  <dd class="text-ink">{{ shortDate(detail.stay.arrival) }}{{ detail.stay.planned_check_in ? `, ${clockTime(detail.stay.planned_check_in)}` : '' }}</dd>
                 </div>
                 <div>
                   <dt class="text-xs text-muted">Check-out</dt>
-                  <dd class="text-ink">{{ shortDate(detail.stay.departure) }}</dd>
+                  <dd class="text-ink">{{ shortDate(detail.stay.departure) }}{{ detail.stay.planned_check_out ? `, ${clockTime(detail.stay.planned_check_out)}` : '' }}</dd>
                 </div>
                 <div>
                   <dt class="text-xs text-muted">Nights</dt>

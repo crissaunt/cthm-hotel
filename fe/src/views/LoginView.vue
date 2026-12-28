@@ -32,9 +32,7 @@ async function submit() {
   <div class="grid min-h-screen lg:grid-cols-2">
     <div class="hidden flex-col justify-between bg-brand p-12 text-white lg:flex">
       <div class="flex items-center gap-3 text-lg font-semibold tracking-tight">
-        <span class="flex h-10 w-10 items-center justify-center rounded-xs bg-white text-brand">
-          <Icon name="house" />
-        </span>
+        <img src="/cthm_seal.svg" alt="" class="h-12 w-auto object-contain" />
         cthm-hotel
       </div>
       <div>
@@ -51,9 +49,7 @@ async function submit() {
     <div class="flex items-center justify-center bg-white p-6">
       <div class="w-full max-w-sm">
         <div class="mb-8 lg:hidden">
-          <span class="flex h-10 w-10 items-center justify-center rounded-xs bg-brand text-white">
-            <Icon name="house" />
-          </span>
+          <img src="/cthm_seal.svg" alt="" class="h-12 w-auto object-contain" />
           <p class="mt-3 text-lg font-semibold tracking-tight text-ink">cthm-hotel</p>
         </div>
         <h1 class="text-2xl font-semibold tracking-tight text-ink">Sign in</h1>

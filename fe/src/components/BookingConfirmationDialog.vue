@@ -4,6 +4,7 @@ import { api, errorMessage } from '@/lib/api'
 import {
   CONFIRMATION_METHODS,
   formatMoney,
+  clockTime,
   shortDate,
   type BookingFileState,
   type ReservationDetail,
@@ -112,8 +113,8 @@ onMounted(() => dialogEl.value?.focus())
           <section>
             <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">Stay</h3>
             <dl class="mt-3 space-y-2 text-sm">
-              <div class="flex justify-between gap-4"><dt class="text-muted">Arrival</dt><dd class="text-ink">{{ shortDate(doc.arrival) }} from {{ doc.check_in_time }}</dd></div>
-              <div class="flex justify-between gap-4"><dt class="text-muted">Departure</dt><dd class="text-ink">{{ shortDate(doc.departure) }} by {{ doc.check_out_time }}</dd></div>
+              <div class="flex justify-between gap-4"><dt class="text-muted">Arrival</dt><dd class="text-ink">{{ shortDate(doc.arrival) }} from {{ clockTime(doc.check_in_time) }}</dd></div>
+              <div class="flex justify-between gap-4"><dt class="text-muted">Departure</dt><dd class="text-ink">{{ shortDate(doc.departure) }} by {{ clockTime(doc.check_out_time) }}</dd></div>
               <div class="flex justify-between gap-4"><dt class="text-muted">Room</dt><dd class="text-ink">{{ doc.room.type }} × {{ doc.room.quantity }}</dd></div>
               <div class="flex justify-between gap-4"><dt class="text-muted">Guests</dt><dd class="text-ink">{{ guestCount }}</dd></div>
             </dl>

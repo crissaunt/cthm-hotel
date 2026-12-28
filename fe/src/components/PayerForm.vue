@@ -3,14 +3,15 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api, errorMessage } from '@/lib/api'
 import { can } from '@/lib/session'
-import { formatMoney } from '@/lib/reservation-detail'
+import { formatMoney, type CheckOutAction } from '@/lib/reservation-detail'
 import type { BillingAccount, StayPayer } from '@/lib/billing-accounts'
 import Alert from '@/components/Alert.vue'
 
 /**
  * Chooses who pays for a stay. The parent reloads the reservation on "saved", or after calling save() itself.
+ * With hold set, the choice is handed to the parent instead of being saved.
  */
-const props = defineProps<{ propertyId: number; reservationId: number; payer: StayPayer; currency: string; hideExpected?: boolean }>()
+const props = defineProps<{ propertyId: number; reservationId: number; payer: StayPayer; currency: string; hideExpected?: boolean; hold?: (action: CheckOutAction) => Promise<void> }>()
 const emit = defineEmits<{ saved: [] }>()
 
 const options: { kind: StayPayer['kind']; label: string; hint: string }[] = [
@@ -78,12 +79,18 @@ async function save(): Promise<boolean> {
   }
   saving.value = true
   error.value = ''
+  const data = {
+    kind: kind.value,
+    account_id: kind.value === 'guest' ? null : accountId.value,
+    reference: kind.value === 'guest' ? null : reference.value.trim() || null,
+  }
   try {
-    await api.put(`/properties/${props.propertyId}/reservations/${props.reservationId}/payer`, {
-      kind: kind.value,
-      account_id: kind.value === 'guest' ? null : accountId.value,
-      reference: kind.value === 'guest' ? null : reference.value.trim() || null,
-    })
+    if (props.hold) {
+      const name = choices.value.find((account) => account.id === accountId.value)?.name ?? currentName.value
+      await props.hold({ type: 'payer', data, label: kind.value === 'guest' ? 'The guest pays the whole bill' : `${name} pays for the room` })
+    } else {
+      await api.put(`/properties/${props.propertyId}/reservations/${props.reservationId}/payer`, data)
+    }
     return true
   } catch (e) {
     error.value = errorMessage(e)
@@ -181,7 +188,7 @@ defineExpose({ dirty, save })
       class="rounded-xs bg-brand px-4 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
       @click="saveAndTell"
     >
-      {{ saving ? 'Saving…' : 'Save who pays' }}
+      {{ saving ? (hold ? 'Checking…' : 'Saving…') : hold ? 'Add to check-out' : 'Save who pays' }}
     </button>
   </div>
 </template>

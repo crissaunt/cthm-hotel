@@ -151,7 +151,7 @@ async function signOut() {
             <span :class="iconBox">
               <Icon :name="item.icon" />
             </span>
-            <span :class="label" class="font-semibold ">{{ item.label }}</span>
+            <span :class="label" class="font-medium ">{{ item.label }}</span>
           </RouterLink>
         </nav>
 

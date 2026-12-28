@@ -10,6 +10,7 @@ use App\Support\BusinessDate;
 use App\Support\GuestIdentity;
 use App\Support\Pricing\RateEngine;
 use App\Support\RoomAvailability;
+use App\Support\StayGuests;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -34,6 +35,7 @@ class WaitlistController extends Controller
         private readonly AuditLogger $audit,
         private readonly RoomAvailability $availability,
         private readonly RateEngine $rates,
+        private readonly StayGuests $guests,
     ) {}
 
     /**
@@ -113,7 +115,12 @@ class WaitlistController extends Controller
             'market_segment' => ['nullable', 'string', Rule::in(self::MARKET_SEGMENTS)],
             'purpose' => ['nullable', 'string', Rule::in(self::PURPOSES)],
             'special_requests' => ['nullable', 'string', 'max:2000'],
-        ]);
+            'arrival_time' => ['nullable', 'date_format:H:i'],
+            'departure_time' => ['nullable', 'date_format:H:i'],
+            ...StayGuests::bookingRules(),
+        ], [
+            'occupants.*.full_name.required' => 'Enter a name for every guest you added.',
+        ], ['occupants.*.age' => 'age']);
 
         $reservationId = DB::transaction(function () use ($validated, $property): int {
             $this->businessDate->lockForClose($property);
@@ -139,7 +146,10 @@ class WaitlistController extends Controller
                 isset($validated['rate_plan_id']) ? (int) $validated['rate_plan_id'] : null,
             );
 
-            return Bookings::create($property, $validated, 'Waitlist', $quote, Bookings::guestFor($property, $validated));
+            $reservationId = Bookings::create($property, $validated, 'Waitlist', $quote, Bookings::guestFor($property, $validated));
+            $this->guests->saveBooked($reservationId, $validated);
+
+            return $reservationId;
         });
 
         $this->audit->record('waitlist.added', null, [
