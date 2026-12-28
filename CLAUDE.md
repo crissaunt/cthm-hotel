@@ -37,7 +37,8 @@ The Early Arrival Queue is a different thing: a Confirmed booking for today whos
 hotel/   Laravel 13 API on PHP 8.5, Sanctum auth, PostgreSQL in dev, SQLite in tests
 fe/      Vue 3 + TypeScript + Vite + Tailwind 4 + FontAwesome (the front-end app)
 context/ background notes (mostly empty)
-docs/    system notes and configuration notes (system-context.md is stale); deployment.md is the free hosting guide
+docs/    system notes and configuration notes (system-context.md is stale; docs/ is gitignored)
+DEPLOY.md  free hosting guide (Neon, Render, Cloudflare Pages) and the production .env checklist
 render.yaml  Render blueprint for the API (hotel/Dockerfile, hotel/docker/start.sh)
 skills/  content-writing skill
 scripts/ validation: validate-on-edit.sh (the edit hook) and validate.sh (run every check by hand, --watch to loop)
