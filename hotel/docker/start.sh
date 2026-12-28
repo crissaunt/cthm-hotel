@@ -17,8 +17,10 @@ chown -R www-data:www-data storage bootstrap/cache
 apache2-foreground &
 APACHE_PID=$!
 
-# The shell is PID 1, so pass Render's stop signal on to Apache.
+# The shell is PID 1, so pass stop signals on to Apache: SIGTERM from Render, and SIGWINCH,
+# the php:apache image's STOPSIGNAL (Apache's graceful stop), from `docker stop`.
 trap 'kill -TERM "$APACHE_PID" 2>/dev/null' TERM INT
+trap 'kill -WINCH "$APACHE_PID" 2>/dev/null' WINCH
 
 if ! php artisan migrate --force; then
     echo "Migrations failed: stopping Apache." >&2
