@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import PageTutorialButton from '@/components/PageTutorialButton.vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api, errorMessage } from '@/lib/api'
 import { readPage, readPages } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
@@ -7,7 +8,7 @@ import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 import Spinner from '@/components/Spinner.vue'
 import RoomTransferDialog from '@/components/RoomTransferDialog.vue'
-import { isUnconfirmed, UNCONFIRMED_STATUSES } from '@/lib/reservation-detail'
+import { isUnconfirmed, shortDate, UNCONFIRMED_STATUSES } from '@/lib/reservation-detail'
 import { readInventory, type InventoryGrid } from '@/lib/inventory'
 
 // Placeholders shown while the plan loads. Two shapes of bar a room, so the rows do not look like a pattern of real stays.
@@ -78,6 +79,10 @@ const selected = ref<Booking | null>(null)
 const showAutoAssign = ref(false)
 const assigning = ref(false)
 const timesSaving = ref(false)
+// A change that failed, shown in the panel it was made in. Each panel starts without the last one's message.
+const panelError = ref('')
+const autoAssignEl = ref<HTMLElement | null>(null)
+const stayEl = ref<HTMLElement | null>(null)
 const arrivalTime = ref('')
 const departureTime = ref('')
 
@@ -85,6 +90,12 @@ const departureTime = ref('')
 watch(selected, (booking) => {
   arrivalTime.value = booking?.planned_check_in ?? ''
   departureTime.value = booking?.planned_check_out ?? ''
+})
+
+// Focus goes into a panel when it opens, so Escape closes it.
+watch([selected, showAutoAssign], () => {
+  panelError.value = ''
+  nextTick(() => (stayEl.value ?? autoAssignEl.value)?.focus())
 })
 
 function isoDate(date: Date): string {
@@ -181,6 +192,9 @@ function barStyle(first: string, end: string) {
 
 // Moving a room is offered for a guest who is in house, as the stay panel does.
 const moveOpen = ref(false)
+watch(moveOpen, (open) => {
+  if (!open) nextTick(() => stayEl.value?.focus())
+})
 
 // The moved stay's room changed, so reload the chart and close the stay panel, which still shows the old room.
 async function onRoomMoved() {
@@ -212,15 +226,20 @@ function roomIsFreeFor(room: Room, stay: Booking): boolean {
   )
 }
 
+// On the business date the list also has guests due on an earlier day who are not in yet: they still need a room.
+const isOverdue = (booking: Booking): boolean => businessDate.value !== '' && booking.arrival < businessDate.value
+const isDue = (booking: Booking): boolean => booking.arrival === start.value || (start.value === businessDate.value && isOverdue(booking))
+
 // Arrivals for the first day of the window that have no room yet. Their list row shows the room type name instead of a room number.
 const arrivalPlan = computed(() => {
-  const day = start.value
   const roomNumbers = new Set(rooms.value.map((room) => room.room_number))
   const typeIdByName = new Map(roomTypes.value.map((roomType) => [roomType.room_type_name, roomType.id]))
   const planned = new Set<number>()
 
   return bookings.value
-    .filter((booking) => booking.status === 'Confirmed' && booking.arrival === day && !roomNumbers.has(booking.room))
+    .filter((booking) => booking.status === 'Confirmed' && isDue(booking) && !roomNumbers.has(booking.room))
+    // The guest who has waited longest gets the first choice of room.
+    .sort((a, b) => a.arrival.localeCompare(b.arrival))
     .map((booking) => {
       const typeId = typeIdByName.get(booking.room)
       const free = rooms.value.filter(
@@ -240,7 +259,7 @@ const arrivalPlan = computed(() => {
 // Arrivals for that day with no room that are not confirmed: they cannot be given a room yet, so the list says so.
 const unconfirmedArrivals = computed(() => {
   const roomNumbers = new Set(rooms.value.map((room) => room.room_number))
-  return bookings.value.filter((booking) => isUnconfirmed(booking.status) && booking.arrival === start.value && !roomNumbers.has(booking.room))
+  return bookings.value.filter((booking) => isUnconfirmed(booking.status) && isDue(booking) && !roomNumbers.has(booking.room))
 })
 
 const groups = computed(() => {
@@ -270,7 +289,7 @@ const suggestedAssignments = computed(() =>
 async function assignSuggestedRooms() {
   if (workingProperty.id === null || suggestedAssignments.value.length === 0) return
   assigning.value = true
-  error.value = ''
+  panelError.value = ''
   try {
     await api.post(`/properties/${workingProperty.id}/reservations/room-assignments`, {
       assignments: suggestedAssignments.value,
@@ -278,7 +297,7 @@ async function assignSuggestedRooms() {
     showAutoAssign.value = false
     await load()
   } catch (e) {
-    error.value = errorMessage(e)
+    panelError.value = errorMessage(e)
   } finally {
     assigning.value = false
   }
@@ -287,7 +306,7 @@ async function assignSuggestedRooms() {
 async function saveTimes() {
   if (workingProperty.id === null || selected.value === null) return
   timesSaving.value = true
-  error.value = ''
+  panelError.value = ''
   try {
     await api.patch(`/properties/${workingProperty.id}/reservations/${selected.value.id}/times`, {
       planned_check_in_time: arrivalTime.value || null,
@@ -296,7 +315,7 @@ async function saveTimes() {
     selected.value = null
     await load()
   } catch (e) {
-    error.value = errorMessage(e)
+    panelError.value = errorMessage(e)
   } finally {
     timesSaving.value = false
   }
@@ -442,17 +461,20 @@ onMounted(load)
 </script>
 
 <template>
-  <Alert :message="error" />
+  <Alert class="rounded-lg!" :message="error" />
   <p role="status" class="sr-only">{{ anyLoading ? 'Loading the room plan' : '' }}</p>
 
-  <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-    <h1 class="text-lg font-semibold text-ink">Room Plan</h1>
+  <section class="rounded-xl bg-white p-5 ring-1 ring-brand-line">
+    <div class="flex flex-wrap items-center gap-3">
+      <h1 class="text-2xl font-semibold tracking-tight text-ink">Room Plan</h1>
+      <PageTutorialButton lesson="fd-tape-chart" />
+    </div>
 
     <div class="mt-4 flex flex-wrap items-center gap-3">
-      <select
+      <select data-tour="fd.plan.type"
         v-model="roomTypeFilter"
         aria-label="Room type"
-        class="min-w-64 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+        class="min-w-64 rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
       >
         <option value="all">All room types</option>
         <option v-for="roomType in roomTypes" :key="roomType.id" :value="String(roomType.id)">
@@ -460,13 +482,13 @@ onMounted(load)
         </option>
       </select>
 
-      <div class="inline-flex rounded-xs bg-gray-100 p-1 text-sm" role="group" aria-label="Days shown">
-        <button
+      <div data-tour="fd.plan.days" class="inline-flex rounded-lg bg-gray-100 p-1 text-sm" role="group" aria-label="Days shown">
+        <button :data-tour="`fd.plan.days.${size}`"
           v-for="size in VIEW_SIZES"
           :key="size"
           type="button"
           :aria-pressed="dayCount === size"
-          class="rounded-xs px-3 py-2"
+          class="rounded-lg px-3 py-2"
           :class="dayCount === size ? 'bg-white font-medium text-brand shadow-sm' : 'text-ink hover:text-brand'"
           @click="dayCount = size"
         >
@@ -474,33 +496,33 @@ onMounted(load)
         </button>
       </div>
 
-      <button
+      <button data-tour="fd.plan.auto"
         type="button"
-        class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200"
+        class="rounded-lg bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100"
         @click="showAutoAssign = true"
       >
         Auto-assign arrivals
       </button>
 
-      <div class="ml-auto flex items-center gap-2">
-        <button
+      <div data-tour="fd.plan.window" class="ml-auto flex items-center gap-2">
+        <button data-tour="fd.plan.back"
           type="button"
           :aria-label="`Back ${dayCount} ${dayCount === 1 ? 'day' : 'days'}`"
-          class="flex h-9 w-9 items-center justify-center rounded-xs bg-white text-ink ring-1 ring-brand-line hover:bg-gray-200"
+          class="flex h-9 w-9 items-center justify-center rounded-lg bg-white text-ink ring-1 ring-brand-line hover:bg-gray-100"
           @click="shiftWindow(-dayCount)"
         >
           <Icon name="chevron-left" />
         </button>
-        <input
+        <input data-tour="fd.plan.start"
           v-model="start"
           type="date"
           aria-label="Start date"
-          class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+          class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
         />
-        <button
+        <button data-tour="fd.plan.forward"
           type="button"
           :aria-label="`Forward ${dayCount} ${dayCount === 1 ? 'day' : 'days'}`"
-          class="flex h-9 w-9 items-center justify-center rounded-xs bg-white text-ink ring-1 ring-brand-line hover:bg-gray-200"
+          class="flex h-9 w-9 items-center justify-center rounded-lg bg-white text-ink ring-1 ring-brand-line hover:bg-gray-100"
           @click="shiftWindow(dayCount)"
         >
           <Icon name="chevron-right" />
@@ -509,15 +531,15 @@ onMounted(load)
     </div>
 
     <!-- Without its bookings every room looks free, so say so above the plan. -->
-    <div v-if="bookingsState === 'error'" class="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-sm bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">
+    <div v-if="bookingsState === 'error'" class="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">
       <p><span class="font-semibold">The bookings did not load, so rooms may look free when they are not.</span> {{ bookingsError }}</p>
-      <button type="button" class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="loadBookings">Try again</button>
+      <button type="button" class="rounded-lg bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="loadBookings">Try again</button>
     </div>
 
-    <div class="mt-6 overflow-x-auto rounded-sm ring-1 ring-brand-line" :aria-busy="!planReady || bookingsState === 'loading'">
+    <div data-tour="fd.plan.chart" class="mt-6 overflow-x-auto rounded-xl ring-1 ring-brand-line" :aria-busy="!planReady || bookingsState === 'loading'">
       <div class="w-max min-w-full">
-        <div class="grid border-b border-brand-line bg-gray-50 text-xs text-muted" :style="gridStyle">
-          <div class="px-3 py-2 font-medium">Room</div>
+        <div data-tour="fd.plan.header" class="grid border-b border-brand-line bg-gray-50 text-xs text-muted" :style="gridStyle">
+          <div class="sticky left-0 z-10 border-r border-brand-line bg-gray-50 px-3 py-2 font-medium">Room</div>
           <div
             v-for="day in days"
             :key="day"
@@ -540,14 +562,16 @@ onMounted(load)
         </div>
 
         <template v-for="group in planReady ? groups : []" :key="group.id">
-          <div class="flex items-center gap-2 border-b border-brand-line bg-gray-50 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-ink/80">
+          <div data-tour="fd.plan.group" class="border-b border-brand-line bg-gray-50 py-2 text-xs font-semibold text-ink/80">
+            <span class="sticky left-3 inline-flex items-center gap-2">
             {{ group.name }}
             <span class="font-normal normal-case tracking-normal text-muted">{{ group.rooms.length }} rooms<template v-if="bookingsState === 'ready'"> · {{ group.inUse }} in use</template></span>
+            </span>
           </div>
 
           <template v-if="inventoryByType.get(group.id) || inventoryLoading">
-            <div class="grid border-b border-brand-line bg-white text-xs" :style="gridStyle">
-              <div class="truncate px-3 py-2 text-muted" :title="`Nightly price before tax${inventoryByType.get(group.id) ? `, ${inventoryByType.get(group.id)!.plan}` : ''}`">
+            <div data-tour="fd.plan.rate" class="grid border-b border-brand-line bg-white text-xs" :style="gridStyle">
+              <div class="sticky left-0 z-10 border-r border-brand-line truncate bg-white px-3 py-2 text-muted" :title="`Nightly price before tax${inventoryByType.get(group.id) ? `, ${inventoryByType.get(group.id)!.plan}` : ''}`">
                 Rate<template v-if="inventoryByType.get(group.id)"> · {{ inventoryByType.get(group.id)!.plan }}</template>
               </div>
               <div
@@ -562,8 +586,8 @@ onMounted(load)
                 <span v-else-if="inventoryLoading" class="loading mx-auto my-0.5 block h-3 w-8 max-w-full" aria-hidden="true" />
               </div>
             </div>
-            <div class="grid border-b border-brand-line bg-amber-50/40 text-xs" :style="gridStyle">
-              <div class="px-3 py-2 text-muted" title="Bookings of this type that still need a room number">Unassigned</div>
+            <div data-tour="fd.plan.unassigned" class="grid border-b border-brand-line bg-amber-50/40 text-xs" :style="gridStyle">
+              <div class="sticky left-0 z-10 border-r border-brand-line bg-amber-50 px-3 py-2 text-muted" title="Bookings of this type that still need a room number">Unassigned</div>
               <div v-for="day in days" :key="day" class="min-h-8 border-l border-brand-line px-1 py-1.5 text-center">
                 <span
                   v-if="(inventoryByType.get(group.id)?.unassigned.get(day) ?? 0) > 0"
@@ -575,15 +599,16 @@ onMounted(load)
             </div>
           </template>
 
-          <div
+          <div data-tour="fd.plan.room"
             v-for="(room, index) in group.rooms"
             :key="room.id"
             class="relative grid border-b border-brand-line last:border-0"
             :style="gridStyle"
           >
-            <div class="flex items-center gap-2 px-3 py-3">
+            <!-- Stays in view when the days scroll sideways, so a bar can always be traced to its room. -->
+            <div class="sticky left-0 z-10 border-r border-brand-line flex items-center gap-2 bg-white px-3 py-3">
               <span class="font-semibold text-ink">Room {{ room.room_number }}</span>
-              <span class="text-xs uppercase tracking-wide text-muted">{{ room.housekeeping_status ?? '—' }}</span>
+              <span class="text-xs text-muted">{{ room.housekeeping_status ?? '—' }}</span>
             </div>
             <div
               v-for="day in days"
@@ -593,10 +618,10 @@ onMounted(load)
             />
 
             <div class="pointer-events-none absolute inset-y-0 left-[11rem] right-0">
-              <div
+              <div data-tour="fd.plan.block"
                 v-for="block in blocksFor(room)"
                 :key="`block-${block.id}`"
-                class="blocked pointer-events-auto absolute top-1/2 flex h-8 -translate-y-1/2 items-center overflow-hidden rounded-xs px-2 text-xs font-medium text-ink ring-1 ring-gray-400"
+                class="blocked pointer-events-auto absolute top-1/2 flex h-8 -translate-y-1/2 items-center overflow-hidden rounded-md px-2 text-xs font-medium text-ink ring-1 ring-gray-400"
                 :style="barStyle(block.from, addDays(block.to, 1))"
                 :title="blockTitle(block)"
               >
@@ -604,11 +629,11 @@ onMounted(load)
               </div>
               <!-- Until the bookings are in, a room must not look free. -->
               <span v-if="bookingsState === 'loading' && !blocksFor(room).length" class="loading absolute top-1/2 h-8 -translate-y-1/2" :style="loadingBar(index + 1)" aria-hidden="true" />
-              <button
+              <button data-tour="fd.plan.booking"
                 v-for="booking in bookingsFor(room)"
                 :key="booking.id"
                 type="button"
-                class="pointer-events-auto absolute top-1/2 flex h-8 -translate-y-1/2 items-center overflow-hidden rounded-xs px-2 text-left text-xs font-medium shadow-sm ring-1 ring-black/5 hover:brightness-110"
+                class="pointer-events-auto absolute top-1/2 flex h-8 -translate-y-1/2 items-center overflow-hidden rounded-md px-2 text-left text-xs font-medium shadow-sm ring-1 ring-black/5 hover:brightness-110"
                 :class="barClass(booking.status)"
                 :style="barStyle(booking.arrival, stayEnd(booking))"
                 :title="`${booking.guest} · ${booking.ref}${isUnconfirmed(booking.status) ? ` · ${booking.status}` : ''}`"
@@ -623,13 +648,13 @@ onMounted(load)
         <div v-if="roomsState === 'error'" class="px-6 py-14 text-center text-sm" role="alert">
           <p class="font-semibold text-rose-800">The rooms did not load.</p>
           <p class="mt-1 text-muted">{{ roomsError }}</p>
-          <button type="button" class="mt-4 rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="loadRooms">Try again</button>
+          <button type="button" class="mt-4 rounded-lg bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-brand-soft" @click="loadRooms">Try again</button>
         </div>
         <p v-else-if="planReady && !rooms.length" class="px-6 py-12 text-center text-sm text-muted">No rooms yet. Add them under Hotel configuration → Rooms.</p>
       </div>
     </div>
 
-    <div class="mt-4 flex flex-wrap items-center gap-4 text-xs text-muted">
+    <div data-tour="fd.plan.legend" class="mt-4 flex flex-wrap items-center gap-4 text-xs text-muted">
       <span class="inline-flex items-center gap-2"><span class="h-3 w-3 rounded bg-brand" /> Confirmed</span>
       <span class="inline-flex items-center gap-2"><span class="h-3 w-3 rounded bg-amber-100 ring-1 ring-amber-300" /> Not confirmed</span>
       <span class="inline-flex items-center gap-2"><span class="h-3 w-3 rounded bg-emerald-700" /> Checked in</span>
@@ -642,9 +667,11 @@ onMounted(load)
   </section>
 
   <div v-if="showAutoAssign" class="fixed inset-0 z-30 bg-ink/40" aria-hidden="true" />
-  <aside
+  <aside data-tour="fd.plan.auto.panel"
     v-if="showAutoAssign"
-    class="fixed inset-y-0 right-0 z-40 flex w-full max-w-sm flex-col bg-white shadow-2xl ring-1 ring-brand-line"
+    ref="autoAssignEl"
+    tabindex="-1"
+    class="fixed inset-y-0 right-0 z-40 flex w-full max-w-sm flex-col bg-white shadow-2xl ring-1 ring-brand-line outline-none"
     role="dialog"
     aria-labelledby="auto-assign-title"
     @keydown.esc="showAutoAssign = false"
@@ -652,12 +679,12 @@ onMounted(load)
     <header class="flex items-start justify-between gap-4 border-b border-brand-line px-6 py-4">
       <div>
         <h2 id="auto-assign-title" class="text-lg font-semibold text-ink">Auto-assign arrivals</h2>
-        <p class="mt-1 text-sm text-muted">Suggested room plan for {{ start }}</p>
+        <p class="mt-1 text-sm text-muted">Suggested room plan for {{ shortDate(start) }}</p>
       </div>
       <button
         type="button"
         aria-label="Close"
-        class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
+        class="flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-gray-100 hover:text-ink"
         @click="showAutoAssign = false"
       >
         <Icon name="xmark" />
@@ -665,14 +692,17 @@ onMounted(load)
     </header>
 
     <div class="flex-1 overflow-y-auto p-6">
-      <Alert :message="error" class="mb-4" />
+      <Alert class="rounded-lg!" :message="panelError" />
       <div v-if="anyLoading" class="flex justify-center py-10">
         <Spinner />
       </div>
       <template v-else-if="arrivalPlan.length">
         <ul class="divide-y divide-brand-line">
           <li v-for="item in arrivalPlan" :key="item.booking.id" class="py-3 text-sm">
-            <p class="font-semibold text-ink">{{ item.booking.guest }}</p>
+            <p class="flex flex-wrap items-center gap-2 font-semibold text-ink">
+              {{ item.booking.guest }}
+              <span v-if="isOverdue(item.booking)" class="rounded-full bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700 ring-1 ring-red-200">Overdue · {{ shortDate(item.booking.arrival) }}</span>
+            </p>
             <p class="mt-1 text-muted">{{ item.booking.ref }} · {{ item.typeName }}</p>
             <p class="mt-1" :class="item.room ? 'text-ink' : 'text-red-700'">
               {{ item.room ? `Suggested: Room ${item.room.room_number}` : 'No free room of this type' }}
@@ -683,14 +713,14 @@ onMounted(load)
           </li>
         </ul>
         <p class="mt-4 text-xs text-muted">
-          Rooms are matched to each guest's type and preferences. Assigning places them now; "Review" flags a choice worth a second look.
+          Each guest gets a free room of the type they booked. Special requests are not checked. "Review" means the room still has to be cleaned.
         </p>
       </template>
 
       <template v-else-if="!unconfirmedArrivals.length">
-        <p class="text-sm text-ink">Every arrival for this day already has a room.</p>
+        <p class="text-sm text-ink">{{ start === businessDate ? 'Every arrival for this day, and every overdue one, already has a room.' : 'Every arrival for this day already has a room.' }}</p>
         <p class="mt-3 text-xs text-muted">
-          Rooms are matched to each guest's type and preferences. Assigning places them now; "Review" flags a choice worth a second look.
+          Each guest gets a free room of the type they booked. Special requests are not checked. "Review" means the room still has to be cleaned.
         </p>
       </template>
 
@@ -699,7 +729,10 @@ onMounted(load)
         <p class="mt-1 text-sm text-muted">Confirm these in Bookings before giving them a room.</p>
         <ul class="mt-2 divide-y divide-brand-line">
           <li v-for="booking in unconfirmedArrivals" :key="booking.id" class="py-3 text-sm">
-            <p class="font-semibold text-ink">{{ booking.guest }}</p>
+            <p class="flex flex-wrap items-center gap-2 font-semibold text-ink">
+              {{ booking.guest }}
+              <span v-if="isOverdue(booking)" class="rounded-full bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700 ring-1 ring-red-200">Overdue · {{ shortDate(booking.arrival) }}</span>
+            </p>
             <p class="mt-1 text-muted">{{ booking.ref }} · {{ booking.room }} · {{ booking.status }}</p>
           </li>
         </ul>
@@ -707,26 +740,28 @@ onMounted(load)
     </div>
 
     <footer class="flex items-center justify-end gap-2 border-t border-brand-line bg-gray-50 px-6 py-4">
-      <button
+      <button data-tour="fd.plan.auto.assign"
         v-if="arrivalPlan.length"
         type="button"
         :disabled="assigning || suggestedAssignments.length === 0"
         :title="suggestedAssignments.length === 0 ? 'No arrival has a free room to suggest' : undefined"
-        class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+        class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
         @click="assignSuggestedRooms"
       >
         {{ assigning ? 'Assigning…' : 'Assign suggested rooms' }}
       </button>
-      <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="showAutoAssign = false">
+      <button data-tour="fd.plan.auto.close" type="button" class="rounded-lg bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="showAutoAssign = false">
         Close
       </button>
     </footer>
   </aside>
 
   <div v-if="selected" class="fixed inset-0 z-30 bg-ink/40" aria-hidden="true" />
-  <aside
+  <aside data-tour="fd.plan.stay"
     v-if="selected"
-    class="fixed inset-y-0 right-0 z-40 flex w-full max-w-sm flex-col bg-white shadow-2xl ring-1 ring-brand-line"
+    ref="stayEl"
+    tabindex="-1"
+    class="fixed inset-y-0 right-0 z-40 flex w-full max-w-sm flex-col bg-white shadow-2xl ring-1 ring-brand-line outline-none"
     role="dialog"
     aria-labelledby="stay-title"
     @keydown.esc="selected = null"
@@ -739,7 +774,7 @@ onMounted(load)
       <button
         type="button"
         aria-label="Close"
-        class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
+        class="flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-gray-100 hover:text-ink"
         @click="selected = null"
       >
         <Icon name="xmark" />
@@ -747,60 +782,60 @@ onMounted(load)
     </header>
 
     <div class="flex-1 space-y-4 overflow-y-auto p-6">
-      <Alert :message="error" />
-      <dl class="grid grid-cols-3 gap-3 rounded-sm bg-gray-50 p-4 text-sm">
+      <Alert class="rounded-lg!" :message="panelError" />
+      <dl data-tour="fd.plan.stay.summary" class="grid grid-cols-3 gap-3 rounded-xl bg-gray-50 p-4 text-sm">
         <div>
           <dt class="text-xs text-muted">Room</dt>
           <dd class="font-semibold text-ink">{{ selected.room }}</dd>
         </div>
         <div>
           <dt class="text-xs text-muted">Check-in</dt>
-          <dd class="font-semibold text-ink">{{ selected.arrival }}</dd>
+          <dd class="font-semibold text-ink">{{ shortDate(selected.arrival) }}</dd>
         </div>
         <div>
           <dt class="text-xs text-muted">Check-out</dt>
-          <dd class="font-semibold text-ink">{{ selected.departure }}</dd>
+          <dd class="font-semibold text-ink">{{ shortDate(selected.departure) }}</dd>
         </div>
       </dl>
 
-      <p v-if="isUnconfirmed(selected.status)" class="rounded-sm bg-amber-50 p-4 text-sm text-amber-900 ring-1 ring-amber-300">
+      <p v-if="isUnconfirmed(selected.status)" class="rounded-xl bg-amber-50 p-4 text-sm text-amber-900 ring-1 ring-amber-300">
         This booking is not confirmed yet. Open it in Bookings to confirm it.
       </p>
 
       <div class="grid grid-cols-2 gap-2">
-        <button
+        <button data-tour="fd.plan.stay.move"
           type="button"
           :disabled="selected.status !== 'Checked In'"
           :title="selected.status !== 'Checked In' ? 'Only a guest who is in house can move rooms' : undefined"
-          class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
+          class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
           @click="moveOpen = true"
         >
           Move room
         </button>
-        <button type="button" disabled title="Changing dates is not built yet" class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50">
+        <button data-tour="fd.plan.stay.dates" type="button" disabled title="Change dates from the booking in Bookings" class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50">
           Change dates
         </button>
       </div>
 
-      <button
+      <button data-tour="fd.plan.stay.checkout"
         type="button"
         disabled
-        title="Check-out is not built yet"
-        class="w-full rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+        title="Check guests out from Guests in Hotel"
+        class="w-full rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
       >
         Check out
       </button>
 
-      <section class="rounded-sm border border-brand-line p-4">
+      <section class="rounded-xl border border-brand-line p-4">
         <h3 class="text-sm font-semibold text-ink">Arrival / departure times</h3>
         <div class="mt-3 grid grid-cols-[1fr_auto_1fr_auto] items-center gap-2 text-sm">
-          <input v-model="arrivalTime" type="time" aria-label="Arrival time" class="rounded-xs bg-white px-3 py-2 text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
+          <input data-tour="fd.plan.stay.arrival" v-model="arrivalTime" type="time" aria-label="Arrival time" class="rounded-lg bg-white px-3 py-2 text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
           <span class="text-muted">to</span>
-          <input v-model="departureTime" type="time" aria-label="Departure time" class="rounded-xs bg-white px-3 py-2 text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
-          <button
+          <input data-tour="fd.plan.stay.departure" v-model="departureTime" type="time" aria-label="Departure time" class="rounded-lg bg-white px-3 py-2 text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
+          <button data-tour="fd.plan.stay.set"
             type="button"
             :disabled="timesSaving"
-            class="rounded-xs bg-white px-3 py-2 text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
+            class="rounded-lg bg-white px-3 py-2 text-ink ring-1 ring-brand-line hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
             @click="saveTimes"
           >
             {{ timesSaving ? 'Saving…' : 'Set' }}
@@ -811,10 +846,10 @@ onMounted(load)
     </div>
 
     <footer class="flex items-center justify-between border-t border-brand-line px-6 py-4">
-      <button type="button" disabled title="Opening reservations is not built yet" class="inline-flex items-center gap-2 text-sm text-brand disabled:cursor-not-allowed disabled:opacity-50">
+      <button data-tour="fd.plan.stay.open" type="button" disabled title="Find this booking in Bookings" class="inline-flex items-center gap-2 text-sm text-brand disabled:cursor-not-allowed disabled:opacity-50">
         Open reservation
       </button>
-      <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="selected = null">
+      <button data-tour="fd.plan.stay.close" type="button" class="rounded-lg bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="selected = null">
         Close
       </button>
     </footer>

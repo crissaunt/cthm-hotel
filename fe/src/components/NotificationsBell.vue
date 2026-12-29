@@ -75,7 +75,8 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
   <div ref="root" class="relative" @keydown.esc="open = false">
     <button
       type="button"
-      class="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white transition hover:bg-white/10 hover:text-white"
+      data-tour="fd.bell"
+      class="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted transition hover:bg-gray-100 hover:text-ink"
       :title="count ? `${count} overdue` : 'Notifications'"
       :aria-label="count ? `Notifications, ${count} overdue` : 'Notifications'"
       :aria-expanded="open"
@@ -96,7 +97,8 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
       v-if="open"
       role="dialog"
       aria-label="Notifications"
-      class="absolute right-0 z-50 mt-2 w-80 rounded-sm bg-white p-4 text-sm text-ink shadow-lg ring-1 ring-brand-line"
+      data-tour="fd.bell.panel"
+      class="absolute right-0 z-50 mt-2 w-80 rounded-xl bg-white p-4 text-sm text-ink shadow-lg ring-1 ring-brand-line"
     >
       <p class="font-semibold">Needs attention today</p>
       <p v-if="failed" class="mt-3 text-muted">Notifications could not be loaded.</p>

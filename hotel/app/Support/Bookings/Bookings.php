@@ -169,16 +169,16 @@ class Bookings
     {
         DB::table('reservation_night_rates')->where('reservation_id', $reservationId)->delete();
 
-        foreach ($quote['lines'] as $index => $line) {
-            DB::table('reservation_night_rates')->insert([
-                'reservation_id' => $reservationId,
-                'idx' => $index,
-                'stay_date' => $line['date'],
-                'rate' => $line['rate'],
-                'gst_rate' => $quote['tax_percent'],
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-        }
+        $now = now();
+
+        DB::table('reservation_night_rates')->insert(array_map(fn (array $line, int $index): array => [
+            'reservation_id' => $reservationId,
+            'idx' => $index,
+            'stay_date' => $line['date'],
+            'rate' => $line['rate'],
+            'gst_rate' => $quote['tax_percent'],
+            'created_at' => $now,
+            'updated_at' => $now,
+        ], $quote['lines'], array_keys($quote['lines'])));
     }
 }

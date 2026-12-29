@@ -50,6 +50,7 @@ class ConfigController extends Controller
     {
         $definition = ConfigRegistry::get($resource);
         $validated = $definition->withDefaults($request->validate($definition->rules($property, null)), creating: true);
+        $definition->assertValid($validated);
 
         try {
             $record = DB::transaction(function () use ($definition, $property, $validated): Model {
@@ -83,6 +84,7 @@ class ConfigController extends Controller
         $model = $definition->find($property, $record);
         $validated = $definition->withDefaults($request->validate($definition->rules($property, $model)), creating: false);
         $before = $definition->serialize($model);
+        $definition->assertValid([...$before, ...$validated]);
 
         try {
             DB::transaction(function () use ($definition, $model, $validated): void {

@@ -373,3 +373,35 @@ it('needs a name for every adult in a room and keeps the others as stay occupant
         ->assertJsonPath('data.rooming.0.guest', 'Ananya Das')
         ->assertJsonPath('data.rooming.0.others', ['Ravi Das']);
 });
+
+it('accepts a quotation that expires before the group arrives, but not one that has already expired', function () {
+    Sanctum::actingAs($this->desk);
+    $url = "/api/properties/{$this->hotel->id}/group-bookings/quotations";
+    $quote = ['arrival' => '2026-12-20', 'departure' => '2026-12-22'] + groupPayload($this->type->id, ['Ananya Das']);
+
+    $id = $this->postJson($url, $quote + ['valid_until' => '2026-12-15'])->assertCreated()->json('data.id');
+    $this->getJson("/api/properties/{$this->hotel->id}/group-bookings/{$id}")->assertJsonPath('data.valid_until', '2026-12-15');
+
+    $this->postJson($url, $quote + ['valid_until' => '2026-12-11'])->assertCreated();
+    $this->postJson($url, $quote + ['valid_until' => '2026-12-10'])->assertUnprocessable()->assertJsonValidationErrors('valid_until');
+});
+
+it('refuses a group whose arrival date has passed', function (string $path) {
+    Sanctum::actingAs($this->desk);
+
+    $this->postJson("/api/properties/{$this->hotel->id}/group-bookings{$path}", ['arrival' => '2026-12-10'] + groupPayload($this->type->id, ['Ananya Das']))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('arrival');
+
+    expect(DB::table('group_bookings')->count())->toBe(0);
+})->with(['booking' => '', 'quotation' => '/quotations']);
+
+it('refuses to book a quotation once its arrival date has passed', function () {
+    Sanctum::actingAs($this->desk);
+    $id = $this->postJson("/api/properties/{$this->hotel->id}/group-bookings/quotations", groupPayload($this->type->id, ['Ananya Das']))->assertCreated()->json('data.id');
+    DB::table('properties')->where('id', $this->hotel->id)->update(['business_date' => '2026-12-12']);
+
+    $this->postJson("/api/properties/{$this->hotel->id}/group-bookings/{$id}/book")->assertUnprocessable()->assertJsonValidationErrors('arrival');
+
+    expect(DB::table('group_bookings')->where('id', $id)->value('status'))->toBe('Quoted');
+});

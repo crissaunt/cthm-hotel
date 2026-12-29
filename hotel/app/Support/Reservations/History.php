@@ -23,7 +23,32 @@ final class History
      */
     public function record(Property $property, int $reservationId, string $action, ?object $before, ?object $after, array $details = []): int
     {
-        return (int) DB::table('reservation_changes')->insertGetId([
+        return (int) DB::table('reservation_changes')->insertGetId(self::row($property, $reservationId, $action, $before, $after, $details));
+    }
+
+    /**
+     * Records the same kind of change on several bookings at once.
+     *
+     * @param  array<int, array<string, mixed>>  $detailsById  reservation id => details, as record() takes them
+     */
+    public function recordMany(Property $property, string $action, array $detailsById): void
+    {
+        $rows = [];
+
+        foreach ($detailsById as $reservationId => $details) {
+            $rows[] = self::row($property, $reservationId, $action, null, null, $details);
+        }
+
+        DB::table('reservation_changes')->insert($rows);
+    }
+
+    /**
+     * @param  array<string, mixed>  $details
+     * @return array<string, mixed>
+     */
+    private static function row(Property $property, int $reservationId, string $action, ?object $before, ?object $after, array $details): array
+    {
+        return [
             'property_id' => $property->getKey(),
             'reservation_id' => $reservationId,
             'action' => $action,
@@ -36,7 +61,7 @@ final class History
             'related' => isset($details['related']) ? json_encode($details['related']) : null,
             'user_id' => $details['user_id'] ?? null,
             'created_at' => now(),
-        ]);
+        ];
     }
 
     /**

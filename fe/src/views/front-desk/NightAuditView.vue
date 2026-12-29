@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageTutorialButton from '@/components/PageTutorialButton.vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, errorMessage } from '@/lib/api'
@@ -326,17 +327,17 @@ onMounted(() => {
 </script>
 
 <template>
-  <Alert :message="error" />
+  <Alert class="rounded-lg!" :message="error" />
 
   <!-- Close the day for one property -->
   <template v-if="selectedId !== null">
-    <button type="button" class="mb-4 inline-flex items-center gap-2 text-sm text-muted hover:text-ink" @click="closeAudit">
-      <Icon name="chevron-left" /> Night Audit
+    <button data-tour="fd.audit.back" type="button" class="mb-4 inline-flex items-center gap-2 text-sm text-muted hover:text-ink" @click="closeAudit">
+      <Icon name="chevron-left" /> End of Day
     </button>
 
     <div class="flex flex-wrap items-start justify-between gap-4">
       <div>
-        <h1 class="font-semibold text-ink">
+        <h1 class="text-2xl font-semibold tracking-tight text-ink">
           {{ closeResult ? `${formatDate(closeResult.closed_date)} closed` : `Close ${formatDate(detail?.business_date)}` }}
         </h1>
         <p class="mt-1 text-sm text-muted">{{ selectedProperty?.property_name }}</p>
@@ -348,11 +349,11 @@ onMounted(() => {
         >
           <Icon name="triangle-exclamation" /> {{ detail.summary.blocking_categories }} to resolve
         </span>
-        <button
+        <button data-tour="fd.audit.close"
           type="button"
           :disabled="!canCloseNow"
           :title="!canClose ? 'You need permission to run the night audit' : detail && !detail.can_close ? 'Resolve the checks below first' : undefined"
-          class="inline-flex items-center gap-2 rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+          class="inline-flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
           @click="requestClose"
         >
           <Icon name="moon" /> {{ closing ? 'Closing…' : `Close ${formatDate(detail?.business_date)}` }}
@@ -360,11 +361,11 @@ onMounted(() => {
       </div>
     </div>
 
-    <p v-if="!canClose && !closeResult" class="mt-4 rounded-xs bg-amber-50 p-3 text-sm text-amber-800 ring-1 ring-amber-200">
+    <p v-if="!canClose && !closeResult" class="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800 ring-1 ring-amber-200">
       You can review these checks, but closing the day needs the night audit permission. Ask a manager to close it.
     </p>
 
-    <section v-if="detail && !closeResult" class="mt-6 rounded-sm bg-white p-4 ring-1 ring-brand-line">
+    <section data-tour="fd.audit.timing" v-if="detail && !closeResult" class="mt-6 rounded-xl bg-white p-4 ring-1 ring-brand-line">
       <dl class="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
         <div>
           <dt class="text-xs text-muted">Business date</dt>
@@ -386,25 +387,25 @@ onMounted(() => {
       <p
         v-for="message in detail.timing.warnings"
         :key="message"
-        class="mt-3 rounded-xs bg-amber-50 p-3 text-sm text-amber-800 ring-1 ring-amber-200"
+        class="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800 ring-1 ring-amber-200"
       >
         {{ message }}
       </p>
     </section>
 
-    <section v-if="closeResult" class="mt-6 rounded-sm bg-emerald-50 p-4 text-sm text-emerald-800 ring-1 ring-emerald-200">
+    <section v-if="closeResult" class="mt-6 rounded-xl bg-emerald-50 p-4 text-sm text-emerald-800 ring-1 ring-emerald-200">
       Posted {{ closeResult.room_nights }} room {{ closeResult.room_nights === 1 ? 'night' : 'nights' }}
       ({{ money(closeResult.room_nights_total) }}). The business date is now {{ formatDate(closeResult.next_business_date) }}.
     </section>
 
-    <section v-if="closeResult" class="mt-4 rounded-sm bg-white p-6 ring-1 ring-brand-line">
+    <section v-if="closeResult" class="mt-4 rounded-xl bg-white p-5 ring-1 ring-brand-line">
       <div class="flex flex-wrap items-baseline justify-between gap-4">
-        <h2 class="text-sm font-semibold text-ink">Journal for {{ formatDate(closeResult.closed_date) }}</h2>
+        <h2 class="text-lg font-semibold text-ink">Journal for {{ formatDate(closeResult.closed_date) }}</h2>
         <span class="text-xs text-muted">Charges and payments posted on this date</span>
       </div>
       <div class="mt-4 overflow-x-auto">
         <table class="w-full min-w-[40rem] text-left text-sm">
-          <thead class="text-xs uppercase tracking-wider text-muted">
+          <thead class="text-xs text-muted">
             <tr class="border-b border-brand-line">
               <th scope="col" class="px-3 py-2 font-medium">Time</th>
               <th scope="col" class="px-3 py-2 font-medium">Room</th>
@@ -449,10 +450,10 @@ onMounted(() => {
         aria-modal="true"
         aria-labelledby="early-close-title"
         tabindex="-1"
-        class="fixed left-1/2 top-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-sm bg-white p-6 shadow-lg ring-1 ring-brand-line focus:outline-none"
+        class="fixed left-1/2 top-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-xl bg-white p-5 shadow-lg ring-1 ring-brand-line focus:outline-none"
         @keydown.esc="earlyConfirmOpen = false"
       >
-        <h2 id="early-close-title" class="text-base font-semibold text-ink">Close before the recommended audit time?</h2>
+        <h2 id="early-close-title" class="text-lg font-semibold text-ink">Close before the recommended audit time?</h2>
         <p class="mt-2 text-sm text-muted">
           It is {{ formatTime(detail.timing.current_time, detail.timing.timezone) }}. The recommended audit time is
           {{ formatTime(detail.timing.recommended_at, detail.timing.timezone) }}. Closing now posts the room nights for
@@ -463,13 +464,13 @@ onMounted(() => {
           I understand this is before the recommended audit time and I want to close the day anyway.
         </label>
         <div class="mt-6 flex justify-end gap-2">
-          <button type="button" class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="earlyConfirmOpen = false">
+          <button type="button" class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="earlyConfirmOpen = false">
             Keep the day open
           </button>
           <button
             type="button"
             :disabled="!earlyAcknowledged || closing"
-            class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+            class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
             @click="closeDay"
           >
             Close {{ formatDate(detail.business_date) }}
@@ -480,15 +481,15 @@ onMounted(() => {
 
     <p v-if="loadingDetail && !detail" class="mt-6 text-sm text-muted">Loading checks…</p>
 
-    <section v-if="detailError" class="mt-6 rounded-sm bg-rose-50 p-4 text-sm text-rose-800 ring-1 ring-rose-200">
+    <section v-if="detailError" class="mt-6 rounded-xl bg-rose-50 p-4 text-sm text-rose-800 ring-1 ring-rose-200">
       <p>The checks could not be loaded, so the night cannot be closed. {{ detailError }}</p>
-      <button type="button" class="mt-3 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="loadDetail">
+      <button type="button" class="mt-3 rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="loadDetail">
         Try again
       </button>
     </section>
 
     <template v-if="detail && !closeResult">
-      <section class="mt-6 rounded-sm bg-white p-6 ring-1 ring-brand-line">
+      <section data-tour="fd.audit.summary" class="mt-6 rounded-xl bg-white p-5 ring-1 ring-brand-line">
         <div class="flex flex-wrap items-baseline justify-between gap-2 text-sm">
           <span class="font-semibold text-ink">
             {{ detail.can_close ? 'Nothing blocks the close' : `${detail.summary.blocking_categories} check(s) block the close` }}
@@ -499,11 +500,11 @@ onMounted(() => {
         </div>
       </section>
 
-      <section v-for="group in groups" :key="group.department" class="mt-8">
-        <h2 class="text-sm font-semibold text-ink">{{ group.department }}</h2>
+      <section data-tour="fd.audit.group" v-for="group in groups" :key="group.department" class="mt-8">
+        <h2 class="text-lg font-semibold text-ink">{{ group.department }}</h2>
 
         <div class="mt-3 space-y-3">
-          <article v-for="check in group.checks" :key="check.key" class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
+          <article data-tour="fd.audit.check" v-for="check in group.checks" :key="check.key" class="rounded-xl bg-white p-5 ring-1 ring-brand-line">
             <div class="flex items-center justify-between gap-4">
               <h3 class="text-sm font-semibold text-ink">{{ check.label }}</h3>
               <span :class="['shrink-0 rounded-full px-2 py-1 text-xs font-medium ring-1', badgeClass[check.severity]]">
@@ -522,20 +523,20 @@ onMounted(() => {
                   <p class="text-xs text-muted">{{ [item.ref, item.room, item.issue].filter(Boolean).join(' · ') }}</p>
                 </div>
                 <div v-if="check.key === 'arrivals' && item.id !== undefined" class="flex shrink-0 items-center gap-2">
-                  <button
+                  <button data-tour="fd.audit.checkin"
                     type="button"
                     :disabled="busyAction !== null || !canClose"
                     :title="!canClose ? 'You need permission to change arrivals' : undefined"
-                    class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
+                    class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
                     @click="arrivalAction('check-in', item)"
                   >
                     Check in
                   </button>
-                  <button
+                  <button data-tour="fd.audit.noshow"
                     type="button"
                     :disabled="busyAction !== null || !canClose"
                     :title="!canClose ? 'You need permission to change arrivals' : undefined"
-                    class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
+                    class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
                     @click="arrivalAction('no-show', item)"
                   >
                     Mark no-show
@@ -543,7 +544,7 @@ onMounted(() => {
                 </div>
                 <div
                   v-if="check.key === 'arrivals' && noShowConfirm && noShowConfirm.item.id === item.id"
-                  class="basis-full rounded-xs bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-amber-200"
+                  class="basis-full rounded-lg bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-amber-200"
                 >
                   <p>{{ noShowConfirm.quote.rule }}</p>
                   <p class="mt-1 font-semibold">
@@ -553,11 +554,11 @@ onMounted(() => {
                   <p v-if="noShowConfirm.quote.still_owed > 0" class="mt-1 text-xs">The guest will owe {{ auditMoney(noShowConfirm.quote.still_owed) }}; the bill stays open.</p>
                   <p v-if="noShowConfirm.quote.refund_due > 0" class="mt-1 text-xs">{{ auditMoney(noShowConfirm.quote.refund_due) }} will be owed back; nothing is refunded automatically.</p>
                   <div class="mt-2 flex justify-end gap-2">
-                    <button type="button" class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line" @click="noShowConfirm = null">Keep arrival</button>
+                    <button type="button" class="rounded-lg bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line" @click="noShowConfirm = null">Keep arrival</button>
                     <button
                       type="button"
                       :disabled="busyAction !== null"
-                      class="rounded-xs bg-red-700 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50"
+                      class="rounded-lg bg-red-700 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50"
                       @click="confirmNoShow"
                     >
                       Mark no-show and charge
@@ -568,10 +569,10 @@ onMounted(() => {
             </ul>
             <p v-if="check.count > check.items.length" class="mt-3 text-xs text-muted">Showing {{ check.items.length }} of {{ check.count }}.</p>
 
-            <RouterLink
+            <RouterLink data-tour="fd.audit.resolve"
               v-if="check.resolve?.route && (check.severity === 'blocker' || check.severity === 'warning')"
               :to="check.resolve.route"
-              class="mt-4 inline-flex rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:ring-brand"
+              class="mt-4 inline-flex rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:ring-brand"
             >
               {{ check.resolve.label }}
             </RouterLink>
@@ -579,10 +580,10 @@ onMounted(() => {
         </div>
       </section>
 
-      <section class="mt-8 rounded-sm bg-white p-6 ring-1 ring-brand-line">
-        <h2 class="text-sm font-semibold text-ink">Notes for the manager</h2>
+      <section class="mt-8 rounded-xl bg-white p-5 ring-1 ring-brand-line">
+        <h2 data-tour="fd.audit.notes" class="text-lg font-semibold text-ink">Notes for the manager</h2>
         <p class="mt-1 text-xs text-muted">Weather, incidents, hand-over. They print on the audit pack.</p>
-        <textarea disabled rows="4" class="mt-4 w-full rounded-xs bg-gray-50 px-3 py-2 text-sm text-ink ring-1 ring-brand-line" />
+        <textarea disabled rows="4" class="mt-4 w-full rounded-lg bg-gray-50 px-3 py-2 text-sm text-ink ring-1 ring-brand-line" />
         <p class="mt-2 text-xs text-muted">Saving notes is not built yet.</p>
       </section>
     </template>
@@ -590,15 +591,18 @@ onMounted(() => {
 
   <!-- Property list -->
   <template v-else>
-    <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-      <h1 class="font-semibold text-ink">Night Audit</h1>
+    <section class="rounded-xl bg-white p-5 ring-1 ring-brand-line">
+      <div class="flex flex-wrap items-center gap-3">
+        <h1 class="text-2xl font-semibold tracking-tight text-ink">End of Day</h1>
+        <PageTutorialButton lesson="fd-night-audit" />
+      </div>
       <p class="mt-1 text-sm text-muted">Close each property's business date. Nothing closes on its own: a manager or front desk closes the day from here.</p>
 
       <div class="mt-6 grid gap-4 md:grid-cols-2">
-        <article
+        <article data-tour="fd.audit.card"
           v-for="audit in audits"
           :key="audit.id"
-          class="cursor-pointer rounded-sm p-6 ring-1 ring-brand-line hover:ring-brand"
+          class="cursor-pointer rounded-xl p-6 ring-1 ring-brand-line hover:ring-brand"
           role="button"
           tabindex="0"
           @click="openAudit(audit)"
@@ -606,7 +610,7 @@ onMounted(() => {
         >
           <div class="flex items-start justify-between gap-4">
             <div>
-              <h2 class="text-sm font-semibold text-ink">{{ audit.name }}</h2>
+              <h2 class="text-lg font-semibold text-ink">{{ audit.name }}</h2>
               <p class="mt-1 text-xs text-muted">
                 <template v-if="audit.checks">Business date {{ formatDate(audit.checks.business_date) }}</template>
                 <template v-else-if="audit.error">{{ audit.error }}</template>
@@ -627,30 +631,30 @@ onMounted(() => {
             </span>
           </div>
 
-          <div v-if="audit.checks" class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div class="rounded-xs p-3 ring-1 ring-brand-line">
-              <p class="text-xs font-semibold uppercase tracking-wide text-muted">Arrivals pending</p>
+          <div data-tour="fd.audit.counts" v-if="audit.checks" class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div class="rounded-lg p-3 ring-1 ring-brand-line">
+              <p class="text-xs font-semibold text-muted">Arrivals pending</p>
               <p class="mt-1 font-semibold text-ink">{{ countOf(audit.checks, 'arrivals') }}</p>
             </div>
-            <div class="rounded-xs p-3 ring-1 ring-brand-line">
-              <p class="text-xs font-semibold uppercase tracking-wide text-muted">Departures pending</p>
+            <div class="rounded-lg p-3 ring-1 ring-brand-line">
+              <p class="text-xs font-semibold text-muted">Departures pending</p>
               <p class="mt-1 font-semibold" :class="countOf(audit.checks, 'departures') ? 'text-rose-600' : 'text-ink'">
                 {{ countOf(audit.checks, 'departures') }}
               </p>
             </div>
-            <div class="rounded-xs p-3 ring-1 ring-brand-line">
-              <p class="text-xs font-semibold uppercase tracking-wide text-muted">Open F&amp;B checks</p>
+            <div class="rounded-lg p-3 ring-1 ring-brand-line">
+              <p class="text-xs font-semibold text-muted">Open F&amp;B checks</p>
               <p class="mt-1 font-semibold text-ink">{{ countOf(audit.checks, 'fb_checks') }}</p>
             </div>
-            <div class="rounded-xs p-3 ring-1 ring-brand-line">
-              <p class="text-xs font-semibold uppercase tracking-wide text-muted">Warnings</p>
+            <div class="rounded-lg p-3 ring-1 ring-brand-line">
+              <p class="text-xs font-semibold text-muted">Warnings</p>
               <p class="mt-1 font-semibold text-ink">{{ audit.checks.summary.warnings }}</p>
             </div>
           </div>
 
           <div class="mt-4 flex items-center justify-between gap-3">
             <p class="text-xs text-muted">{{ audit.checks ? 'Checks read from the records' : 'Checks unavailable' }}</p>
-            <span class="inline-flex items-center gap-2 rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white">
+            <span class="inline-flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark">
               <Icon name="moon" /> {{ audit.checks && audit.checks.summary.blocking_categories > 0 ? 'Review and close' : 'Close the day' }}
             </span>
           </div>
@@ -662,22 +666,22 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="mt-6 rounded-sm bg-white p-6 ring-1 ring-brand-line">
+    <section class="mt-6 rounded-xl bg-white p-5 ring-1 ring-brand-line">
       <div class="flex flex-wrap items-center justify-between gap-4">
-        <h2 class="text-sm font-semibold text-ink">Audit history</h2>
+        <h2 data-tour="fd.audit.history" class="text-lg font-semibold text-ink">Audit history</h2>
         <div class="flex flex-wrap items-center gap-2 text-sm text-muted">
-          <select disabled title="Audit history is not built yet" class="rounded-xs bg-gray-50 px-3 py-2 text-ink ring-1 ring-brand-line disabled:cursor-not-allowed">
+          <select disabled title="Audit history is not built yet" class="rounded-lg bg-gray-50 px-3 py-2 text-ink ring-1 ring-brand-line disabled:cursor-not-allowed">
             <option v-for="audit in audits" :key="audit.id">{{ audit.name }}</option>
           </select>
           <span>From</span>
-          <input type="date" disabled class="rounded-xs bg-gray-50 px-3 py-2 text-ink ring-1 ring-brand-line disabled:cursor-not-allowed" />
+          <input type="date" disabled class="rounded-lg bg-gray-50 px-3 py-2 text-ink ring-1 ring-brand-line disabled:cursor-not-allowed" />
           <span>To</span>
-          <input type="date" disabled class="rounded-xs bg-gray-50 px-3 py-2 text-ink ring-1 ring-brand-line disabled:cursor-not-allowed" />
+          <input type="date" disabled class="rounded-lg bg-gray-50 px-3 py-2 text-ink ring-1 ring-brand-line disabled:cursor-not-allowed" />
           <button
             type="button"
             disabled
             title="Export is not built yet"
-            class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink/80 ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-60"
+            class="inline-flex items-center gap-2 rounded-lg bg-white px-3 py-2 text-sm text-ink/80 ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-60"
           >
             <Icon name="download" /> Export CSV
           </button>
@@ -685,8 +689,8 @@ onMounted(() => {
       </div>
 
       <div class="mt-6 overflow-x-auto">
-        <table class="w-full min-w-4xl text-left text-sm">
-          <thead class="text-xs uppercase tracking-wider text-muted">
+        <table data-tour="fd.audit.table" class="w-full min-w-4xl text-left text-sm">
+          <thead class="text-xs text-muted">
             <tr class="border-b border-brand-line">
               <th scope="col" class="px-3 py-3 font-medium">Business date</th>
               <th scope="col" class="px-3 py-3 font-medium">Status</th>

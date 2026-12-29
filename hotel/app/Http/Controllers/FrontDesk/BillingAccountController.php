@@ -146,8 +146,15 @@ class BillingAccountController extends Controller
         $column = Payers::ACCOUNTS[$kind]['ledger'];
         $owed = [];
 
-        foreach (DB::table('city_ledger_accounts')->where('property_id', $property->getKey())->whereNotNull($column)->get(['id', $column]) as $account) {
-            $owed[(int) $account->{$column}] = Payers::owedCents((int) $account->id);
+        // Every entry of every account in one read. Added up in centavos, as Payers::owedCents does for one account.
+        $entries = DB::table('city_ledger_entries')
+            ->join('city_ledger_accounts', 'city_ledger_accounts.id', '=', 'city_ledger_entries.account_id')
+            ->where('city_ledger_accounts.property_id', $property->getKey())
+            ->whereNotNull("city_ledger_accounts.{$column}")
+            ->get(["city_ledger_accounts.{$column} as holder", 'city_ledger_entries.debit', 'city_ledger_entries.credit']);
+
+        foreach ($entries as $entry) {
+            $owed[(int) $entry->holder] = ($owed[(int) $entry->holder] ?? 0) + Money::cents($entry->debit) - Money::cents($entry->credit);
         }
 
         return $owed;

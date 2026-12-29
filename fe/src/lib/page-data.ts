@@ -98,6 +98,11 @@ function keep(key: string, body: string, asOwner: string) {
   }
 }
 
+/** Keeps an answer the server already gave with another request, so a page that reads the address shows it at once. */
+export function keepPage(url: string, body: unknown, params: Params = {}) {
+  keep(keyOf(url, params), JSON.stringify(body), owner())
+}
+
 /** Forgets every kept answer. Called at sign-in and sign-out. */
 export function forgetPages() {
   kept.clear()

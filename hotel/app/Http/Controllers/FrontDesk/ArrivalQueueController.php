@@ -7,13 +7,14 @@ use App\Models\Property;
 use App\Support\ArrivalQueue;
 use App\Support\Audit\AuditLogger;
 use App\Support\BusinessDate;
-use App\Support\RoomOccupancy;
 use App\Support\RoomReadiness;
+use App\Support\RoomSchedule;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -40,10 +41,14 @@ class ArrivalQueueController extends Controller
         $rows = ArrivalQueue::openQueue($property)->get();
         $queue = ArrivalQueue::describe($rows);
 
+        $others = $this->otherReadyRooms(
+            $property,
+            $rows->filter(fn (object $row, int $index): bool => $queue[$index]['room_state'] !== 'ready'),
+            $businessDate,
+        );
+
         foreach ($queue as $index => $entry) {
-            $queue[$index]['other_ready_rooms'] = $entry['room_state'] === 'ready'
-                ? []
-                : $this->otherReadyRooms($property, $rows[$index], $businessDate);
+            $queue[$index]['other_ready_rooms'] = $others[$entry['id']] ?? [];
         }
 
         $expected = ArrivalQueue::stays($property)
@@ -54,6 +59,7 @@ class ArrivalQueueController extends Controller
                 ->orWhereNotNull('reservations.queue_ended_at'))
             ->orderBy('reservations.eta')
             ->orderBy('reservations.guest_name')
+            ->orderBy('reservations.id')
             ->get()
             ->map(fn (object $row): array => [
                 'id' => (int) $row->id,
@@ -178,29 +184,43 @@ class ArrivalQueueController extends Controller
     }
 
     /**
-     * Rooms of the same type the guest could have now: clean, empty and free for the whole stay.
+     * Ready rooms of the booked type that are free for the whole stay, for each guest whose own room is not ready.
+     * The rooms and what is booked in them are read once for the whole queue.
      *
-     * @return list<array{id: int, number: string}>
+     * @param  Collection<int, object>  $rows
+     * @return array<int, list<array{id: int, number: string}>> by reservation id
      */
-    private function otherReadyRooms(Property $property, object $row, string $businessDate): array
+    private function otherReadyRooms(Property $property, Collection $rows, string $businessDate): array
     {
-        $checkIn = CarbonImmutable::parse($row->check_in_date)->toDateString();
-        $checkOut = CarbonImmutable::parse($row->check_out_date)->toDateString();
+        if ($rows->isEmpty()) {
+            return [];
+        }
 
-        return DB::table('rooms')
+        $rooms = DB::table('rooms')
             ->where('property_id', $property->getKey())
-            ->where('room_type_id', $row->room_type_id)
-            ->when($row->room_id !== null, fn (Builder $query) => $query->where('id', '!=', $row->room_id))
+            ->whereIn('room_type_id', $rows->pluck('room_type_id')->unique()->values())
             ->where(fn (Builder $query) => $query
                 ->whereNull('housekeeping_status')
                 ->orWhereNotIn('housekeeping_status', RoomReadiness::NOT_READY))
             ->orderBy('room_number')
-            ->get(['id', 'room_number'])
-            ->filter(fn (object $room): bool => RoomOccupancy::isFree((int) $room->id, $checkIn, $checkOut, (int) $row->id, $businessDate))
-            ->take(self::MAX_OTHER_ROOMS)
-            ->map(fn (object $room): array => ['id' => (int) $room->id, 'number' => (string) $room->room_number])
-            ->values()
-            ->all();
+            ->get(['id', 'room_number', 'room_type_id']);
+
+        $date = fn (mixed $value): string => CarbonImmutable::parse($value)->toDateString();
+        $schedule = RoomSchedule::load($rooms->pluck('id'), $date($rows->min('check_in_date')), $date($rows->max('check_out_date')));
+        $others = [];
+
+        foreach ($rows as $row) {
+            $others[(int) $row->id] = $rooms
+                ->filter(fn (object $room): bool => (int) $room->room_type_id === (int) $row->room_type_id
+                    && (int) $room->id !== (int) $row->room_id
+                    && $schedule->isFree((int) $room->id, $date($row->check_in_date), $date($row->check_out_date), (int) $row->id, $businessDate))
+                ->take(self::MAX_OTHER_ROOMS)
+                ->map(fn (object $room): array => ['id' => (int) $room->id, 'number' => (string) $room->room_number])
+                ->values()
+                ->all();
+        }
+
+        return $others;
     }
 
     /**

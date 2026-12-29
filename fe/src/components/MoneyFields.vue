@@ -10,7 +10,7 @@ const draft = defineModel<MoneyDraft>({ required: true })
 const needsReference = computed(() => MODES_NEEDING_REFERENCE.includes(draft.value.mode))
 const hasAmount = computed(() => Number(draft.value.amount) > 0)
 
-const inputClass = 'w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line'
+const inputClass = 'w-full rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line'
 </script>
 
 <template>

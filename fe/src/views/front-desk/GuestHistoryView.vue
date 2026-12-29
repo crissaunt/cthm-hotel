@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageTutorialButton from '@/components/PageTutorialButton.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { errorMessage } from '@/lib/api'
@@ -154,10 +155,20 @@ const sorters: Record<Sort, (a: Guest, b: Guest) => number> = {
   name: (a, b) => a.name.localeCompare(b.name),
 }
 
+/** The digits of a phone number without the leading 0 or +63, so spacing and the country code do not matter. */
+function phoneDigits(value: string): string {
+  return value.replace(/\D/g, '').replace(/^(63|0)(?=9)/, '')
+}
+
 const found = computed(() => {
   const term = search.value.trim().toLowerCase()
   if (!term) return guestList.value
-  return guestList.value.filter((guest) => [guest.name, guest.phone ?? '', guest.email ?? ''].some((field) => field.toLowerCase().includes(term)))
+  const digits = /^[\d\s()+-]+$/.test(term) ? phoneDigits(term) : ''
+  return guestList.value.filter(
+    (guest) =>
+      [guest.name, guest.phone ?? '', guest.email ?? ''].some((field) => field.toLowerCase().includes(term)) ||
+      (digits !== '' && phoneDigits(guest.phone ?? '').includes(digits)),
+  )
 })
 
 const tabs = computed(() => TABS.map((item) => ({ ...item, count: found.value.filter(item.match).length })))
@@ -250,30 +261,30 @@ onMounted(load)
 </script>
 
 <template>
-  <Alert :message="error" />
+  <Alert class="rounded-lg!" :message="error" />
 
   <!-- One guest -->
   <template v-if="selectedKey">
-    <button type="button" class="mb-3 inline-flex items-center gap-2 rounded-xs text-sm text-muted hover:text-brand" @click="closeGuest">
+    <button data-tour="fd.guests.back" type="button" class="mb-3 inline-flex items-center gap-2 rounded-lg text-sm text-muted hover:text-brand" @click="closeGuest">
       <Icon name="chevron-left" /> All guests
     </button>
 
-    <div v-if="!selectedGuest" class="rounded-sm bg-white p-14 text-center text-sm text-muted ring-1 ring-brand-line">
+    <div v-if="!selectedGuest" class="rounded-xl bg-white p-14 text-center text-sm text-muted ring-1 ring-brand-line">
       <div v-if="loading" class="flex justify-center"><Spinner /></div>
       <template v-else-if="loaded">This guest was not found. They may have no bookings left at this hotel.</template>
       <template v-else>The guest could not be loaded.</template>
     </div>
 
     <div v-else class="grid items-start gap-4 lg:grid-cols-[20rem_minmax(0,1fr)]">
-      <section class="min-w-0 rounded-sm bg-white ring-1 ring-brand-line" aria-labelledby="guest-name">
+      <section data-tour="fd.guests.profile" class="min-w-0 rounded-xl bg-white ring-1 ring-brand-line" aria-labelledby="guest-name">
         <div class="p-5">
-          <h1 id="guest-name" class="break-words font-bold text-ink">{{ selectedGuest.name }}</h1>
+          <h1 id="guest-name" class="break-words text-2xl font-semibold tracking-tight text-ink">{{ selectedGuest.name }}</h1>
           <p v-if="selectedGuest.vip || selectedGuest.vip_level" class="mt-1 text-sm text-ink">
             <Icon name="crown" class="mr-1 text-amber-600" />
             {{ selectedGuest.vip_level ? `VIP, ${selectedGuest.vip_level}` : 'VIP' }}
           </p>
 
-          <dl class="mt-4 space-y-2 text-sm">
+          <dl data-tour="fd.guests.contact" class="mt-4 space-y-2 text-sm">
             <div>
               <dt class="text-xs text-muted">Phone</dt>
               <dd class="text-ink">{{ selectedGuest.phone || 'Not recorded' }}</dd>
@@ -288,9 +299,9 @@ onMounted(load)
             </div>
           </dl>
 
-          <button
+          <button data-tour="fd.guests.book"
             type="button"
-            class="mt-5 w-full rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark"
+            class="mt-5 w-full rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark"
             @click="
               openNewBooking({
                 guestName: selectedGuest.name,
@@ -303,7 +314,7 @@ onMounted(load)
           </button>
         </div>
 
-        <div class="border-t border-brand-line p-5">
+        <div data-tour="fd.guests.totals" class="border-t border-brand-line p-5">
           <dl class="space-y-2 text-sm">
             <div class="flex justify-between gap-4">
               <dt class="text-muted">Stays</dt>
@@ -332,9 +343,9 @@ onMounted(load)
         </p>
       </section>
 
-      <section class="min-w-0 rounded-sm bg-white ring-1 ring-brand-line" aria-labelledby="bookings-title">
+      <section data-tour="fd.guests.bookings" class="min-w-0 rounded-xl bg-white ring-1 ring-brand-line" aria-labelledby="bookings-title">
         <header class="border-b border-brand-line px-5 py-4">
-          <h2 id="bookings-title" class="font-semibold text-ink">
+          <h2 id="bookings-title" class="text-lg font-semibold text-ink">
             Bookings <span class="ml-1 font-normal tabular-nums text-muted">{{ selectedGuest.reservations.length }}</span>
           </h2>
         </header>
@@ -343,13 +354,13 @@ onMounted(load)
           <h3 class="px-5 pt-3 text-sm font-semibold text-ink">{{ group.title }}</h3>
           <ul class="divide-y divide-gray-100 pb-1">
             <li v-for="booking in group.bookings" :key="booking.id">
-              <button
+              <button data-tour="fd.guests.booking"
                 type="button"
-                class="flex w-full items-center gap-3 px-5 py-2 text-left hover:bg-gray-200 focus-visible:-outline-offset-2 sm:gap-5"
+                class="flex w-full items-center gap-3 px-5 py-2 text-left hover:bg-gray-100 focus-visible:-outline-offset-2 sm:gap-5"
                 @click="selectedReservationId = booking.id"
               >
                 <span
-                  class="inline-flex h-7 w-24 shrink-0 items-center gap-2 rounded-l-full rounded-r-xs border pl-2.5 pr-2 font-semibold tabular-nums"
+                  class="inline-flex h-7 w-24 shrink-0 items-center gap-2 rounded-l-xl rounded-r-md border pl-2.5 pr-2 font-semibold tabular-nums"
                   :class="[keyStyles[kindOf(booking)], guestCameFor(booking) ? 'text-white' : 'text-ink', booking.room_number ? 'text-sm' : 'text-xs']"
                 >
                   <!-- The hole the key ring goes through. -->
@@ -377,23 +388,26 @@ onMounted(load)
 
   <!-- Guest list -->
   <!-- Exactly as tall as the screen below the header (4rem) and the page padding (2rem). -->
-  <section v-else class="flex flex-col overflow-hidden rounded-sm border border-brand-line bg-white md:h-[calc(100dvh-6rem)]" :aria-busy="loading">
+  <section v-else class="flex flex-col overflow-hidden rounded-xl border border-brand-line bg-white md:h-[calc(100dvh-6rem)]" :aria-busy="loading">
     <div class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 px-6 pb-1 pt-3">
-      <h1 class="font-semibold text-ink">Guests</h1>
+      <div class="flex flex-wrap items-center gap-3">
+        <h1 class="text-2xl font-semibold tracking-tight text-ink">Guests</h1>
+        <PageTutorialButton lesson="fd-guest-history" />
+      </div>
       <div class="flex w-full flex-wrap items-center gap-3 sm:w-auto">
         <div class="relative w-full sm:w-80">
           <Icon name="magnifying-glass" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-          <input
+          <input data-tour="fd.guests.search"
             v-model="search"
             type="search"
             placeholder="Name, phone or email"
             aria-label="Search guests"
-            class="w-full rounded-xs bg-white py-2 pl-10 pr-3 text-sm text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand/30"
+            class="w-full rounded-lg bg-white py-2 pl-10 pr-3 text-sm text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand/30"
           />
         </div>
         <label class="flex items-center gap-2 text-sm text-muted">
           Sort by
-          <select v-model="sort" class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30">
+          <select data-tour="fd.guests.sort" v-model="sort" class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30">
             <option value="value">Lifetime value</option>
             <option value="recent">Latest stay</option>
             <option value="name">Name</option>
@@ -402,8 +416,8 @@ onMounted(load)
       </div>
     </div>
 
-    <div class="flex shrink-0 overflow-x-auto border-b border-brand-line px-2" role="group" aria-label="Guest groups">
-      <button
+    <div data-tour="fd.guests.tabs" class="flex shrink-0 overflow-x-auto border-b border-brand-line px-2" role="group" aria-label="Guest groups">
+      <button :data-tour="`fd.guests.tab.${item.key}`"
         v-for="item in tabs"
         :key="item.key"
         type="button"
@@ -415,7 +429,7 @@ onMounted(load)
         {{ item.label }}
         <span
           v-if="loaded"
-          class="min-w-6 rounded-xs px-1.5 py-0.5 text-center text-xs font-semibold tabular-nums"
+          class="min-w-6 rounded-md px-1.5 py-0.5 text-center text-xs font-semibold tabular-nums"
           :class="item.key === tab ? 'bg-brand-soft text-brand' : 'bg-gray-100 text-muted'"
         >
           {{ item.count }}
@@ -424,7 +438,7 @@ onMounted(load)
     </div>
 
     <div class="fit-table overflow-x-auto transition-opacity" :class="{ 'opacity-60': loading && loaded }">
-      <table class="w-full min-w-[62rem] table-fixed text-left text-sm">
+      <table data-tour="fd.guests.table" class="w-full min-w-[62rem] table-fixed text-left text-sm">
         <thead class="sticky top-0 z-10 bg-white text-xs text-muted">
           <tr class="h-8 border-b border-brand-line">
             <th scope="col" class="pl-6 pr-4 font-semibold">Guest</th>
@@ -438,11 +452,11 @@ onMounted(load)
           <tr
             v-for="guest in pageRows"
             :key="guest.key"
-            class="fit-row cursor-pointer border-b border-gray-100 transition-colors hover:bg-gray-200"
+            class="fit-row cursor-pointer border-b border-brand-line transition-colors hover:bg-gray-100"
             @click="openGuest(guest)"
           >
             <td class="py-1 pl-6 pr-4">
-              <button
+              <button data-tour="fd.guests.name"
                 type="button"
                 class="block max-w-full truncate text-left font-semibold text-ink underline-offset-4 hover:text-brand hover:underline focus-visible:-outline-offset-2"
                 @click.stop="openGuest(guest)"
@@ -464,7 +478,7 @@ onMounted(load)
                 <span
                   v-for="booking in keysOf(guest).shown"
                   :key="booking.id"
-                  class="h-3 w-5 rounded-l-full rounded-r-xs border"
+                  class="h-3 w-5 rounded-l-xl rounded-r-md border"
                   :class="keyStyles[kindOf(booking)]"
                   :title="`${booking.status}, ${shortDate(booking.arrival)} to ${shortDate(booking.departure)}`"
                 />
@@ -498,12 +512,12 @@ onMounted(load)
     </div>
 
     <div v-if="rows.length" class="mt-auto shrink-0 border-t border-brand-line">
-      <ul class="flex flex-wrap gap-x-5 gap-y-1 px-6 py-2 text-xs text-muted" aria-label="What the keys mean">
+      <ul data-tour="fd.guests.legend" class="flex flex-wrap gap-x-5 gap-y-1 px-6 py-2 text-xs text-muted" aria-label="What the keys mean">
         <li v-for="item in keyLegend" :key="item.kind" class="inline-flex items-center gap-2">
-          <span class="h-3 w-5 rounded-l-full rounded-r-xs border" :class="keyStyles[item.kind]" aria-hidden="true" /> {{ item.label }}
+          <span class="h-3 w-5 rounded-l-xl rounded-r-md border" :class="keyStyles[item.kind]" aria-hidden="true" /> {{ item.label }}
         </li>
       </ul>
-      <TablePager v-model:page="page" class="px-6 py-1.5" label="Guest pages" :page-size="PAGE_SIZE" :total="rows.length" />
+      <TablePager data-tour="fd.guests.pager" v-model:page="page" class="px-6 py-1.5" label="Guest pages" :page-size="PAGE_SIZE" :total="rows.length" />
     </div>
   </section>
 

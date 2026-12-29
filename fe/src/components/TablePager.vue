@@ -28,7 +28,7 @@ const pageNumbers = computed<(number | null)[]>(() => {
     <div class="flex flex-wrap items-center gap-1">
       <button
         type="button"
-        class="inline-flex h-9 items-center gap-2 rounded-xs px-3 text-brand hover:bg-gray-200 disabled:cursor-not-allowed disabled:text-gray-400 disabled:hover:bg-transparent"
+        class="inline-flex h-9 items-center gap-2 rounded-lg px-3 text-brand hover:bg-gray-100 disabled:cursor-not-allowed disabled:text-gray-400 disabled:hover:bg-transparent"
         :disabled="page <= 1"
         @click="page--"
       >
@@ -40,8 +40,8 @@ const pageNumbers = computed<(number | null)[]>(() => {
         <button
           v-else
           type="button"
-          class="h-9 min-w-9 rounded-xs px-2 tabular-nums"
-          :class="number === page ? 'bg-brand font-semibold text-white' : 'text-ink hover:bg-gray-200 hover:text-brand'"
+          class="h-9 min-w-9 rounded-lg px-2 tabular-nums"
+          :class="number === page ? 'bg-brand font-semibold text-white' : 'text-ink hover:bg-gray-100 hover:text-brand'"
           :aria-label="`Page ${number}`"
           :aria-current="number === page ? 'page' : undefined"
           @click="page = number"
@@ -51,7 +51,7 @@ const pageNumbers = computed<(number | null)[]>(() => {
       </template>
       <button
         type="button"
-        class="inline-flex h-9 items-center gap-2 rounded-xs px-3 text-brand hover:bg-gray-200 disabled:cursor-not-allowed disabled:text-gray-400 disabled:hover:bg-transparent"
+        class="inline-flex h-9 items-center gap-2 rounded-lg px-3 text-brand hover:bg-gray-100 disabled:cursor-not-allowed disabled:text-gray-400 disabled:hover:bg-transparent"
         :disabled="page >= pageCount"
         @click="page++"
       >

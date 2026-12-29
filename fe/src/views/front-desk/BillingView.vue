@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageTutorialButton from '@/components/PageTutorialButton.vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, errorMessage, fieldErrors } from '@/lib/api'
@@ -7,9 +8,7 @@ import { workingProperty } from '@/lib/properties'
 import { can } from '@/lib/session'
 import { MODES_NEEDING_REFERENCE, PAYMENT_MODES, requestKey, type DepositSummary } from '@/lib/reservation-detail'
 import type { StayPayer } from '@/lib/billing-accounts'
-import type { HotelSummary } from '@/types'
 import Icon from '@/components/Icon.vue'
-import Alert from '@/components/Alert.vue'
 import Spinner from '@/components/Spinner.vue'
 import TablePager from '@/components/TablePager.vue'
 import CashboxNotice from '@/components/CashboxNotice.vue'
@@ -83,6 +82,8 @@ interface FolioDetail {
   totals: { charges: number; tax: number; grand_total: number; payments: number; balance: number }
   deposit: DepositSummary | null
   payer: StayPayer | null
+  /** What the guest still has to pay for the whole stay, nights not yet on the bill included. */
+  left_to_pay?: number
 }
 
 // Charge types and payment choices the server accepts.
@@ -91,16 +92,17 @@ const CHARGE_TYPES = ['Food & Beverage', 'Minibar', 'Laundry', 'Spa', 'Taxi', 'E
 const PAYMENT_KINDS = ['Payment', 'Advance']
 
 const inputClass =
-  'mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30'
+  'mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30'
 const primaryButton =
-  'rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50'
+  'rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50'
 
 const route = useRoute()
 const router = useRouter()
 
 const folios = ref<FolioRow[]>([])
 const detail = ref<FolioDetail | null>(null)
-const currency = ref('PHP')
+const currency = computed(() => workingProperty.list.find((property) => property.id === workingProperty.id)?.currency ?? 'PHP')
+// True once the list has been read, so a failed load does not show every group as zero.
 const loaded = ref(false)
 const loading = ref(false)
 const saving = ref(false)
@@ -201,7 +203,7 @@ const ledger = computed<{ lines: LedgerLine[]; hasBalance: boolean }>(() => {
     day = date
     const line = { date, firstOfDay, balance: cents / 100 }
     if (charge) {
-      return { ...line, key: `charge-${charge.id}`, title: charge.type, text: charge.description, label: chargeLabel(charge), vat: vatText(charge), reason: charge.reason, struck: isStruck(charge), charge, payment: null }
+      return { ...line, key: `charge-${charge.id}`, title: charge.type, text: readableText(charge.description), label: chargeLabel(charge), vat: vatText(charge), reason: charge.reason, struck: isStruck(charge), charge, payment: null }
     }
     const paid = payment as Payment
     return { ...line, key: `payment-${paid.id}`, title: `${paid.kind}, ${paid.mode}`, text: paid.reference ? `Reference ${paid.reference}` : '', label: paymentLabel(paid), vat: '', reason: paid.reason, struck: isStruck(paid), charge: null, payment: paid }
@@ -217,8 +219,20 @@ const hasLegacyDeposit = computed(() => detail.value?.payments.some((p) => p.leg
 const selectedFolioId = computed(() => (typeof route.query.folio === 'string' ? Number(route.query.folio) : null))
 
 const canPostCharge = computed(() => chargeForm.value.description.trim() !== '' && Number(chargeForm.value.amount) > 0)
+// How much of the typed amount is more than the guest has left to pay for the whole stay.
+const paymentExtra = computed(() => {
+  const left = detail.value?.left_to_pay
+  return left === undefined ? 0 : Math.max(Math.round((Number(paymentForm.value.amount) - Math.max(left, 0)) * 100) / 100, 0)
+})
+const extraOnPurpose = ref(false)
+watch(
+  () => paymentForm.value.amount,
+  () => {
+    extraOnPurpose.value = false
+  },
+)
 const canRecordPayment = computed(
-  () => Number(paymentForm.value.amount) > 0 && (!paymentNeedsReference.value || paymentForm.value.reference.trim() !== ''),
+  () => Number(paymentForm.value.amount) > 0 && (paymentExtra.value === 0 || extraOnPurpose.value) && (!paymentNeedsReference.value || paymentForm.value.reference.trim() !== ''),
 )
 const canRecordRefund = computed(
   () =>
@@ -279,10 +293,11 @@ async function saveCorrection() {
   const c = correction.value
   if (!detail.value || workingProperty.id === null || c === null || c.reason.trim() === '') return
   if (c.kind === 'adjust' && !(Number(c.amount) > 0)) return
+  const folioId = detail.value.id
   saving.value = true
   error.value = ''
   errors.value = {}
-  const base = `/properties/${workingProperty.id}/folios/${detail.value.id}`
+  const base = `/properties/${workingProperty.id}/folios/${folioId}`
   try {
     const url =
       c.kind === 'payment'
@@ -292,12 +307,10 @@ async function saveCorrection() {
           : `${base}/charges/${c.id}/adjust`
     const body = c.kind === 'adjust' ? { amount: Number(c.amount), reason: c.reason.trim() } : { reason: c.reason.trim() }
     const res = await api.post<{ data: FolioDetail }>(url, body)
-    detail.value = res.data.data
-    correction.value = null
-    await loadFolioList()
+    if (showSaved(folioId, res.data.data)) correction.value = null
+    await refreshList()
   } catch (e) {
-    errors.value = fieldErrors(e)
-    error.value = errorMessage(e)
+    showFailed(folioId, e)
   } finally {
     saving.value = false
   }
@@ -305,12 +318,13 @@ async function saveCorrection() {
 
 async function recordRefund() {
   if (!detail.value || workingProperty.id === null || !canRecordRefund.value) return
+  const folioId = detail.value.id
   saving.value = true
   error.value = ''
   errors.value = {}
   try {
     const res = await api.post<{ data: FolioDetail }>(
-      `/properties/${workingProperty.id}/folios/${detail.value.id}/refunds`,
+      `/properties/${workingProperty.id}/folios/${folioId}/refunds`,
       {
         mode: refundForm.value.mode,
         amount: Number(refundForm.value.amount),
@@ -320,13 +334,13 @@ async function recordRefund() {
       },
       { headers: { 'Idempotency-Key': refundKey.value } },
     )
-    detail.value = res.data.data
-    refundForm.value = { ...refundForm.value, amount: '', reference: '', reason: '', money_returned: false }
-    refundKey.value = requestKey()
-    await loadFolioList()
+    if (showSaved(folioId, res.data.data)) {
+      refundForm.value = { ...refundForm.value, amount: '', reference: '', reason: '', money_returned: false }
+      refundKey.value = requestKey()
+    }
+    await refreshList()
   } catch (e) {
-    errors.value = fieldErrors(e)
-    error.value = errorMessage(e)
+    showFailed(folioId, e)
   } finally {
     saving.value = false
   }
@@ -338,6 +352,11 @@ function money(amount: number): string {
 
 function shortDate(iso: string): string {
   return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+}
+
+// The night audit writes the date into a room night's description as 2026-11-27.
+function readableText(text: string): string {
+  return text.replace(/\d{4}-\d{2}-\d{2}/g, (date) => shortDate(date))
 }
 
 function plural(count: number, word: string): string {
@@ -400,13 +419,46 @@ function closeFolio() {
 }
 
 async function loadFolioList() {
-  if (workingProperty.id === null) return
-  await readPage<{ data: FolioRow[] }>(`/properties/${workingProperty.id}/folios`, (body) => {
+  const propertyId = workingProperty.id
+  if (propertyId === null) return
+  await readPage<{ data: FolioRow[] }>(`/properties/${propertyId}/folios`, (body) => {
+    if (propertyId !== workingProperty.id) return
     folios.value = body.data
     // The list can show while an open bill, always read fresh, is still loading.
     loaded.value = true
     if (selectedFolioId.value === null) loading.value = false
   })
+}
+
+// After something is saved. The save itself worked, so a list that does not refresh must not look like a failed payment:
+// staff would take it twice. The list is read again when they go back to it.
+async function refreshList() {
+  try {
+    await loadFolioList()
+  } catch {
+    // Read again by the watcher on the open bill.
+  }
+}
+
+/** Puts a saved bill on screen, unless staff have opened another one while it was saving. */
+function showSaved(id: number, bill: FolioDetail): boolean {
+  if (id !== selectedFolioId.value) return false
+  detail.value = bill
+  return true
+}
+
+// A save that failed after staff left the bill. Without it they would think the payment or charge went through.
+const leftUnsaved = ref('')
+
+/** Shows why a save failed: on the bill, or above the page when staff have left that bill since. */
+function showFailed(id: number, e: unknown) {
+  if (id !== selectedFolioId.value) {
+    const bill = folios.value.find((folio) => folio.id === id)
+    leftUnsaved.value = `Not saved on the bill of ${bill?.guest || 'the last guest'}${bill ? ` (${bill.number})` : ''}: ${errorMessage(e)}`
+    return
+  }
+  errors.value = fieldErrors(e)
+  error.value = errorMessage(e)
 }
 
 async function loadDetail(id: number) {
@@ -423,30 +475,30 @@ async function load() {
 
   try {
     // Loading the list also opens a bill for a booking that has none yet, so the open bill is read after it.
-    await Promise.all([
-      loadFolioList(),
-      readPage<{ data: HotelSummary }>(`/properties/${workingProperty.id}/summary`, (body) => {
-        currency.value = body.data.property.currency
-      }),
-    ])
+    try {
+      await loadFolioList()
+    } catch (e) {
+      // An open bill does not need the list, so it still loads.
+      if (selectedFolioId.value === null) throw e
+    }
     if (selectedFolioId.value !== null) await loadDetail(selectedFolioId.value)
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
     loading.value = false
-    loaded.value = true
   }
 }
 
 // Posting returns the updated folio. The list is refreshed so the table totals match.
 async function postCharge() {
   if (!detail.value || workingProperty.id === null || !canPostCharge.value) return
+  const folioId = detail.value.id
   saving.value = true
   error.value = ''
   errors.value = {}
   try {
     const res = await api.post<{ data: FolioDetail }>(
-      `/properties/${workingProperty.id}/folios/${detail.value.id}/charges`,
+      `/properties/${workingProperty.id}/folios/${folioId}/charges`,
       {
         charge_type: chargeForm.value.charge_type,
         description: chargeForm.value.description.trim(),
@@ -455,13 +507,13 @@ async function postCharge() {
       },
       { headers: { 'Idempotency-Key': chargeKey.value } },
     )
-    detail.value = res.data.data
-    chargeForm.value = { ...chargeForm.value, description: '', amount: '', is_alcohol: false }
-    chargeKey.value = requestKey()
-    await loadFolioList()
+    if (showSaved(folioId, res.data.data)) {
+      chargeForm.value = { ...chargeForm.value, description: '', amount: '', is_alcohol: false }
+      chargeKey.value = requestKey()
+    }
+    await refreshList()
   } catch (e) {
-    errors.value = fieldErrors(e)
-    error.value = errorMessage(e)
+    showFailed(folioId, e)
   } finally {
     saving.value = false
   }
@@ -469,27 +521,29 @@ async function postCharge() {
 
 async function recordPayment() {
   if (!detail.value || workingProperty.id === null || !canRecordPayment.value) return
+  const folioId = detail.value.id
   saving.value = true
   error.value = ''
   errors.value = {}
   try {
     const res = await api.post<{ data: FolioDetail }>(
-      `/properties/${workingProperty.id}/folios/${detail.value.id}/payments`,
+      `/properties/${workingProperty.id}/folios/${folioId}/payments`,
       {
         mode: paymentForm.value.mode,
         payment_kind: paymentForm.value.payment_kind,
         amount: Number(paymentForm.value.amount),
         reference: paymentForm.value.reference.trim() || null,
+        allow_overpayment: paymentExtra.value > 0 && extraOnPurpose.value,
       },
       { headers: { 'Idempotency-Key': paymentKey.value } },
     )
-    detail.value = res.data.data
-    paymentForm.value = { ...paymentForm.value, amount: '', reference: '' }
-    paymentKey.value = requestKey()
-    await loadFolioList()
+    if (showSaved(folioId, res.data.data)) {
+      paymentForm.value = { ...paymentForm.value, amount: '', reference: '' }
+      paymentKey.value = requestKey()
+    }
+    await refreshList()
   } catch (e) {
-    errors.value = fieldErrors(e)
-    error.value = errorMessage(e)
+    showFailed(folioId, e)
   } finally {
     saving.value = false
   }
@@ -508,34 +562,63 @@ watch(selectedFolioId, (id) => {
   chargeKey.value = requestKey()
   paymentKey.value = requestKey()
   refundKey.value = requestKey()
-  if (id === null) return
-  loadDetail(id).catch((e) => (error.value = errorMessage(e)))
+  // Back on the list: what was saved on the bill shows in it.
+  if (id === null) void load()
+  else void openDetail(id)
 })
 
-watch(() => workingProperty.id, load)
+async function openDetail(id: number) {
+  error.value = ''
+  try {
+    await loadDetail(id)
+  } catch (e) {
+    if (id === selectedFolioId.value) error.value = errorMessage(e)
+  }
+}
+
+// Another hotel: the open bill and the list belong to the last one.
+watch(
+  () => workingProperty.id,
+  () => {
+    folios.value = []
+    loaded.value = false
+    detail.value = null
+    leftUnsaved.value = ''
+    if (selectedFolioId.value !== null) void router.replace({ query: {} })
+    else void load()
+  },
+)
 onMounted(load)
 </script>
 
 <template>
+  <div v-if="leftUnsaved" class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-800" role="alert">
+    <p>{{ leftUnsaved }}</p>
+    <button type="button" class="rounded-lg bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="leftUnsaved = ''">Dismiss</button>
+  </div>
+
   <!-- One bill -->
   <template v-if="selectedFolioId !== null">
-    <button type="button" class="mb-3 inline-flex items-center gap-2 rounded-xs text-sm text-muted hover:text-brand" @click="closeFolio">
+    <button data-tour="fd.bill.back" type="button" class="mb-3 inline-flex items-center gap-2 rounded-lg text-sm text-muted hover:text-brand" @click="closeFolio">
       <Icon name="chevron-left" /> All bills
     </button>
 
-    <div v-if="!detail" class="rounded-sm bg-white p-14 text-center text-sm text-muted ring-1 ring-brand-line">
-      <Alert v-if="error" :message="error" />
+    <div v-if="!detail" class="rounded-xl bg-white p-14 text-center text-sm text-muted ring-1 ring-brand-line">
+      <template v-if="error">
+        <p class="font-semibold text-red-800" role="alert">This bill did not load. <span class="font-normal">{{ error }}</span></p>
+        <button type="button" class="mt-3 rounded-lg bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="load">Try again</button>
+      </template>
       <div v-else class="flex justify-center"><Spinner /></div>
     </div>
 
     <div v-else class="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
-      <section class="min-w-0 rounded-sm bg-white ring-1 ring-brand-line" aria-labelledby="bill-title">
-        <header class="flex flex-wrap items-start justify-between gap-4 px-6 py-5">
+      <section class="min-w-0 rounded-xl bg-white ring-1 ring-brand-line" aria-labelledby="bill-title">
+        <header data-tour="fd.bill.head" class="flex flex-wrap items-start justify-between gap-4 px-6 py-5">
           <div>
-            <h1 id="bill-title" class="font-bold text-ink">{{ detail.guest || 'No name' }}</h1>
+            <h1 id="bill-title" class="text-2xl font-semibold tracking-tight text-ink">{{ detail.guest || 'No name' }}</h1>
             <p class="mt-1 text-sm text-muted">
               Bill {{ detail.number }}
-              <span v-if="!isOpen" class="ml-1 rounded-xs bg-gray-100 px-1.5 py-0.5 text-xs font-medium text-ink">{{ detail.status }}</span>
+              <span v-if="!isOpen" class="ml-1 rounded-md bg-gray-100 px-1.5 py-0.5 text-xs font-medium text-ink">{{ detail.status }}</span>
             </p>
           </div>
           <dl v-if="detail.reservation" class="flex flex-wrap gap-x-8 gap-y-2 text-sm">
@@ -554,14 +637,14 @@ onMounted(load)
           </dl>
         </header>
 
-        <p v-if="hasLegacyDeposit" class="mx-6 mb-4 rounded-xs bg-amber-50 p-3 text-sm text-amber-900">
+        <p v-if="hasLegacyDeposit" class="mx-6 mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
           This bill has a security deposit recorded as a payment before deposits had their own ledger. It still counts toward the balance until it is reviewed
           and moved to the deposit ledger.
         </p>
 
         <!-- The bill as a hotel keeps it: every line in date order, charges and payments side by side, and the balance after each one. -->
-        <div class="overflow-x-auto border-t border-brand-line">
-          <table class="w-full min-w-[44rem] text-left text-sm">
+        <div class="relative overflow-x-auto border-t border-brand-line">
+          <table data-tour="fd.bill.lines" class="w-full min-w-[44rem] text-left text-sm">
             <thead class="text-xs text-muted">
               <tr class="h-10 border-b border-brand-line">
                 <th scope="col" class="w-28 pl-6 pr-3 font-semibold">Date</th>
@@ -573,29 +656,29 @@ onMounted(load)
             </thead>
             <tbody>
               <template v-for="line in ledger.lines" :key="line.key">
-                <tr class="border-b border-gray-100 align-top">
+                <tr class="border-b border-brand-line align-top">
                   <td class="whitespace-nowrap py-3 pl-6 pr-3 text-muted">
                     <span :class="{ 'sr-only': !line.firstOfDay }">{{ shortDate(line.date) }}</span>
                   </td>
                   <td class="px-3 py-3">
                     <p>
                       <span class="font-semibold" :class="line.struck ? 'text-muted line-through' : 'text-ink'">{{ line.title }}</span>
-                      <span v-if="line.label" class="ml-2 whitespace-nowrap rounded-xs bg-gray-100 px-1.5 py-0.5 text-xs text-ink">{{ line.label }}</span>
+                      <span v-if="line.label" class="ml-2 whitespace-nowrap rounded-md bg-gray-100 px-1.5 py-0.5 text-xs text-ink">{{ line.label }}</span>
                     </p>
                     <p v-if="line.text" class="text-ink" :class="{ 'text-muted line-through': line.struck }">{{ line.text }}</p>
                     <p v-if="line.vat" class="text-xs text-muted">{{ line.vat }}</p>
                     <p v-if="line.reason" class="text-xs text-muted">Reason: {{ line.reason }}</p>
                     <div v-if="line.charge && canUndoCharge(line.charge)" class="mt-1 flex gap-4 text-xs">
-                      <button
+                      <button data-tour="fd.bill.undo"
                         type="button"
-                        class="rounded-xs text-brand underline underline-offset-2 hover:no-underline"
+                        class="rounded-lg text-brand underline underline-offset-2 hover:no-underline"
                         @click="startCorrection('charge', line.charge.id, `${line.charge.type} ${money(line.charge.total)}`)"
                       >
                         Undo<span class="sr-only"> {{ line.title }}</span>
                       </button>
-                      <button
+                      <button data-tour="fd.bill.adjust"
                         type="button"
-                        class="rounded-xs text-brand underline underline-offset-2 hover:no-underline"
+                        class="rounded-lg text-brand underline underline-offset-2 hover:no-underline"
                         @click="startCorrection('adjust', line.charge.id, `${line.charge.type} ${money(line.charge.total)}`)"
                       >
                         Take off part<span class="sr-only"> of {{ line.title }}</span>
@@ -604,7 +687,7 @@ onMounted(load)
                     <button
                       v-if="line.payment && canUndoPayment(line.payment)"
                       type="button"
-                      class="mt-1 block rounded-xs text-xs text-brand underline underline-offset-2 hover:no-underline"
+                      class="mt-1 block rounded-lg text-xs text-brand underline underline-offset-2 hover:no-underline"
                       @click="startCorrection('payment', line.payment.id, `${line.payment.kind} ${money(line.payment.amount)}`)"
                     >
                       Undo<span class="sr-only"> {{ line.title }}</span>
@@ -620,7 +703,7 @@ onMounted(load)
                 </tr>
 
                 <!-- The correction opens under the line it is about. -->
-                <tr v-if="correction && line.key === `${correction.kind === 'payment' ? 'payment' : 'charge'}-${correction.id}`" class="border-b border-gray-100">
+                <tr v-if="correction && line.key === `${correction.kind === 'payment' ? 'payment' : 'charge'}-${correction.id}`" class="border-b border-brand-line">
                   <td :colspan="ledger.hasBalance ? 5 : 4" class="bg-brand-soft/50 px-6 py-4">
                     <form class="grid gap-3 sm:grid-cols-3" @submit.prevent="saveCorrection">
                       <p class="font-semibold text-ink sm:col-span-3">
@@ -652,7 +735,7 @@ onMounted(load)
                         >
                           {{ saving ? 'Saving…' : 'Save correction' }}
                         </button>
-                        <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="correction = null">
+                        <button type="button" class="rounded-lg bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="correction = null">
                           Cancel
                         </button>
                       </div>
@@ -665,7 +748,7 @@ onMounted(load)
                 <td colspan="5" class="px-6 py-14 text-center text-muted">Nothing on this bill yet. Room nights are added when each day is closed.</td>
               </tr>
             </tbody>
-            <tfoot v-if="ledger.lines.length" class="border-t border-ink">
+            <tfoot data-tour="fd.bill.total" v-if="ledger.lines.length" class="border-t border-ink">
               <tr class="font-semibold tabular-nums text-ink">
                 <th scope="row" colspan="2" class="py-3 pl-6 pr-3 text-left">Total</th>
                 <td class="whitespace-nowrap px-3 py-3 text-right">{{ money(detail.totals.grand_total) }}</td>
@@ -684,8 +767,8 @@ onMounted(load)
       </section>
 
       <!-- What is owed, and one thing to do about it at a time. -->
-      <aside class="min-w-0 rounded-sm bg-white ring-1 ring-brand-line xl:sticky xl:top-20" aria-label="Balance and payments">
-        <div class="border-b border-brand-line p-5">
+      <aside data-tour="fd.bill.side" class="min-w-0 rounded-xl bg-white ring-1 ring-brand-line xl:sticky xl:top-20" aria-label="Balance and payments">
+        <div data-tour="fd.bill.owes" class="border-b border-brand-line p-5">
           <p class="text-sm text-muted">{{ guestOwes > 0 ? 'Guest owes' : guestOwes < 0 ? 'Guest is in credit' : 'Balance' }}</p>
           <p class="font-bold tabular-nums" :class="nothingPosted ? 'text-ink' : guestOwes > 0 ? 'text-amber-800' : 'text-emerald-800'">
             {{ nothingPosted ? 'No charges yet' : guestOwes === 0 ? 'Nothing to pay' : money(Math.abs(guestOwes)) }}
@@ -706,8 +789,8 @@ onMounted(load)
         <p v-else-if="!actions.length" class="p-5 text-sm text-muted">You can view this bill. Adding charges and payments needs the folio posting permission.</p>
 
         <template v-else>
-          <div class="flex border-b border-brand-line px-2" role="group" aria-label="What to do">
-            <button
+          <div data-tour="fd.bill.actions" class="flex border-b border-brand-line px-2" role="group" aria-label="What to do">
+            <button :data-tour="`fd.bill.action.${item.key}`"
               v-for="item in actions"
               :key="item.key"
               type="button"
@@ -721,19 +804,19 @@ onMounted(load)
           </div>
 
           <div class="p-5">
-            <p v-if="error && !correction" class="mb-4 rounded-xs bg-rose-50 p-3 text-sm text-rose-800" role="alert">{{ error }}</p>
+            <p v-if="error && !correction" class="mb-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-800" role="alert">{{ error }}</p>
 
             <form v-if="action === 'payment'" class="space-y-4" @submit.prevent="recordPayment">
               <div>
                 <label class="block text-sm font-medium text-ink">
                   Amount
-                  <input v-model="paymentForm.amount" type="number" min="0.01" step="0.01" :class="inputClass" />
+                  <input data-tour="fd.bill.pay.amount" v-model="paymentForm.amount" type="number" min="0.01" step="0.01" :class="inputClass" />
                 </label>
                 <span v-if="errors.amount" class="mt-1 block text-xs text-red-700">{{ errors.amount }}</span>
-                <button
+                <button data-tour="fd.bill.pay.full"
                   v-if="guestOwes > 0"
                   type="button"
-                  class="mt-1 rounded-xs text-xs text-brand underline underline-offset-2 hover:no-underline"
+                  class="mt-1 rounded-lg text-xs text-brand underline underline-offset-2 hover:no-underline"
                   @click="paymentForm.amount = guestOwes.toFixed(2)"
                 >
                   Use the full {{ money(guestOwes) }}
@@ -742,24 +825,34 @@ onMounted(load)
               <div class="grid grid-cols-2 gap-3">
                 <label class="block text-sm font-medium text-ink">
                   Paid by
-                  <select v-model="paymentForm.mode" :class="inputClass">
+                  <select data-tour="fd.bill.pay.mode" v-model="paymentForm.mode" :class="inputClass">
                     <option v-for="mode in PAYMENT_MODES" :key="mode">{{ mode }}</option>
                   </select>
                 </label>
                 <label class="block text-sm font-medium text-ink">
                   Kind
-                  <select v-model="paymentForm.payment_kind" :class="inputClass">
+                  <select data-tour="fd.bill.pay.kind" v-model="paymentForm.payment_kind" :class="inputClass">
                     <option v-for="kind in PAYMENT_KINDS" :key="kind">{{ kind }}</option>
                   </select>
                 </label>
               </div>
               <label class="block text-sm font-medium text-ink">
                 Reference {{ paymentNeedsReference ? `(needed for ${paymentForm.mode})` : '(optional)' }}
-                <input v-model="paymentForm.reference" maxlength="255" :class="inputClass" />
+                <input data-tour="fd.bill.pay.reference" v-model="paymentForm.reference" maxlength="255" :class="inputClass" />
                 <span v-if="errors.reference" class="mt-1 block text-xs text-red-700">{{ errors.reference }}</span>
               </label>
               <CashboxNotice v-if="paymentForm.mode === 'Cash' && workingProperty.id !== null" :property-id="workingProperty.id" />
-              <button type="submit" :disabled="saving || !canRecordPayment" class="w-full" :class="primaryButton">
+              <div data-tour="fd.bill.pay.extra" v-if="paymentExtra > 0" class="space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-amber-300" role="status">
+                <p>
+                  This is {{ money(paymentExtra) }} more than the guest has left to pay for the whole stay ({{ money(Math.max(detail.left_to_pay ?? 0, 0)) }}).
+                  Check the amount.
+                </p>
+                <label class="flex items-start gap-2">
+                  <input v-model="extraOnPurpose" type="checkbox" class="mt-0.5 h-4 w-4" />
+                  The guest is paying extra on purpose
+                </label>
+              </div>
+              <button data-tour="fd.bill.pay.save" type="submit" :disabled="saving || !canRecordPayment" class="w-full" :class="primaryButton">
                 {{ saving ? 'Recording…' : 'Record payment' }}
               </button>
             </form>
@@ -767,26 +860,26 @@ onMounted(load)
             <form v-else-if="action === 'charge'" class="space-y-4" @submit.prevent="postCharge">
               <label class="block text-sm font-medium text-ink">
                 Charge type
-                <select v-model="chargeForm.charge_type" :class="inputClass">
+                <select data-tour="fd.bill.charge.type" v-model="chargeForm.charge_type" :class="inputClass">
                   <option v-for="type in CHARGE_TYPES" :key="type">{{ type }}</option>
                 </select>
                 <span v-if="errors.charge_type" class="mt-1 block text-xs text-red-700">{{ errors.charge_type }}</span>
               </label>
               <label class="block text-sm font-medium text-ink">
                 Description
-                <input v-model="chargeForm.description" maxlength="255" placeholder="Dinner for two" :class="inputClass" />
+                <input data-tour="fd.bill.charge.description" v-model="chargeForm.description" maxlength="255" placeholder="Dinner for two" :class="inputClass" />
                 <span v-if="errors.description" class="mt-1 block text-xs text-red-700">{{ errors.description }}</span>
               </label>
               <label class="block text-sm font-medium text-ink">
                 Amount
-                <input v-model="chargeForm.amount" type="number" min="0.01" step="0.01" :class="inputClass" />
+                <input data-tour="fd.bill.charge.amount" v-model="chargeForm.amount" type="number" min="0.01" step="0.01" :class="inputClass" />
                 <span v-if="errors.amount" class="mt-1 block text-xs text-red-700">{{ errors.amount }}</span>
               </label>
               <label class="flex items-center gap-2 text-sm text-ink">
-                <input v-model="chargeForm.is_alcohol" type="checkbox" class="h-4 w-4 rounded border-brand-line text-brand focus:ring-brand/30" />
+                <input data-tour="fd.bill.charge.alcohol" v-model="chargeForm.is_alcohol" type="checkbox" class="h-4 w-4 rounded border-brand-line text-brand focus:ring-brand/30" />
                 Contains alcohol
               </label>
-              <button type="submit" :disabled="saving || !canPostCharge" class="w-full" :class="primaryButton">
+              <button data-tour="fd.bill.charge.save" type="submit" :disabled="saving || !canPostCharge" class="w-full" :class="primaryButton">
                 {{ saving ? 'Posting…' : 'Post charge' }}
               </button>
             </form>
@@ -798,32 +891,32 @@ onMounted(load)
               </p>
               <label class="block text-sm font-medium text-ink">
                 Amount
-                <input v-model="refundForm.amount" type="number" min="0.01" :max="owedToGuest" step="0.01" :class="inputClass" />
+                <input data-tour="fd.bill.refund.amount" v-model="refundForm.amount" type="number" min="0.01" :max="owedToGuest" step="0.01" :class="inputClass" />
                 <span v-if="errors.amount" class="mt-1 block text-xs text-red-700">{{ errors.amount }}</span>
               </label>
               <label class="block text-sm font-medium text-ink">
                 Returned by
-                <select v-model="refundForm.mode" :class="inputClass">
+                <select data-tour="fd.bill.refund.mode" v-model="refundForm.mode" :class="inputClass">
                   <option v-for="mode in PAYMENT_MODES" :key="mode">{{ mode }}</option>
                 </select>
               </label>
               <label class="block text-sm font-medium text-ink">
                 Reference {{ refundNeedsReference ? `(needed for ${refundForm.mode})` : '(optional)' }}
-                <input v-model="refundForm.reference" maxlength="255" :class="inputClass" />
+                <input data-tour="fd.bill.refund.reference" v-model="refundForm.reference" maxlength="255" :class="inputClass" />
                 <span v-if="errors.reference" class="mt-1 block text-xs text-red-700">{{ errors.reference }}</span>
               </label>
               <label class="block text-sm font-medium text-ink">
                 Reason
-                <input v-model="refundForm.reason" maxlength="500" :class="inputClass" />
+                <input data-tour="fd.bill.refund.reason" v-model="refundForm.reason" maxlength="500" :class="inputClass" />
                 <span v-if="errors.reason" class="mt-1 block text-xs text-red-700">{{ errors.reason }}</span>
               </label>
               <CashboxNotice v-if="refundForm.mode === 'Cash' && workingProperty.id !== null" :property-id="workingProperty.id" taking-out />
               <label class="flex items-start gap-2 text-sm text-ink">
-                <input v-model="refundForm.money_returned" type="checkbox" class="mt-0.5 h-4 w-4 rounded border-brand-line text-brand focus:ring-brand/30" />
+                <input data-tour="fd.bill.refund.returned" v-model="refundForm.money_returned" type="checkbox" class="mt-0.5 h-4 w-4 rounded border-brand-line text-brand focus:ring-brand/30" />
                 The money has been returned to the guest
               </label>
               <span v-if="errors.money_returned" class="block text-xs text-red-700">{{ errors.money_returned }}</span>
-              <button type="submit" :disabled="saving || !canRecordRefund" class="w-full" :class="primaryButton">
+              <button data-tour="fd.bill.refund.save" type="submit" :disabled="saving || !canRecordRefund" class="w-full" :class="primaryButton">
                 {{ saving ? 'Recording…' : 'Record refund' }}
               </button>
             </form>
@@ -839,33 +932,39 @@ onMounted(load)
 
   <!-- All bills -->
   <template v-else>
-    <Alert :message="error" />
+    <div v-if="error" class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-800" role="alert">
+      <p><span class="font-semibold">The bills did not load.</span> {{ error }}</p>
+      <button type="button" class="rounded-lg bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="load">Try again</button>
+    </div>
 
-    <section class="flex flex-col overflow-hidden rounded-sm border border-brand-line bg-white md:h-[calc(100dvh-6rem)]" :aria-busy="loading">
+    <section class="flex flex-col overflow-hidden rounded-xl border border-brand-line bg-white md:h-[calc(100dvh-6rem)]" :aria-busy="loading">
       <div class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 px-6 pb-1 pt-3">
-        <h1 class="font-semibold text-ink">Bills &amp; Payments</h1>
+        <div class="flex flex-wrap items-center gap-3">
+          <h1 class="text-2xl font-semibold tracking-tight text-ink">Bills &amp; Payments</h1>
+          <PageTutorialButton lesson="fd-billing" />
+        </div>
         <div class="flex w-full flex-wrap items-center gap-3 sm:w-auto">
           <div class="relative w-full sm:w-80">
             <Icon name="magnifying-glass" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-            <input
+            <input data-tour="fd.bill.search"
               v-model="search"
               type="search"
               placeholder="Guest, room or bill number"
               aria-label="Search bills"
-              class="w-full rounded-xs bg-white py-2 pl-10 pr-3 text-sm text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand/30"
+              class="w-full rounded-lg bg-white py-2 pl-10 pr-3 text-sm text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand/30"
             />
           </div>
-          <RouterLink to="/front-desk/cashbox" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200">
+          <RouterLink data-tour="fd.bill.cashbox" to="/front-desk/cashbox" class="inline-flex items-center gap-2 rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100">
             <Icon name="cash-register" /> Cashbox
           </RouterLink>
-          <RouterLink to="/front-desk/night-audit" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200">
+          <RouterLink data-tour="fd.bill.night-audit" to="/front-desk/night-audit" class="inline-flex items-center gap-2 rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100">
             <Icon name="moon" /> End of Day
           </RouterLink>
         </div>
       </div>
 
-      <div class="flex shrink-0 overflow-x-auto border-b border-brand-line px-2" role="group" aria-label="Bill groups">
-        <button
+      <div data-tour="fd.bill.tabs" class="flex shrink-0 overflow-x-auto border-b border-brand-line px-2" role="group" aria-label="Bill groups">
+        <button :data-tour="`fd.bill.tab.${item.key}`"
           v-for="item in tabs"
           :key="item.key"
           type="button"
@@ -877,7 +976,7 @@ onMounted(load)
           {{ item.label }}
           <span
             v-if="loaded"
-            class="min-w-6 rounded-xs px-1.5 py-0.5 text-center text-xs font-semibold tabular-nums"
+            class="min-w-6 rounded-md px-1.5 py-0.5 text-center text-xs font-semibold tabular-nums"
             :class="item.key === tab ? 'bg-brand-soft text-brand' : 'bg-gray-100 text-muted'"
           >
             {{ item.count }}
@@ -885,15 +984,15 @@ onMounted(load)
         </button>
       </div>
 
-      <div class="fit-table overflow-x-auto transition-opacity" :class="{ 'opacity-60': loading && folios.length }">
-        <table class="w-full min-w-[64rem] table-fixed text-left text-sm">
+      <div class="fit-table relative overflow-x-auto transition-opacity" :class="{ 'opacity-60': loading && folios.length }">
+        <table data-tour="fd.bill.table" class="w-full min-w-[64rem] table-fixed text-left text-sm">
           <thead class="sticky top-0 z-10 bg-white text-xs text-muted">
             <tr class="h-8 border-b border-brand-line">
-              <th scope="col" class="w-64 pl-6 pr-4 font-semibold">Room</th>
+              <th scope="col" class="sticky left-0 z-10 w-32 bg-white pl-4 pr-2 font-semibold sm:w-52 sm:pl-6 sm:pr-4">Room</th>
               <th scope="col" class="px-4 font-semibold">Guest</th>
               <th scope="col" class="px-4 font-semibold">Stay</th>
-              <th scope="col" class="w-36 px-4 text-right font-semibold">Charges</th>
-              <th scope="col" class="w-36 px-4 text-right font-semibold">Paid</th>
+              <th scope="col" class="w-32 px-4 text-right font-semibold">Charges</th>
+              <th scope="col" class="w-32 px-4 text-right font-semibold">Paid</th>
               <th scope="col" class="w-40 pl-4 pr-6 text-right font-semibold">Balance</th>
             </tr>
           </thead>
@@ -901,24 +1000,24 @@ onMounted(load)
             <tr
               v-for="folio in pageRows"
               :key="folio.id"
-              class="fit-row cursor-pointer border-b border-gray-100 transition-colors hover:bg-gray-200"
+              class="group fit-row cursor-pointer border-b border-brand-line transition-colors hover:bg-gray-100"
               @click="openFolio(folio)"
             >
-              <td class="py-1 pl-6 pr-4">
+              <td class="sticky left-0 bg-white py-1 pl-4 pr-2 transition-colors group-hover:bg-gray-100 sm:pl-6 sm:pr-4">
                 <div class="flex items-center gap-3">
                 <span
                   v-if="folio.room_number"
-                  class="inline-flex h-7 min-w-18 shrink-0 items-center gap-2.5 rounded-l-full rounded-r-xs bg-brand pl-2.5 pr-3 font-semibold tabular-nums text-white"
+                  class="inline-flex h-7 min-w-18 shrink-0 items-center gap-2.5 rounded-l-xl rounded-r-md bg-brand pl-2.5 pr-3 font-semibold tabular-nums text-white"
                 >
                   <span class="size-2 shrink-0 rounded-full bg-white" aria-hidden="true" />
                   {{ folio.room_number }}
                 </span>
                 <span v-else class="min-w-18 shrink-0 text-muted">No room</span>
-                <span v-if="folio.room_type" class="truncate text-xs text-muted" :title="folio.room_type">{{ folio.room_type }}</span>
+                <span v-if="folio.room_type" class="hidden truncate text-xs text-muted sm:block" :title="folio.room_type">{{ folio.room_type }}</span>
                 </div>
               </td>
               <td class="px-4 py-1">
-                <button
+                <button data-tour="fd.bill.open"
                   type="button"
                   class="block max-w-full truncate text-left font-semibold text-ink underline-offset-4 hover:text-brand hover:underline focus-visible:-outline-offset-2"
                   @click.stop="openFolio(folio)"
@@ -958,7 +1057,7 @@ onMounted(load)
         </table>
       </div>
 
-      <TablePager v-if="rows.length" v-model:page="page" class="mt-auto shrink-0 px-6 py-1.5" label="Bill pages" :page-size="PAGE_SIZE" :total="rows.length" />
+      <TablePager data-tour="fd.bill.pager" v-if="rows.length" v-model:page="page" class="mt-auto shrink-0 px-6 py-1.5" label="Bill pages" :page-size="PAGE_SIZE" :total="rows.length" />
     </section>
   </template>
 </template>

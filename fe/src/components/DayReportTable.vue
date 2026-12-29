@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { DayReportRow } from '@/lib/day-reports'
 import { shortDate } from '@/lib/reservation-detail'
+import StatusBadge from '@/components/StatusBadge.vue'
 
 defineProps<{ rows: DayReportRow[]; empty: string; showReason?: boolean }>()
 </script>
@@ -8,7 +9,7 @@ defineProps<{ rows: DayReportRow[]; empty: string; showReason?: boolean }>()
 <template>
   <div class="overflow-x-auto">
     <table class="w-full min-w-3xl text-left text-sm">
-      <thead class="text-xs uppercase tracking-wider text-muted">
+      <thead class="text-xs text-muted">
         <tr class="border-b border-brand-line">
           <th scope="col" class="px-3 py-3 font-medium">Booking</th>
           <th scope="col" class="px-3 py-3 font-medium">Guest</th>
@@ -27,7 +28,7 @@ defineProps<{ rows: DayReportRow[]; empty: string; showReason?: boolean }>()
             {{ shortDate(row.arrival) }} to {{ shortDate(row.departure) }}
             <span class="text-muted">· {{ row.nights }} {{ row.nights === 1 ? 'night' : 'nights' }}</span>
           </td>
-          <td class="px-3 py-3 text-ink/80">{{ row.status }}</td>
+          <td class="px-3 py-3"><StatusBadge :status="row.status" /></td>
           <td v-if="showReason" class="px-3 py-3 text-muted">{{ row.cancellation_reason ?? '—' }}</td>
         </tr>
         <tr v-if="!rows.length">

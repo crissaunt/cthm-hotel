@@ -10,6 +10,7 @@ use App\Models\MarketSegment;
 use App\Models\PaymentMethod;
 use App\Models\RateCode;
 use App\Models\RatePlan;
+use App\Models\RateRestriction;
 use App\Models\Room;
 use App\Models\RoomFeature;
 use App\Models\RoomType;
@@ -26,6 +27,9 @@ use App\Models\VipLevel;
  */
 final class ConfigRegistry
 {
+    /** Comma-separated weekdays, such as "Fri,Sat" or "friday, saturday". */
+    private const WEEKDAYS = '/^\s*(mon(day)?|tue(sday)?|wed(nesday)?|thu(rsday)?|fri(day)?|sat(urday)?|sun(day)?)(\s*,\s*(mon(day)?|tue(sday)?|wed(nesday)?|thu(rsday)?|fri(day)?|sat(urday)?|sun(day)?))*\s*$/i';
+
     /** @var array<string, ConfigResource>|null */
     private static ?array $resources = null;
 
@@ -127,6 +131,22 @@ final class ConfigRegistry
                 ['name' => 'disabled', 'label' => 'Disabled', 'type' => 'boolean', 'list' => true],
             ], orderBy: 'start_date', codePrefix: 'SEA-'),
 
+            new ConfigResource('rate_restrictions', 'Rate restrictions', 'Rates', 'Dates that are closed for sale, arrival or departure, and the shortest and longest stay allowed.', RateRestriction::class, 'restriction_name', [
+                ['name' => 'code', 'label' => 'Code', 'type' => 'text', 'readonly' => true, 'list' => true],
+                ['name' => 'restriction_name', 'label' => 'Name', 'type' => 'text', 'required' => true, 'list' => true],
+                ['name' => 'room_type_id', 'label' => 'Room type (blank = all)', 'type' => 'relation', 'resource' => 'room_types', 'list' => true],
+                ['name' => 'rate_plan_id', 'label' => 'Rate plan (blank = all)', 'type' => 'relation', 'resource' => 'rate_plans', 'list' => true],
+                ['name' => 'start_date', 'label' => 'Start date', 'type' => 'date', 'required' => true, 'list' => true],
+                ['name' => 'end_date', 'label' => 'End date', 'type' => 'date', 'required' => true, 'after_or_equal' => 'start_date', 'list' => true],
+                ['name' => 'days_of_week', 'label' => 'Days of week (e.g. Fri,Sat)', 'type' => 'text', 'rules' => ['regex:'.self::WEEKDAYS]],
+                ['name' => 'stop_sell', 'label' => 'Stop-sell', 'type' => 'boolean', 'list' => true],
+                ['name' => 'closed_to_arrival', 'label' => 'Closed to arrival', 'type' => 'boolean'],
+                ['name' => 'closed_to_departure', 'label' => 'Closed to departure', 'type' => 'boolean'],
+                ['name' => 'min_nights', 'label' => 'Minimum nights', 'type' => 'integer', 'min' => 1, 'list' => true],
+                ['name' => 'max_nights', 'label' => 'Maximum nights', 'type' => 'integer', 'min' => 1, 'list' => true],
+                ['name' => 'disabled', 'label' => 'Disabled', 'type' => 'boolean', 'list' => true],
+            ], orderBy: 'start_date', codePrefix: 'RR-', check: self::checkRateRestriction(...)),
+
             // Distribution
             new ConfigResource('market_segments', 'Market segments', 'Distribution', 'Guest market classifications, e.g. Leisure, Corporate, Group.', MarketSegment::class, 'name', [
                 ['name' => 'code', 'label' => 'Code', 'type' => 'text', 'max' => 140, 'required' => true, 'unique' => true, 'list' => true],
@@ -213,5 +233,26 @@ final class ConfigRegistry
         abort_if($resource === null, 404, 'Unknown configuration type.');
 
         return $resource;
+    }
+
+    /**
+     * @param  array<string, mixed>  $values
+     * @return array<string, string>
+     */
+    private static function checkRateRestriction(array $values): array
+    {
+        $min = $values['min_nights'] ?? null;
+        $max = $values['max_nights'] ?? null;
+        $closes = ($values['stop_sell'] ?? false) || ($values['closed_to_arrival'] ?? false) || ($values['closed_to_departure'] ?? false);
+
+        if (! $closes && $min === null && $max === null) {
+            return ['stop_sell' => 'Choose at least one rule: stop-sell, closed to arrival, closed to departure, minimum nights or maximum nights.'];
+        }
+
+        if ($min !== null && $max !== null && (int) $min > (int) $max) {
+            return ['min_nights' => 'Minimum nights cannot be more than maximum nights.'];
+        }
+
+        return [];
     }
 }

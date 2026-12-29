@@ -316,16 +316,14 @@ final class Deposits
         }
 
         $legacy = 0;
-        $folioId = DB::table('folios')->where('reservation_id', $reservation->id)->value('id');
+        $folio = DB::table('folios')->where('reservation_id', $reservation->id)->select('id')->limit(1);
 
-        if ($folioId !== null) {
-            foreach (DB::table('folio_payments')->where('folio_id', $folioId)->where('payment_kind', Ledger::LEGACY_DEPOSIT_KIND)->whereNull('reclassified_at')->pluck('amount') as $amount) {
-                $legacy += Money::cents($amount);
-            }
+        foreach (DB::table('folio_payments')->whereIn('folio_id', $folio)->where('payment_kind', Ledger::LEGACY_DEPOSIT_KIND)->whereNull('reclassified_at')->pluck('amount') as $amount) {
+            $legacy += Money::cents($amount);
         }
 
         return [
-            'held' => Money::float($header === null ? 0 : $this->heldCents((int) $header->id)),
+            'held' => Money::float($rows->sum(fn (object $row): int => Money::cents($row->amount))),
             'required' => Money::float(Money::cents($header->required_amount ?? $property->security_deposit_amount ?? 0)),
             'status' => (string) ($header->status ?? 'Required'),
             'collected' => Money::float($totals['Collect']),

@@ -39,7 +39,7 @@ onMounted(() => dialogEl.value?.focus())
     aria-labelledby="registration-card-title"
     @keydown.esc.stop="emit('close')"
   >
-    <div class="my-4 w-full max-w-3xl rounded-sm bg-white shadow-xl">
+    <div data-tour="fd.regcard" class="my-4 w-full max-w-3xl rounded-xl bg-white shadow-xl">
       <header class="print:hidden flex items-center justify-between gap-4 border-b border-brand-line px-6 py-4">
         <div>
           <h2 id="registration-card-title" class="text-lg font-semibold text-ink">Registration card</h2>
@@ -48,15 +48,15 @@ onMounted(() => dialogEl.value?.focus())
         <div class="flex items-center gap-2">
           <button
             type="button"
-            class="inline-flex items-center gap-2 rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white"
+            class="inline-flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark"
             @click="printCard"
           >
             <Icon name="print" /> Print GRC
           </button>
-          <button
+          <button data-tour="fd.regcard.close"
             type="button"
             aria-label="Close"
-            class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
+            class="flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-gray-100 hover:text-ink"
             @click="emit('close')"
           >
             <Icon name="xmark" />
@@ -75,7 +75,7 @@ onMounted(() => dialogEl.value?.focus())
 
         <div class="mt-6 grid gap-6 sm:grid-cols-2">
           <section>
-            <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">Guest</h3>
+            <h3 class="text-xs font-semibold text-muted">Guest</h3>
             <dl class="mt-3 space-y-2 text-sm">
               <div class="flex justify-between gap-4"><dt class="text-muted">Name</dt><dd class="text-ink">{{ detail.guest.name }}</dd></div>
               <div class="flex justify-between gap-4"><dt class="text-muted">Phone</dt><dd class="text-ink">{{ detail.guest.phone || '-' }}</dd></div>
@@ -86,7 +86,7 @@ onMounted(() => dialogEl.value?.focus())
           </section>
 
           <section>
-            <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">Stay</h3>
+            <h3 class="text-xs font-semibold text-muted">Stay</h3>
             <dl class="mt-3 space-y-2 text-sm">
               <div class="flex justify-between gap-4">
                 <dt class="text-muted">Room</dt>
@@ -108,7 +108,7 @@ onMounted(() => dialogEl.value?.focus())
         </div>
 
         <section class="mt-6">
-          <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">Money</h3>
+          <h3 class="text-xs font-semibold text-muted">Money</h3>
           <dl class="mt-3 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
             <div>
               <dt class="text-xs text-muted">Charges</dt>
@@ -130,12 +130,12 @@ onMounted(() => dialogEl.value?.focus())
         </section>
 
         <section v-if="detail.special_requests" class="mt-6">
-          <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">Special requests</h3>
+          <h3 class="text-xs font-semibold text-muted">Special requests</h3>
           <p class="mt-2 text-sm text-ink">{{ detail.special_requests }}</p>
         </section>
 
         <section class="mt-6">
-          <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">Occupants</h3>
+          <h3 class="text-xs font-semibold text-muted">Occupants</h3>
           <table class="mt-3 w-full text-left text-sm">
             <thead class="text-xs text-muted">
               <tr>

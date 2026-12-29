@@ -3,6 +3,7 @@
 namespace App\Support\Folio;
 
 use App\Models\Property;
+use App\Support\BulkUpdate;
 use App\Support\BusinessDate;
 use App\Support\Cashbox;
 use App\Support\Money;
@@ -47,6 +48,9 @@ final class Ledger
      * exactly as they did when they were taken, until `folios:reconcile-deposits` moves each one to the deposit ledger.
      */
     public const LEGACY_DEPOSIT_KIND = 'Security Deposit';
+
+    /** The type of the money columns on folios and reservations. */
+    private const MONEY_COLUMN = 'numeric(18, 2)';
 
     public function __construct(
         private readonly BusinessDate $businessDate,
@@ -361,74 +365,160 @@ final class Ledger
     }
 
     /**
+     * Posts one night's room charge on many folios at once, for the night close. The caller has checked that none of the
+     * keys was used before. All the folios are locked first, in one order, like lockFolio does for one.
+     *
+     * @param  list<array{folio_id: int, key: string, net: int, tax: int, rate_micros: int}>  $nights
+     */
+    public function postRoomNights(Property $property, string $date, array $nights, ?int $userId): void
+    {
+        $this->assertInTransaction();
+
+        if ($nights === []) {
+            return;
+        }
+
+        $folios = DB::table('folios')
+            ->where('property_id', $property->getKey())
+            ->whereIn('id', array_column($nights, 'folio_id'))
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get(['id', 'reservation_id'])
+            ->keyBy('id');
+
+        $postingDate = $this->businessDate->current($property)->toDateString();
+        $now = now();
+        $rows = [];
+
+        foreach ($nights as $night) {
+            $folio = $folios->get($night['folio_id']) ?? throw new HttpException(Response::HTTP_NOT_FOUND);
+
+            $rows[] = [
+                'folio_id' => $folio->id,
+                'posting_date' => $postingDate,
+                'stay_date' => $date,
+                'charge_type' => 'Room',
+                'entry_kind' => 'Charge',
+                'transaction_code_id' => null,
+                'description' => 'Room night · '.$date,
+                'qty' => 1,
+                'rate' => Money::decimal($night['net']),
+                'amount' => Money::decimal($night['net']),
+                'gst_rate' => TaxResolver::rateText($night['rate_micros']),
+                'gst_amount' => Money::decimal($night['tax']),
+                'total' => Money::decimal($night['net'] + $night['tax']),
+                'tax_inclusive' => false,
+                'auto_posted' => true,
+                'is_alcohol' => false,
+                'idempotency_key' => $night['key'],
+                'reservation_id' => $folio->reservation_id,
+                'posted_by_id' => $userId,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ];
+        }
+
+        foreach (array_chunk($rows, 200) as $chunk) {
+            DB::table('folio_charges')->insert($chunk);
+        }
+
+        $this->recalculateMany($folios->keys()->all());
+    }
+
+    /**
      * Brings the folio's totals in line with its ledger rows. Summed in centavos.
      */
     public function recalculate(int $folioId): void
     {
-        $net = 0;
-        $tax = 0;
-        $total = 0;
-
-        foreach (DB::table('folio_charges')->where('folio_id', $folioId)->get(['amount', 'gst_amount', 'total']) as $charge) {
-            $net += Money::cents($charge->amount);
-            $tax += Money::cents($charge->gst_amount);
-            $total += Money::cents($charge->total ?? $charge->amount);
-        }
-
-        $paid = 0;
-
-        foreach ($this->creditRows($folioId)->get(['amount']) as $payment) {
-            $paid += Money::cents($payment->amount);
-        }
-
-        DB::table('folios')->where('id', $folioId)->update([
-            'charges_total' => Money::decimal($net),
-            'tax_total' => Money::decimal($tax),
-            'grand_total' => Money::decimal($total),
-            'payments_total' => Money::decimal($paid),
-            'balance' => Money::decimal($total - $paid),
-            'updated_at' => now(),
-        ]);
-
-        $this->syncAdvance($folioId);
+        $this->recalculateMany([$folioId]);
     }
 
     /**
-     * The stay's advance paid is always the sum of its Advance payments, less any that were voided or reversed.
-     * It is never written on its own.
+     * The same for many folios, with the same few queries however many there are.
+     *
+     * @param  list<int>  $folioIds
      */
-    private function syncAdvance(int $folioId): void
+    public function recalculateMany(array $folioIds): void
     {
-        $reservationId = DB::table('folios')->where('id', $folioId)->value('reservation_id');
+        $totals = [];
 
-        if ($reservationId === null) {
+        foreach ($folioIds as $id) {
+            $totals[(int) $id] = ['net' => 0, 'tax' => 0, 'total' => 0, 'paid' => 0];
+        }
+
+        foreach (DB::table('folio_charges')->whereIn('folio_id', $folioIds)->get(['folio_id', 'amount', 'gst_amount', 'total']) as $charge) {
+            $sum = &$totals[(int) $charge->folio_id];
+            $sum['net'] += Money::cents($charge->amount);
+            $sum['tax'] += Money::cents($charge->gst_amount);
+            $sum['total'] += Money::cents($charge->total ?? $charge->amount);
+            unset($sum);
+        }
+
+        foreach ($this->creditRows($folioIds)->get(['folio_id', 'amount']) as $payment) {
+            $totals[(int) $payment->folio_id]['paid'] += Money::cents($payment->amount);
+        }
+
+        BulkUpdate::byId('folios', [
+            'charges_total' => self::MONEY_COLUMN,
+            'tax_total' => self::MONEY_COLUMN,
+            'grand_total' => self::MONEY_COLUMN,
+            'payments_total' => self::MONEY_COLUMN,
+            'balance' => self::MONEY_COLUMN,
+        ], array_map(fn (array $sum): array => [
+            'charges_total' => Money::decimal($sum['net']),
+            'tax_total' => Money::decimal($sum['tax']),
+            'grand_total' => Money::decimal($sum['total']),
+            'payments_total' => Money::decimal($sum['paid']),
+            'balance' => Money::decimal($sum['total'] - $sum['paid']),
+        ], $totals), ['updated_at' => now()]);
+
+        $this->syncAdvances($folioIds);
+    }
+
+    /**
+     * Each stay's advance paid is always the sum of its Advance payments, less any that were voided or reversed.
+     * It is never written on its own.
+     *
+     * @param  list<int>  $folioIds
+     */
+    private function syncAdvances(array $folioIds): void
+    {
+        // Every folio of the stays these folios belong to.
+        $stays = DB::table('folios')
+            ->whereIn('reservation_id', DB::table('folios')->whereIn('id', $folioIds)->whereNotNull('reservation_id')->select('reservation_id'))
+            ->pluck('reservation_id', 'id');
+
+        if ($stays->isEmpty()) {
             return;
         }
 
-        $folioIds = DB::table('folios')->where('reservation_id', $reservationId)->pluck('id');
-        $advanceIds = DB::table('folio_payments')->whereIn('folio_id', $folioIds)->where('payment_kind', 'Advance')->pluck('id');
-        $advance = 0;
+        $advances = $stays->mapWithKeys(fn (mixed $reservationId): array => [(int) $reservationId => 0])->all();
+        $advanceIds = DB::table('folio_payments')->whereIn('folio_id', $stays->keys())->where('payment_kind', 'Advance')->select('id');
 
         foreach (DB::table('folio_payments')
-            ->whereIn('folio_id', $folioIds)
+            ->whereIn('folio_id', $stays->keys())
             ->where(fn ($query) => $query->where('payment_kind', 'Advance')->orWhereIn('reverses_payment_id', $advanceIds))
-            ->get(['amount']) as $row) {
-            $advance += Money::cents($row->amount);
+            ->get(['folio_id', 'amount']) as $row) {
+            $advances[(int) $stays[$row->folio_id]] += Money::cents($row->amount);
         }
 
-        DB::table('reservations')->where('id', $reservationId)->update([
-            'advance_paid' => Money::decimal($advance),
-            'updated_at' => now(),
-        ]);
+        BulkUpdate::byId(
+            'reservations',
+            ['advance_paid' => self::MONEY_COLUMN],
+            array_map(fn (int $cents): array => ['advance_paid' => Money::decimal($cents)], $advances),
+            ['updated_at' => now()],
+        );
     }
 
     /**
      * The folio payments that count as credit: the ledger kinds, plus legacy deposit rows not yet reconciled.
+     *
+     * @param  int|list<int>  $folioIds
      */
-    public function creditRows(int $folioId): Builder
+    public function creditRows(int|array $folioIds): Builder
     {
         return DB::table('folio_payments')
-            ->where('folio_id', $folioId)
+            ->whereIn('folio_id', (array) $folioIds)
             ->where(fn ($query) => $query
                 ->whereIn('payment_kind', self::CREDIT_KINDS)
                 ->orWhere(fn ($legacy) => $legacy->where('payment_kind', self::LEGACY_DEPOSIT_KIND)->whereNull('reclassified_at')));

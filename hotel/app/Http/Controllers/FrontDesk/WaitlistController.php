@@ -9,7 +9,10 @@ use App\Support\Bookings\Bookings;
 use App\Support\BusinessDate;
 use App\Support\GuestIdentity;
 use App\Support\Pricing\RateEngine;
+use App\Support\Pricing\RateRestrictions;
+use App\Support\Reservations\RestrictionOverride;
 use App\Support\RoomAvailability;
+use App\Support\RoomWindow;
 use App\Support\StayGuests;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -36,10 +39,13 @@ class WaitlistController extends Controller
         private readonly RoomAvailability $availability,
         private readonly RateEngine $rates,
         private readonly StayGuests $guests,
+        private readonly RateRestrictions $restrictions,
+        private readonly RestrictionOverride $restrictionOverride,
     ) {}
 
     /**
-     * Waitlist entries, oldest stay first. Each one says whether its room type has a room free right now.
+     * Waitlist entries, oldest stay first. Each one says whether its room type has a room free right now, and which rate
+     * restrictions it would break if it were booked.
      */
     public function index(Property $property): JsonResponse
     {
@@ -50,6 +56,7 @@ class WaitlistController extends Controller
             ->where('reservations.status', 'Waitlist')
             ->orderBy('reservations.check_in_date')
             ->orderBy('reservations.created_at')
+            ->orderBy('reservations.id')
             ->get([
                 'reservations.id',
                 'reservations.code',
@@ -57,6 +64,7 @@ class WaitlistController extends Controller
                 'guests.phone',
                 'guests.email',
                 'reservations.room_type_id',
+                'reservations.rate_plan_id',
                 'room_types.room_type_name',
                 'reservations.check_in_date',
                 'reservations.check_out_date',
@@ -66,6 +74,16 @@ class WaitlistController extends Controller
                 'reservations.amount_after_tax',
                 'reservations.created_at',
             ]);
+
+        if ($entries->isEmpty()) {
+            return response()->json(['data' => []]);
+        }
+
+        $from = substr((string) $entries->min('check_in_date'), 0, 10);
+        $until = substr((string) $entries->max('check_out_date'), 0, 10);
+        $rules = $this->restrictions->rules($property, $from, $until);
+        $rooms = RoomWindow::load($property, $from, $until);
+        $defaultPlanId = $rules->isEmpty() ? null : $this->rates->defaultPlanId($property);
 
         return response()->json(['data' => $entries->map(fn (object $entry): array => [
             'id' => (int) $entry->id,
@@ -81,12 +99,18 @@ class WaitlistController extends Controller
             'adults' => (int) $entry->adults,
             'children' => (int) $entry->children,
             'estimated_total' => (float) $entry->amount_after_tax,
-            'rooms_free_now' => $this->availability->freeRooms(
-                $property,
+            'rooms_free_now' => $rooms->freeRooms(
                 (int) $entry->room_type_id,
                 (string) $entry->check_in_date,
                 (string) $entry->check_out_date,
             ),
+            'restrictions' => array_column($this->restrictions->broken(
+                $rules,
+                (int) $entry->room_type_id,
+                $entry->rate_plan_id !== null ? (int) $entry->rate_plan_id : $defaultPlanId,
+                substr((string) $entry->check_in_date, 0, 10),
+                substr((string) $entry->check_out_date, 0, 10),
+            ), 'message'),
             'created_at' => (string) $entry->created_at,
         ])->values()->all()]);
     }
@@ -163,14 +187,21 @@ class WaitlistController extends Controller
 
     /**
      * Turns a waitlist entry into a confirmed booking if its room type still has a room free.
-     * The price is taken again, so it matches today's rates.
+     * The price is taken again, so it matches today's rates. The rate restrictions are checked now, not when the guest
+     * joined the waitlist.
      */
-    public function book(Property $property, int $reservation): JsonResponse
+    public function book(Request $request, Property $property, int $reservation): JsonResponse
     {
-        $booked = DB::transaction(function () use ($property, $reservation): object {
+        $reason = $request->validate(['restriction_override_reason' => RestrictionOverride::RULES])['restriction_override_reason'] ?? null;
+
+        $booked = DB::transaction(function () use ($request, $property, $reservation, $reason): object {
             $this->businessDate->lockForClose($property);
 
             $entry = $this->waitlistEntry($property, $reservation);
+
+            if (substr((string) $entry->check_in_date, 0, 10) < $this->businessDate->current($property)->toDateString()) {
+                throw ValidationException::withMessages(['check_in_date' => 'The arrival date has already passed. Remove this entry, or make a new booking with later dates.']);
+            }
 
             $roomType = DB::table('room_types')->where('id', $entry->room_type_id)->first(['id', 'adults_capacity', 'children_capacity']);
             abort_if($roomType === null, Response::HTTP_UNPROCESSABLE_ENTITY);
@@ -189,6 +220,9 @@ class WaitlistController extends Controller
                 $entry->rate_plan_id !== null ? (int) $entry->rate_plan_id : null,
             );
 
+            $broken = $this->restrictions->check($property, (int) $entry->room_type_id, $quote['rate_plan']['id'] ?? null, substr((string) $entry->check_in_date, 0, 10), substr((string) $entry->check_out_date, 0, 10));
+            $overridden = $this->restrictionOverride->authorise($broken, $reason, $request->user());
+
             DB::table('reservations')->where('id', $entry->id)->update([
                 'status' => 'Confirmed',
                 'rate_plan_id' => $quote['rate_plan']['id'] ?? null,
@@ -199,6 +233,10 @@ class WaitlistController extends Controller
                 'updated_at' => now(),
             ]);
             Bookings::writeNightRates((int) $entry->id, $quote);
+
+            if ($overridden) {
+                $this->restrictionOverride->record($property, (int) $entry->id, $broken, (string) $reason, $request->user());
+            }
 
             return $entry;
         });

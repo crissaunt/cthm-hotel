@@ -21,7 +21,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <p v-if="isOpen === false" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+  <p v-if="isOpen === false" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
     The cashbox is closed, so this cash will not be listed in it.
     <!-- A new tab, so nothing typed here is lost. -->
     <RouterLink to="/front-desk/cashbox" target="_blank" class="font-semibold underline">Open the cashbox in a new tab</RouterLink>

@@ -47,6 +47,7 @@ final class PermissionCatalogue
             'reservations.cancel' => 'Cancel a booking before arrival, with the charge its cancellation policy sets',
             'reservations.amend' => 'Change a booking\'s dates, room type, guests or rate plan, and record its guarantee',
             'reservations.override_fee' => 'Change or waive a cancellation or no-show charge, with a recorded reason',
+            'reservations.override_restrictions' => 'Take a booking that breaks a rate restriction, with a recorded reason',
         ];
     }
 

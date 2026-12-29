@@ -6,9 +6,12 @@ use App\Models\Property;
 use App\Models\User;
 use App\Support\Audit\AuditLogger;
 use App\Support\BookingFile;
+use App\Support\BulkUpdate;
 use App\Support\BusinessDate;
+use App\Support\Folio\Payers;
 use App\Support\Money;
 use App\Support\Pricing\RateEngine;
+use App\Support\Pricing\RateRestrictions;
 use App\Support\RoomAvailability;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -35,6 +38,9 @@ final class Amendments
         private readonly DepositRequirement $deposits,
         private readonly History $history,
         private readonly AuditLogger $audit,
+        private readonly Payers $payers,
+        private readonly RateRestrictions $restrictions,
+        private readonly RestrictionOverride $restrictionOverride,
     ) {}
 
     /**
@@ -50,7 +56,7 @@ final class Amendments
 
     /**
      * @param  array<string, mixed>  $changes
-     * @param  array{revision: int, expected_total: mixed, quote_token: string, reason: string, requested_by: string, channel: string, note?: ?string, key?: ?string}  $input
+     * @param  array{revision: int, expected_total: mixed, quote_token: string, reason: string, requested_by: string, channel: string, note?: ?string, key?: ?string, restriction_override_reason?: ?string}  $input
      * @return array{created: bool, result: array<string, mixed>}
      */
     public function amend(Property $property, int $reservationId, array $changes, array $input, ?User $user): array
@@ -85,6 +91,9 @@ final class Amendments
                 throw ValidationException::withMessages(['room_type_id' => 'No room is free for the new dates.']);
             }
 
+            $overrideReason = $input['restriction_override_reason'] ?? null;
+            $overridden = $this->restrictionOverride->authorise($work['broken'], $overrideReason, $user);
+
             $before = clone $reservation;
             $new = $work['new'];
 
@@ -108,14 +117,17 @@ final class Amendments
             DB::table('reservation_night_rates')->where('reservation_id', $reservation->id)->whereNotIn('stay_date', $work['posted'])->delete();
             DB::table('reservation_night_rates')->where('reservation_id', $reservation->id)->where('stay_date', '>=', $new['check_out_date'])->delete();
 
+            $postedIndex = [];
+            $newNights = [];
+
             foreach ($work['nights'] as $index => $night) {
                 if ($night['posted']) {
-                    DB::table('reservation_night_rates')->where('reservation_id', $reservation->id)->where('stay_date', $night['date'])->update(['idx' => $index]);
+                    $postedIndex[$night['date']] = $index;
 
                     continue;
                 }
 
-                DB::table('reservation_night_rates')->insert([
+                $newNights[] = [
                     'reservation_id' => $reservation->id,
                     'idx' => $index,
                     'stay_date' => $night['date'],
@@ -123,8 +135,20 @@ final class Amendments
                     'gst_rate' => $night['rate'],
                     'created_at' => now(),
                     'updated_at' => now(),
-                ]);
+                ];
             }
+
+            if ($postedIndex !== []) {
+                $kept = DB::table('reservation_night_rates')
+                    ->where('reservation_id', $reservation->id)
+                    ->whereIn('stay_date', array_keys($postedIndex))
+                    ->pluck('stay_date', 'id')
+                    ->map(fn (mixed $date): array => ['idx' => $postedIndex[substr((string) $date, 0, 10)]])
+                    ->all();
+                BulkUpdate::byId('reservation_night_rates', ['idx' => 'integer'], $kept);
+            }
+
+            DB::table('reservation_night_rates')->insert($newNights);
 
             $after = DB::table('reservations')->where('id', $reservation->id)->first();
 
@@ -142,6 +166,10 @@ final class Amendments
                 ], fn ($value): bool => $value !== null),
             ]);
 
+            if ($overridden) {
+                $this->restrictionOverride->record($property, (int) $reservation->id, $work['broken'], (string) $overrideReason, $user);
+            }
+
             return ['created' => true, 'reservation' => $after, 'work' => $public, 'before' => $before];
         });
 
@@ -158,7 +186,7 @@ final class Amendments
             ], $property, $user);
         }
 
-        $folio = DB::table('folios')->where('reservation_id', $reservation->id)->first(['id', 'balance']);
+        $folio = DB::table('folios')->where('reservation_id', $reservation->id)->first();
 
         return ['created' => $outcome['created'], 'result' => [
             'id' => (int) $reservation->id,
@@ -168,6 +196,8 @@ final class Amendments
             'total' => Money::float(Money::cents($reservation->amount_after_tax)),
             'advance_paid' => Money::float(Money::cents($reservation->advance_paid)),
             'folio_balance' => $folio === null ? null : Money::float(Money::cents($folio->balance)),
+            // Money is owed back only when the guest has paid more than the changed stay costs, not merely more than is on the folio.
+            'owed_to_guest' => $folio === null ? 0.0 : Money::float(max(0, -$this->payers->leftToPay($folio, $reservation))),
             'reconfirmation_required' => $outcome['work']['reconfirmation_required'] ?? null,
             'room_unassigned' => $outcome['work']['room_unassigned'] ?? null,
         ]];
@@ -177,7 +207,7 @@ final class Amendments
      * Works out the amended stay. Shared by the quote and the locked amendment so both reach the same figures.
      *
      * @param  array<string, mixed>  $changes
-     * @return array{public: array<string, mixed>, new: array<string, mixed>, nights: list<array{date: string, net: int, tax: int, rate: string, posted: bool, kept: bool}>, posted: list<string>, net: int, tax: int}
+     * @return array{public: array<string, mixed>, new: array<string, mixed>, nights: list<array{date: string, net: int, tax: int, rate: string, posted: bool, kept: bool}>, posted: list<string>, net: int, tax: int, broken: list<array{rule_id: int, rule: string, type: string, date: string, message: string}>}
      */
     private function work(Property $property, object $reservation, array $changes, CarbonImmutable $businessDate): array
     {
@@ -297,6 +327,10 @@ final class Amendments
             $available = false;
         }
 
+        // A group is booked with no rate plan, so its rooms follow only the rules for every plan, until one is given a plan.
+        $planId = $reservation->group_booking_id === null ? ($quote['rate_plan']['id'] ?? null) : $new['rate_plan_id'];
+        $broken = $this->restrictions->brokenByChange($property, $reservation, $new, $planId, $inHouse);
+
         $roomUnassigned = ! $inHouse && $reservation->room_id !== null && ($roomClash || $new['room_type_id'] !== (int) $reservation->room_type_id);
         $totalCents = $net + $tax;
         $advanceCents = Money::cents($reservation->advance_paid ?? 0);
@@ -323,6 +357,7 @@ final class Amendments
             'nights_at_booked_rate' => count(array_filter($nights, fn (array $night): bool => $night['kept'] && ! $night['posted'])),
             'nights_repriced' => count(array_filter($nights, fn (array $night): bool => ! $night['kept'])),
             'available' => $available,
+            'restrictions' => array_column($broken, 'message'),
             'room_unassigned' => $roomUnassigned,
             'advance_paid' => Money::float($advanceCents),
             'deposit_required' => $requirement['required'],
@@ -337,7 +372,7 @@ final class Amendments
             $reservation->id, $reservation->revision, $reservation->status, json_encode($new), $net, $tax, $public['business_date'], $available ? 1 : 0,
         ]), (string) config('app.key'));
 
-        return ['public' => $public, 'new' => $new, 'nights' => $nights, 'posted' => $posted, 'net' => $net, 'tax' => $tax];
+        return ['public' => $public, 'new' => $new, 'nights' => $nights, 'posted' => $posted, 'net' => $net, 'tax' => $tax, 'broken' => $broken];
     }
 
     /**

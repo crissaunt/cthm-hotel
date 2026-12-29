@@ -15,7 +15,9 @@ Screens that work today:
 
 Gaps, as of the latest work (check before relying on any of these): the laundry folio posting, the restaurant till, the room move from the tape chart, the rate change, group cancel and edit, the occupant list on the registration card, ID photos, deposit waive and refund. Booking payment: a deposit taken at booking is posted as an Advance payment on the folio in the same transaction as the booking. Refunds and waiving a deposit at booking are not built. The booking file (guest history review, special request review, payment arrangement, confirmation to the guest) shows incomplete for older bookings, since nothing is backfilled. Staff record the confirmation method; the system sends no email. Booking conditions on the confirmation are a default text until a property has its own.
 
-Booking rates apply the room type price, the matching season and the chosen rate plan, and the night audit posts each night's own rate. Not priced yet, and listed as "not included" on every quote: children, extra beds, room levy, long-stay discounts, vouchers, company and agent rates, rate restrictions (stop-sell, closed to arrival, minimum and maximum nights), and group booking prices. A waitlist entry is a reservation with status Waitlist. It holds no room, and nobody is told automatically when a room opens.
+Booking rates apply the room type price, the matching season and the chosen rate plan, and the night audit posts each night's own rate. Not priced yet, and listed as "not included" on every quote: children, extra beds, room levy, long-stay discounts, vouchers, company and agent rates, and group booking prices. A season whose minimum nights is not met is left out of the price, and the quote says so. A waitlist entry is a reservation with status Waitlist. It holds no room, and nobody is told automatically when a room opens.
+
+Rate restrictions (stop-sell, closed to arrival or departure, minimum and maximum nights) are set under Settings → Rates and stored in `rate_restrictions`. `App\Support\Pricing\RateRestrictions` works out which ones a stay breaks. New booking, booking a waitlist entry, changing a booking and booking a group all check it on the server and refuse with 422 on `rate_restrictions`. A user with `reservations.override_restrictions` (Hotel Admin) can send `restriction_override_reason`; `App\Support\Reservations\RestrictionOverride` keeps it in `reservation_changes` and the audit log. A change to a booking checks only what changed, and an in-house guest can always leave early. Groups have no rate plan, so only rules for every plan apply to them. Any new way to save a booking must call both classes.
 
 Who pays: a stay's room (and its tax) can be billed to a company or travel agent approved for billing; the guest pays the extras. The choice is kept on the folio and can change until check-out, when `App\Support\Folio\Payers` moves the room off the folio as a "Billed to Account" credit and records an Invoice in `city_ledger_entries`. What the guest owes is `payer.guest_owes`, not the folio balance. Recording an account's payments, credit limits, commission, emailed invoices and billing a group booking to an account are not built.
 
@@ -38,6 +40,7 @@ hotel/   Laravel 13 API on PHP 8.5, Sanctum auth, PostgreSQL in dev, SQLite in t
 fe/      Vue 3 + TypeScript + Vite + Tailwind 4 + FontAwesome (the front-end app)
 context/ background notes (mostly empty)
 docs/    system notes and configuration notes (system-context.md is stale; docs/ is gitignored)
+DESIGN.md  design system: colors, layout, components, typography, UX rules
 DEPLOY.md  free hosting guide (Neon, Render, Cloudflare Pages) and the production .env checklist
 render.yaml  Render blueprint for the API (hotel/Dockerfile, hotel/docker/start.sh)
 skills/  content-writing skill
@@ -56,6 +59,7 @@ scripts/ validation: validate-on-edit.sh (the edit hook) and validate.sh (run ev
 - `app/Support/`: shared logic used by controllers.
   - `Access/`: permission and role definitions, including `RoleDefinitions`.
   - `Folio/`: `Folios::openMissing()` and `recalculate()`, `Ledger` (all folio writes), `Payers` (who pays, and billing accounts).
+  - `Pricing/`: `RateEngine` (the price of a stay) and `RateRestrictions` (the dates and lengths of stay that are closed).
   - `Housekeeping.php`: task creation and time helpers.
   - `NightAudit.php`, `RoomOccupancy.php`, `RoomReadiness.php`, `GuestIdentity.php`, `BusinessDate.php`, `Audit/AuditLogger`.
   - `SampleData.php`: demo data.
@@ -82,6 +86,8 @@ Operational tables (reservations, guests, folios, laundry, housekeeping tasks) a
 
 ## Conventions
 
+**Design.** Read `DESIGN.md` before making or changing any screen, component or style. It is the target design for the whole app. Where it differs from the shadow, icon or corner notes below, `DESIGN.md` is the goal and the notes describe the code today; its last section says how to handle the parts not migrated yet.
+
 **Permissions and access.** Permission names look like `front_desk.view`, `housekeeping.view`, `housekeeping.update`, `housekeeping.supervise`, `config.view`. A supervisor is a user with `housekeeping.supervise`. Every property route also checks that the user is attached to that property, so a user with access to one hotel gets a 403 on another.
 
 **Errors.** Validation failures use `ValidationException::withMessages` (422). Business rules that fail use `abort_if` or `abort_unless` with a plain message. The UI shows the first message through `errorMessage(e)`.
@@ -94,11 +100,11 @@ Operational tables (reservations, guests, folios, laundry, housekeeping tasks) a
 
 **Sidebars and overlays.** Panels open as right-side sidebars or centred dialogs with local state, not as new URLs. A click outside a sidebar does not close it: use its Close button, so a stray click cannot lose what was typed. Use `fixed inset-y-0 right-0 z-50` for a sidebar and `z-40 bg-ink/40` for its backdrop. Sidebars and dialogs take focus when they open (`tabindex="-1"` and `focus()` on mount) so Escape works.
 
-**Text sizes.** The app uses only 11px, 13px and 15px. `main.css` maps `text-xs` to 11px, `text-sm` to 13px, and `text-base` and every larger step (`text-lg` to `text-9xl`) to 15px. Body text with no class is 15px. Do not use `text-[...]` sizes. Show heading levels with weight (`font-semibold`, `font-bold`), not size. To size an icon, use a FontAwesome class such as `fa-xl`, not a text class.
+**Text sizes.** `main.css` sets the scale from `DESIGN.md`: `text-xs` 12px, `text-sm` 13px, `text-base` 14px (body text with no class), `text-lg` 16px, `text-xl` 18px, `text-2xl` 24px, `text-3xl` 26px, `text-4xl` 28px, `text-5xl` 30px, `text-6xl` and up 32px. Page titles use `text-2xl` to `text-4xl`, section titles `text-lg` or `text-xl`. Do not use `text-[...]` sizes. To size an icon, use a FontAwesome class such as `fa-xl`, not a text class.
 
 **Shadows.** No shadow on in-page cards and sections. Keep shadows on sidebars, modals, popovers and controls only.
 
-**Tailwind.** Brand tokens: `bg-brand`, `bg-brand-soft`, `ring-brand-line`, `text-ink`, `text-muted`, `rounded-xs`, `rounded-sm`, `bg-ink/40` for overlays.
+**Tailwind.** Brand tokens: `bg-brand`, `hover:bg-brand-dark` (hover shade), `bg-brand-soft`, `bg-brand-subtle`, `bg-canvas` (page background), `ring-brand-line`, `text-ink`, `text-muted`, `rounded-xs`, `rounded-sm`, `bg-ink/40` for overlays.
 
 **Test helpers.** Pest helper functions are global. Their names must be unique across the whole test suite. Use a short prefix per area, for example `ln` for laundry, `hk` for housekeeping, `transferRoom` for room transfers.
 

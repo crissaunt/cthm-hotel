@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import PageTutorialButton from '@/components/PageTutorialButton.vue'
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 import { errorMessage } from '@/lib/api'
 import { readPage } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
@@ -33,6 +34,8 @@ interface Reservation {
   balance: number | null
   /** Nothing charged or paid yet, so a balance of zero does not mean paid. */
   bill_empty: boolean
+  /** What the guest still has to pay for the whole stay. Set before arrival, when no room night is on the bill yet. */
+  to_pay?: number | null
   planned_check_in: string | null
   planned_check_out: string | null
   file: BookingFileState | null
@@ -68,7 +71,7 @@ const hasFilters = computed(
 )
 
 const emptyText = computed(() =>
-  hasFilters.value ? 'No reservations match these filters.' : 'No reservations yet. They appear here once bookings are made.',
+  hasFilters.value ? 'No booking still to arrive matches.' : 'No bookings still to arrive. They appear here once bookings are made.',
 )
 
 function money(amount: number): string {
@@ -168,6 +171,12 @@ const pageGroups = computed(() => {
   return groups
 })
 
+/** The count on a quick view. A dash until it is known, so a list that did not load never reads as zero. */
+function viewCount(which: View): number | string {
+  const needsDate = ['overdue', 'today', 'tomorrow', 'week'].includes(which)
+  return listState.value !== 'ready' || (needsDate && !businessDate.value) ? '–' : viewCounts.value[which]
+}
+
 const arrivalsByDate = computed(() => {
   const counts = new Map<string, number>()
   for (const row of shown.value) counts.set(row.arrival, (counts.get(row.arrival) ?? 0) + 1)
@@ -188,9 +197,9 @@ function nights(row: Reservation): number {
   return Math.max(daysBetween(row.arrival, row.departure), 1)
 }
 
-// What the guest still owes: the folio balance once there is one, otherwise the booking total less the advance.
+// What the guest still owes: before arrival, what is left of the whole stay. After that, the folio balance.
 function due(row: Reservation): number {
-  return row.balance ?? Math.max(row.total - row.advance, 0)
+  return row.to_pay ?? row.balance ?? Math.max(row.total - row.advance, 0)
 }
 
 function paidShare(row: Reservation): number {
@@ -208,6 +217,12 @@ let requestId = 0
 async function loadReservations() {
   if (workingProperty.id === null) return
   const id = ++requestId
+  // The server refuses such a range. The rows stay until the dates make sense.
+  if (checkInFrom.value && checkInTo.value && checkInTo.value < checkInFrom.value) {
+    loading.value = false
+    error.value = 'The second arrival date is before the first. Pick a later date.'
+    return
+  }
   loading.value = true
   error.value = ''
 
@@ -245,6 +260,9 @@ async function loadCurrency() {
     })
   } catch (e) {
     error.value = errorMessage(e)
+    // Amounts can still show: the list of hotels has the currency too.
+    currency.value = workingProperty.list.find((item) => item.id === workingProperty.id)?.currency ?? currency.value
+    currencyReady.value = true
   }
 }
 
@@ -282,46 +300,50 @@ onMounted(() => {
 </script>
 
 <template>
-  <Alert :message="listState === 'error' && !reservations.length ? '' : error" />
+  <Alert class="rounded-lg!" :message="listState === 'error' && !reservations.length ? '' : error" />
   <p role="status" class="sr-only">{{ loading ? 'Loading reservations' : '' }}</p>
 
   <!-- Exactly as tall as the screen below the header (4rem) and the page padding (2rem). -->
-  <section class="flex flex-col overflow-hidden rounded-sm border border-brand-line bg-white md:h-[calc(100dvh-6rem)]">
+  <section class="flex flex-col overflow-hidden rounded-xl border border-brand-line bg-white md:h-[calc(100dvh-6rem)]">
     <div class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 px-6 pb-1 pt-3">
-      <h1 class="font-semibold text-ink">Reservations</h1>
-      <p v-if="businessDate" class="mr-auto text-xs text-muted">Business date {{ longDate(businessDate) }}</p>
+      <div class="flex flex-wrap items-center gap-3">
+        <h1 class="text-2xl font-semibold tracking-tight text-ink">Bookings</h1>
+        <PageTutorialButton lesson="fd-reservations" />
+      </div>
+      <p data-tour="fd.res.date" v-if="businessDate" class="mr-auto text-xs text-muted">Business date {{ longDate(businessDate) }}</p>
 
       <div class="relative w-full sm:w-80">
         <Icon name="magnifying-glass" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-        <input
+        <input data-tour="fd.res.search"
           v-model="search"
           type="search"
           placeholder="Guest, reference, room or room type"
           aria-label="Search reservations"
-          class="w-full rounded-xs bg-white py-2 pl-10 pr-3 text-sm text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand/30"
+          class="w-full rounded-lg bg-white py-2 pl-10 pr-3 text-sm text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand/30"
         />
       </div>
 
-      <div class="flex items-center gap-2 text-sm text-muted">
+      <div class="flex flex-wrap items-center gap-2 text-sm text-muted">
         <span>Arriving</span>
-        <input
+        <input data-tour="fd.res.from"
           v-model="checkInFrom"
           type="date"
           aria-label="Check-in from"
-          class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+          class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
         />
         <span>to</span>
-        <input
+        <input data-tour="fd.res.to"
           v-model="checkInTo"
           type="date"
+          :min="checkInFrom"
           aria-label="Check-in to"
-          class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+          class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
         />
       </div>
     </div>
 
-    <div class="flex shrink-0 overflow-x-auto border-b border-brand-line px-2" role="group" aria-label="Show">
-      <button
+    <div data-tour="fd.res.views" class="flex shrink-0 overflow-x-auto border-b border-brand-line px-2" role="group" aria-label="Show">
+      <button :data-tour="`fd.res.view.${item.key}`"
         v-for="item in views"
         :key="item.key"
         type="button"
@@ -332,7 +354,7 @@ onMounted(() => {
       >
         {{ item.label }}
         <span
-          class="min-w-6 rounded-xs px-1.5 py-0.5 text-center text-xs font-semibold tabular-nums"
+          class="min-w-6 rounded-md px-1.5 py-0.5 text-center text-xs font-semibold tabular-nums"
           :class="
             item.tone === 'danger' && viewCounts[item.key] > 0
               ? 'bg-rose-100 text-rose-800'
@@ -343,7 +365,7 @@ onMounted(() => {
                   : 'bg-gray-100 text-muted'
           "
         >
-          {{ viewCounts[item.key] }}
+          {{ viewCount(item.key) }}
         </span>
       </button>
     </div>
@@ -355,7 +377,7 @@ onMounted(() => {
       :class="{ 'opacity-60': loading && listState === 'ready' }"
       :aria-busy="loading"
     >
-      <table class="w-full min-w-[64rem] text-left text-sm">
+      <table data-tour="fd.res.table" class="w-full min-w-[64rem] text-left text-sm">
         <thead class="sticky top-0 z-10 bg-white text-xs text-muted">
           <tr class="h-8 border-b border-brand-line">
             <th scope="col" class="pl-6 pr-4 font-semibold">Guest</th>
@@ -370,7 +392,7 @@ onMounted(() => {
 
         <tbody v-for="group in pageGroups" :key="group.date">
           <tr class="h-6 border-b border-brand-line">
-            <th
+            <th data-tour="fd.res.group"
               colspan="7"
               scope="colgroup"
               class="px-6 text-left text-xs font-semibold"
@@ -383,15 +405,15 @@ onMounted(() => {
               <span class="inline-flex items-center gap-2">
                 <Icon v-if="dateHeading(group.date).tone === 'danger'" name="triangle-exclamation" />
                 {{ dateHeading(group.date).label }}
-                <span class="font-normal opacity-80">· {{ longDate(group.date) }} · {{ plural(arrivalsByDate.get(group.date) ?? group.rows.length, 'arrival') }}</span>
+                <span class="font-normal opacity-80">{{ businessDate ? `· ${longDate(group.date)} ` : '' }}· {{ plural(arrivalsByDate.get(group.date) ?? group.rows.length, 'arrival') }}</span>
               </span>
             </th>
           </tr>
 
-          <tr
+          <tr data-tour="fd.res.row"
             v-for="reservation in group.rows"
             :key="reservation.id"
-            class="fit-row group cursor-pointer border-b border-brand-line last:border-0 hover:bg-gray-200 focus:bg-brand-soft/40 focus:outline-none"
+            class="fit-row group cursor-pointer border-b border-brand-line last:border-0 hover:bg-gray-100 focus:bg-brand-soft/40 focus:outline-none"
             tabindex="0"
             @click="selectedId = reservation.id"
             @keydown.enter="selectedId = reservation.id"
@@ -465,7 +487,7 @@ onMounted(() => {
                   <span class="h-1.5 w-16 overflow-hidden rounded-full bg-gray-200" aria-hidden="true">
                     <span class="block h-full rounded-full bg-emerald-600" :style="{ width: `${paidShare(reservation)}%` }" />
                   </span>
-                  <span v-if="due(reservation) <= 0 && reservation.bill_empty" class="text-muted">No charges yet</span>
+                  <span v-if="due(reservation) <= 0 && reservation.bill_empty" class="text-muted">{{ reservation.to_pay === 0 && reservation.total > 0 ? 'Company or agent pays' : 'No charges yet' }}</span>
                   <span v-else-if="due(reservation) <= 0" class="font-medium text-emerald-700">Paid</span>
                   <span v-else-if="reservation.advance > 0" class="tabular-nums text-muted">{{ money(due(reservation)) }} due</span>
                   <span v-else class="text-muted">Nothing paid</span>
@@ -491,13 +513,20 @@ onMounted(() => {
             <td colspan="7" class="fit-empty px-4 text-center text-sm text-rose-800">{{ error }}</td>
           </tr>
           <tr v-else>
-            <td colspan="7" class="fit-empty px-4 text-center text-sm text-muted">{{ emptyText }}</td>
+            <td colspan="7" class="fit-empty px-4 text-center text-sm text-muted">
+              <p>{{ emptyText }}</p>
+              <p v-if="search.trim()" class="mt-1">
+                Guests who are staying are in
+                <RouterLink to="/front-desk/in-house?tab=inhouse" class="font-medium text-brand hover:underline">Guests in Hotel</RouterLink>. Past stays are in
+                <RouterLink to="/front-desk/guest-history" class="font-medium text-brand hover:underline">Guests</RouterLink>.
+              </p>
+            </td>
           </tr>
         </tbody>
       </table>
     </div>
 
-    <TablePager
+    <TablePager data-tour="fd.res.pager"
       v-if="shown.length"
       v-model:page="page"
       class="mt-auto shrink-0 px-6 py-1.5"

@@ -4,6 +4,7 @@ import { api, errorMessage, fieldErrors } from '@/lib/api'
 import { formatMoney, requestKey, shortDate, type ReservationDetail } from '@/lib/reservation-detail'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
+import RestrictionNotice from '@/components/RestrictionNotice.vue'
 
 /**
  * Changes a booking's dates, room type or guests. The desk checks the new price first; the server saves the change only
@@ -50,6 +51,8 @@ interface Quote {
   nights_at_booked_rate: number
   nights_repriced: number
   available: boolean
+  /** Rate restrictions the change breaks. Missing from the tutorial's example answers. */
+  restrictions?: string[]
   room_unassigned: boolean
   advance_paid: number
   deposit_required: number | null
@@ -68,6 +71,8 @@ interface Result {
   total: number
   advance_paid: number
   folio_balance: number | null
+  /** Paid beyond what the changed stay costs. */
+  owed_to_guest: number
   reconfirmation_required: boolean | null
   room_unassigned: boolean | null
 }
@@ -89,6 +94,8 @@ const form = ref({
 })
 const quote = ref<Quote | null>(null)
 const quotedFor = ref('')
+const overrideReason = ref('')
+const restrictions = computed(() => quote.value?.restrictions ?? [])
 const result = ref<Result | null>(null)
 const quoting = ref(false)
 const saving = ref(false)
@@ -114,6 +121,7 @@ const ready = computed(
   () =>
     quoteCurrent.value &&
     quote.value!.available &&
+    (restrictions.value.length === 0 || overrideReason.value.trim() !== '') &&
     form.value.reason !== '' &&
     form.value.requested_by.trim() !== '' &&
     (form.value.reason !== 'Other' || form.value.note.trim() !== ''),
@@ -142,6 +150,7 @@ async function check() {
     const res = await api.post<{ data: Quote }>(`/properties/${props.propertyId}/reservations/${props.detail.id}/amendment-quote`, changes.value)
     quote.value = res.data.data
     quotedFor.value = sent
+    overrideReason.value = ''
     key.value = requestKey()
   } catch (e) {
     quote.value = null
@@ -169,6 +178,7 @@ async function save() {
         note: form.value.note.trim() || null,
         requested_by: form.value.requested_by.trim(),
         channel: form.value.channel,
+        restriction_override_reason: restrictions.value.length > 0 ? overrideReason.value.trim() : undefined,
       },
       { headers: { 'Idempotency-Key': key.value } },
     )
@@ -178,7 +188,7 @@ async function save() {
     errors.value = fieldErrors(e)
     error.value = errorMessage(e)
     // The booking or the price moved on: show the new quote and let the desk confirm again.
-    if (errors.value.quote_token || errors.value.revision) {
+    if (errors.value.quote_token || errors.value.revision || errors.value.rate_restrictions) {
       quote.value = null
     }
   } finally {
@@ -193,7 +203,7 @@ onMounted(() => {
 })
 
 const inputClass =
-  'mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30 disabled:bg-gray-50 disabled:text-muted'
+  'mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30 disabled:bg-gray-50 disabled:text-muted'
 </script>
 
 <template>
@@ -206,16 +216,16 @@ const inputClass =
     class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-ink/40 p-4 outline-none"
     @keydown.esc.stop="emit('close')"
   >
-    <div class="my-4 w-full max-w-2xl rounded-sm bg-white shadow-xl">
+    <div data-tour="fd.amend" class="my-4 w-full max-w-2xl rounded-xl bg-white shadow-xl">
       <header class="flex items-center justify-between gap-4 border-b border-brand-line px-6 py-4">
         <div>
           <h2 id="amend-booking-title" class="text-lg font-semibold text-ink">Change booking</h2>
           <p class="text-sm text-muted">{{ detail.ref }} · {{ detail.guest.name }}</p>
         </div>
-        <button
+        <button data-tour="fd.amend.close"
           type="button"
           aria-label="Close"
-          class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
+          class="flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-gray-100 hover:text-ink"
           @click="emit('close')"
         >
           <Icon name="xmark" />
@@ -223,27 +233,27 @@ const inputClass =
       </header>
 
       <div class="space-y-4 px-6 py-5">
-        <Alert :message="error" />
+        <Alert class="rounded-lg!" :message="error" />
 
         <template v-if="result">
-          <p class="rounded-xs bg-emerald-50 p-3 text-sm text-emerald-800">The booking is changed. New total {{ money(result.total) }}.</p>
-          <p v-if="result.folio_balance !== null && result.folio_balance < 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
-            {{ money(-result.folio_balance) }} is now owed back to the guest. Nothing was refunded: record the refund on the bill once the money is
+          <p class="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">The booking is changed. New total {{ money(result.total) }}.</p>
+          <p v-if="result.owed_to_guest > 0" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+            {{ money(result.owed_to_guest) }} is now owed back to the guest. Nothing was refunded: record the refund on the bill once the money is
             returned.
           </p>
-          <p v-if="result.room_unassigned" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+          <p v-if="result.room_unassigned" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
             The room was released. Assign a room for the new stay.
           </p>
-          <p v-if="result.reconfirmation_required" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+          <p v-if="result.reconfirmation_required" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
             The guest must be told the new details. Send the booking confirmation again.
           </p>
           <div class="flex justify-end">
-            <button type="button" class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white" @click="emit('close')">Done</button>
+            <button type="button" class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark" @click="emit('close')">Done</button>
           </div>
         </template>
 
         <template v-else>
-          <p v-if="inHouse" class="rounded-xs bg-gray-50 p-3 text-xs text-muted ring-1 ring-brand-line">
+          <p v-if="inHouse" class="rounded-lg bg-gray-50 p-3 text-xs text-muted ring-1 ring-brand-line">
             The guest is in house: change the departure or the guests here. Use Change room to move rooms.
           </p>
           <div class="grid gap-4 sm:grid-cols-2">
@@ -286,7 +296,7 @@ const inputClass =
             <button
               type="button"
               :disabled="quoting"
-              class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:opacity-50"
+              class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100 disabled:opacity-50"
               @click="check"
             >
               {{ quoting ? 'Checking…' : quoteCurrent ? 'Check again' : 'Check price and rooms' }}
@@ -294,7 +304,7 @@ const inputClass =
           </div>
 
           <template v-if="quote && quoteCurrent">
-            <section class="rounded-xs bg-gray-50 p-4 text-sm ring-1 ring-brand-line">
+            <section class="rounded-lg bg-gray-50 p-4 text-sm ring-1 ring-brand-line">
               <dl class="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <div>
                   <dt class="text-xs text-muted">Now</dt>
@@ -337,9 +347,10 @@ const inputClass =
                 </template>
                 {{ quote.nights_repriced }} priced at today's rate.
               </p>
-              <p v-if="!quote.available" class="mt-3 rounded-xs bg-red-50 p-2 text-sm text-red-800">
+              <p v-if="!quote.available" class="mt-3 rounded-lg bg-red-50 p-2 text-sm text-red-800">
                 No room is free for these dates. Choose other dates or another room type.
               </p>
+              <RestrictionNotice v-if="quote.available" v-model:reason="overrideReason" :messages="restrictions" class="mt-3" />
               <p v-if="quote.room_unassigned" class="mt-3 text-xs text-amber-800">
                 The assigned room is not kept; assign one again after the change.
               </p>
@@ -389,13 +400,13 @@ const inputClass =
                 <span v-if="errors.note" class="mt-1 block text-xs text-red-700">{{ errors.note }}</span>
               </label>
               <div class="flex justify-end gap-2 sm:col-span-2">
-                <button type="button" class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line" @click="emit('close')">
+                <button type="button" class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line" @click="emit('close')">
                   Keep as is
                 </button>
                 <button
                   type="submit"
                   :disabled="saving || !ready"
-                  class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                  class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {{ saving ? 'Saving…' : `Change booking · ${money(quote.proposed.total)}` }}
                 </button>

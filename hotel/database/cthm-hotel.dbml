@@ -3297,8 +3297,8 @@ Ref: rate_guardrails.property_id > properties.id
 Ref: rate_guardrails.room_type_id > room_types.id [delete: set null]
 Ref: rate_plans.property_id > properties.id
 Ref: rate_restrictions.property_id > properties.id
-Ref: rate_restrictions.rate_plan_id > rate_plans.id [delete: set null]
-Ref: rate_restrictions.room_type_id > room_types.id [delete: set null]
+Ref: rate_restrictions.rate_plan_id > rate_plans.id [delete: restrict]
+Ref: rate_restrictions.room_type_id > room_types.id [delete: restrict]
 Ref: recreation_bookings.customer_id > recreation_customers.id [delete: set null]
 Ref: recreation_bookings.facility_id > recreation_facilities.id
 Ref: recreation_bookings.property_id > properties.id

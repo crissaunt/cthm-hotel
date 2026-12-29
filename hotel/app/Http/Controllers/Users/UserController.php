@@ -26,7 +26,7 @@ class UserController extends Controller
     public function index(Request $request): AnonymousResourceCollection
     {
         $users = User::query()
-            ->with('roles')
+            ->with('roles.permissions', 'properties')
             ->when($request->filled('search'), function (Builder $query) use ($request): void {
                 $term = '%'.$request->string('search')->trim()->toString().'%';
 

@@ -98,9 +98,9 @@ const statusClass = computed(() => {
     case 'Checked In':
       return 'bg-emerald-50 text-emerald-800 ring-emerald-200'
     case 'Confirmed':
-      return 'bg-brand-soft text-brand ring-brand-line'
+      return 'bg-sky-50 text-sky-800 ring-sky-200'
     case 'Checked Out':
-      return 'bg-gray-100 text-ink/80 ring-gray-200'
+      return 'bg-gray-100 text-ink/80 ring-brand-line'
     default:
       return 'bg-amber-50 text-amber-800 ring-amber-200'
   }
@@ -228,14 +228,14 @@ function printCard() {
   window.print()
 }
 
-const inputClass = 'h-9 w-full rounded-xs bg-white px-3 text-sm text-ink ring-1 ring-gray-300 focus:ring-brand'
+const inputClass = 'h-9 w-full rounded-lg bg-white px-3 text-sm text-ink ring-1 ring-gray-300 focus:ring-brand'
 const labelClass = 'block text-xs font-semibold text-ink/70'
 </script>
 
 <template>
   <div class="print:hidden">
-    <Alert :message="error" />
-    <p v-if="notice" role="status" class="mb-4 rounded-xs bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800 ring-1 ring-emerald-200">
+    <Alert class="rounded-lg!" :message="error" />
+    <p v-if="notice" role="status" class="mb-4 rounded-lg bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800 ring-1 ring-emerald-200">
       {{ notice }}
     </p>
 
@@ -243,9 +243,9 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <RouterLink to="/front-desk/in-house" class="inline-flex items-center gap-2 text-sm text-muted hover:text-brand">
           <Icon name="arrow-left" />
-          In House
+          Guests in Hotel
         </RouterLink>
-        <h1 class="text-base font-semibold text-ink">Registration card</h1>
+        <h1 class="text-2xl font-semibold tracking-tight text-ink">Registration card</h1>
         <template v-if="detail">
           <span class="text-sm tabular-nums text-muted">{{ detail.ref }}</span>
           <span class="rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1" :class="statusClass">{{ detail.status }}</span>
@@ -256,7 +256,7 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
         <button
           v-if="canMoveRoom"
           type="button"
-          class="inline-flex h-9 items-center gap-2 rounded-xs bg-white px-4 text-sm font-semibold text-ink ring-1 ring-gray-300 hover:text-brand hover:ring-brand"
+          class="inline-flex h-9 items-center gap-2 rounded-lg bg-white px-4 text-sm font-semibold text-ink ring-1 ring-gray-300 hover:text-brand hover:ring-brand"
           @click="moveOpen = true"
         >
           <Icon name="bed" />
@@ -264,7 +264,7 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
         </button>
         <button
           type="button"
-          class="inline-flex h-9 items-center gap-2 rounded-xs bg-white px-4 text-sm font-semibold text-brand ring-1 ring-brand hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
+          class="inline-flex h-9 items-center gap-2 rounded-lg bg-white px-4 text-sm font-semibold text-brand ring-1 ring-brand hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="!changed || saving"
           @click="saveGuests"
         >
@@ -272,7 +272,7 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
         </button>
         <button
           type="button"
-          class="inline-flex h-9 items-center gap-2 rounded-xs bg-brand px-4 text-sm font-semibold text-white hover:bg-brand-dark"
+          class="inline-flex h-9 items-center gap-2 rounded-lg bg-brand px-4 text-sm font-semibold text-white hover:bg-brand-dark"
           @click="printCard"
         >
           <Icon name="print" />
@@ -282,10 +282,10 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
     </header>
   </div>
 
-  <div v-if="loadError && !detail" class="mt-6 rounded-sm bg-white px-6 py-12 text-center text-sm text-rose-800 ring-1 ring-gray-200">
+  <div v-if="loadError && !detail" class="mt-6 rounded-xl bg-white px-6 py-12 text-center text-sm text-rose-800 ring-1 ring-brand-line">
     {{ loadError }}
   </div>
-  <div v-else-if="!detail" class="mt-6 flex justify-center rounded-sm bg-white py-24 ring-1 ring-gray-200" aria-busy="true">
+  <div v-else-if="!detail" class="mt-6 flex justify-center rounded-xl bg-white py-24 ring-1 ring-brand-line" aria-busy="true">
     <Spinner />
     <span class="sr-only" role="status">Loading the registration card</span>
   </div>
@@ -293,10 +293,10 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
   <div v-else class="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
     <div class="space-y-6">
       <!-- The card itself: this is what prints. -->
-      <article class="grc-print rounded-sm bg-white p-8 ring-1 ring-gray-200 print:p-0 print:ring-0">
+      <article class="grc-print rounded-xl bg-white p-8 ring-1 ring-brand-line print:p-0 print:ring-0">
         <div class="flex flex-wrap items-start justify-between gap-6 border-b border-gray-300 pb-5">
           <div class="flex items-center gap-4">
-            <span class="flex h-12 w-12 shrink-0 items-center justify-center rounded-xs bg-brand text-base font-semibold text-white" aria-hidden="true">
+            <span class="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-brand text-base font-semibold text-white" aria-hidden="true">
               {{ propertyInitials }}
             </span>
             <div>
@@ -314,27 +314,27 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
           <section aria-labelledby="grc-guest">
             <h2 id="grc-guest" class="text-xs font-semibold text-brand">Guest</h2>
             <dl class="mt-2 text-sm">
-              <div class="flex justify-between gap-4 border-b border-gray-200 py-2.5">
+              <div class="flex justify-between gap-4 border-b border-brand-line py-2.5">
                 <dt class="text-muted">Name</dt>
                 <dd class="text-right font-semibold text-ink">{{ detail.guest.name }}</dd>
               </div>
-              <div class="flex justify-between gap-4 border-b border-gray-200 py-2.5">
+              <div class="flex justify-between gap-4 border-b border-brand-line py-2.5">
                 <dt class="text-muted">Phone</dt>
                 <dd class="text-right text-ink">{{ detail.guest.phone || '—' }}</dd>
               </div>
-              <div class="flex justify-between gap-4 border-b border-gray-200 py-2.5">
+              <div class="flex justify-between gap-4 border-b border-brand-line py-2.5">
                 <dt class="text-muted">Email</dt>
                 <dd class="truncate text-right text-ink">{{ detail.guest.email || '—' }}</dd>
               </div>
-              <div class="flex justify-between gap-4 border-b border-gray-200 py-2.5">
+              <div class="flex justify-between gap-4 border-b border-brand-line py-2.5">
                 <dt class="text-muted">Nationality</dt>
                 <dd class="text-right text-ink">{{ detail.identity.nationality || '—' }}</dd>
               </div>
-              <div class="flex justify-between gap-4 border-b border-gray-200 py-2.5">
+              <div class="flex justify-between gap-4 border-b border-brand-line py-2.5">
                 <dt class="text-muted">ID</dt>
                 <dd class="text-right" :class="idLabel ? 'text-ink' : 'text-rose-700 print:text-ink'">{{ idLabel || 'Not on file' }}</dd>
               </div>
-              <div v-if="detail.guest.vip_level" class="flex justify-between gap-4 border-b border-gray-200 py-2.5">
+              <div v-if="detail.guest.vip_level" class="flex justify-between gap-4 border-b border-brand-line py-2.5">
                 <dt class="text-muted">VIP</dt>
                 <dd class="text-right text-ink">{{ detail.guest.vip_level }}</dd>
               </div>
@@ -344,41 +344,41 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
           <section aria-labelledby="grc-stay">
             <h2 id="grc-stay" class="text-xs font-semibold text-brand">Stay</h2>
             <dl class="mt-2 text-sm">
-              <div class="flex justify-between gap-4 border-b border-gray-200 py-2.5">
+              <div class="flex justify-between gap-4 border-b border-brand-line py-2.5">
                 <dt class="text-muted">Room</dt>
                 <dd class="text-right font-semibold text-ink">
                   {{ detail.room.number ? `${detail.room.number}, ${detail.room.type}` : `${detail.room.type}, not assigned` }}
                 </dd>
               </div>
-              <div class="flex justify-between gap-4 border-b border-gray-200 py-2.5">
+              <div class="flex justify-between gap-4 border-b border-brand-line py-2.5">
                 <dt class="text-muted">Check-in</dt>
                 <dd class="text-right tabular-nums text-ink">
                   {{ shortDate(detail.stay.arrival) }}{{ detail.stay.planned_check_in ? `, ${clockTime(detail.stay.planned_check_in)}` : '' }}
                 </dd>
               </div>
-              <div class="flex justify-between gap-4 border-b border-gray-200 py-2.5">
+              <div class="flex justify-between gap-4 border-b border-brand-line py-2.5">
                 <dt class="text-muted">Check-out</dt>
                 <dd class="text-right tabular-nums text-ink">
                   {{ shortDate(detail.stay.departure) }}{{ detail.stay.planned_check_out ? `, ${clockTime(detail.stay.planned_check_out)}` : '' }}
                 </dd>
               </div>
-              <div class="flex justify-between gap-4 border-b border-gray-200 py-2.5">
+              <div class="flex justify-between gap-4 border-b border-brand-line py-2.5">
                 <dt class="text-muted">Nights</dt>
                 <dd class="text-right tabular-nums text-ink">{{ detail.stay.nights }}</dd>
               </div>
-              <div class="flex justify-between gap-4 border-b border-gray-200 py-2.5">
+              <div class="flex justify-between gap-4 border-b border-brand-line py-2.5">
                 <dt class="text-muted">Guests</dt>
                 <dd class="text-right text-ink">{{ guestCount }}</dd>
               </div>
-              <div class="flex justify-between gap-4 border-b border-gray-200 py-2.5">
+              <div class="flex justify-between gap-4 border-b border-brand-line py-2.5">
                 <dt class="text-muted">Stay total</dt>
                 <dd class="text-right font-semibold tabular-nums text-ink">{{ money(detail.document.total) }}</dd>
               </div>
-              <div class="flex justify-between gap-4 border-b border-gray-200 py-2.5">
+              <div class="flex justify-between gap-4 border-b border-brand-line py-2.5">
                 <dt class="text-muted">Advance paid</dt>
                 <dd class="text-right tabular-nums text-ink">{{ money(detail.payment.advance) }}</dd>
               </div>
-              <div class="flex justify-between gap-4 border-b border-gray-200 py-2.5">
+              <div class="flex justify-between gap-4 border-b border-brand-line py-2.5">
                 <dt class="text-muted">Source</dt>
                 <dd class="text-right text-ink">{{ detail.source }}</dd>
               </div>
@@ -404,14 +404,14 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(occupant, index) in savedOccupants" :key="index" class="h-10 border-b border-gray-200">
+              <tr v-for="(occupant, index) in savedOccupants" :key="index" class="h-10 border-b border-brand-line">
                 <td class="truncate pr-3 text-ink">{{ occupant.full_name }}</td>
                 <td class="pr-3 tabular-nums text-ink">{{ occupant.age ?? '' }}</td>
                 <td class="pr-3 text-ink">{{ occupant.gender ?? '' }}</td>
                 <td class="truncate pr-3 text-ink">{{ occupant.nationality ?? '' }}</td>
                 <td class="truncate text-ink">{{ [occupant.id_type, occupant.id_number].filter(Boolean).join(' ') }}</td>
               </tr>
-              <tr v-for="n in cardBlankLines" :key="`line-${n}`" class="h-10 border-b border-gray-200">
+              <tr v-for="n in cardBlankLines" :key="`line-${n}`" class="h-10 border-b border-brand-line">
                 <td colspan="5"></td>
               </tr>
             </tbody>
@@ -432,7 +432,7 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
       </article>
 
       <!-- Guest register: the other guests staying in the room. -->
-      <section class="rounded-sm bg-white p-6 ring-1 ring-gray-200 print:hidden" aria-labelledby="register-title">
+      <section class="rounded-xl bg-white p-6 ring-1 ring-brand-line print:hidden" aria-labelledby="register-title">
         <h2 id="register-title" class="text-base font-semibold text-ink">Guest register</h2>
         <p class="mt-1 text-sm text-muted">
           Everyone else staying in the room. The hotel register needs each of them. Saved guests print on the card above.
@@ -442,7 +442,7 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
           <div
             v-for="(row, index) in rows"
             :key="index"
-            class="grid items-end gap-3 rounded-xs bg-gray-50 p-3 ring-1 ring-gray-200 sm:grid-cols-2 xl:grid-cols-[minmax(0,2fr)_5rem_7rem_minmax(0,1fr)_9rem_minmax(0,1fr)_auto]"
+            class="grid items-end gap-3 rounded-lg bg-gray-50 p-3 ring-1 ring-brand-line sm:grid-cols-2 xl:grid-cols-[minmax(0,2fr)_5rem_7rem_minmax(0,1fr)_9rem_minmax(0,1fr)_auto]"
           >
             <label>
               <span :class="labelClass">Full name</span>
@@ -476,7 +476,7 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
             </label>
             <button
               type="button"
-              class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-rose-50 hover:text-rose-700"
+              class="flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-rose-50 hover:text-rose-700"
               :aria-label="`Remove ${row.full_name || 'this guest'}`"
               @click="removeOccupant(index)"
             >
@@ -484,14 +484,14 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
             </button>
           </div>
         </div>
-        <p v-else class="mt-4 rounded-xs bg-gray-50 px-4 py-3 text-sm text-muted ring-1 ring-gray-200">
+        <p v-else class="mt-4 rounded-lg bg-gray-50 px-4 py-3 text-sm text-muted ring-1 ring-brand-line">
           No other guests yet. {{ expectedOccupants ? `This booking is for ${guestCount}, so add ${expectedOccupants} more.` : '' }}
         </p>
 
         <div class="mt-4 flex flex-wrap items-center gap-2">
           <button
             type="button"
-            class="inline-flex h-9 items-center gap-2 rounded-xs bg-white px-4 text-sm font-semibold text-ink ring-1 ring-gray-300 hover:text-brand hover:ring-brand disabled:cursor-not-allowed disabled:opacity-50"
+            class="inline-flex h-9 items-center gap-2 rounded-lg bg-white px-4 text-sm font-semibold text-ink ring-1 ring-gray-300 hover:text-brand hover:ring-brand disabled:cursor-not-allowed disabled:opacity-50"
             :disabled="rows.length >= MAX_OCCUPANTS"
             @click="addOccupant"
           >
@@ -503,7 +503,7 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
     </div>
 
     <aside class="space-y-6 print:hidden">
-      <section class="rounded-sm bg-white p-5 ring-1 ring-gray-200" aria-labelledby="checklist-title">
+      <section class="rounded-xl bg-white p-5 ring-1 ring-brand-line" aria-labelledby="checklist-title">
         <h2 id="checklist-title" class="text-sm font-semibold text-ink">Registration checklist</h2>
         <ul class="mt-3 space-y-3">
           <li v-for="item in checklist" :key="item.label" class="flex gap-3">
@@ -524,12 +524,12 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
         </ul>
       </section>
 
-      <section v-if="canMoveRoom" class="rounded-sm bg-white p-5 ring-1 ring-gray-200" aria-labelledby="signature-title">
+      <section v-if="canMoveRoom" class="rounded-xl bg-white p-5 ring-1 ring-brand-line" aria-labelledby="signature-title">
         <h2 id="signature-title" class="mb-3 text-sm font-semibold text-ink">Guest signature</h2>
         <CardSignature v-model="signature" :saved="detail.card_signature" />
       </section>
 
-      <section class="rounded-sm bg-white p-5 ring-1 ring-gray-200" aria-labelledby="identity-title">
+      <section class="rounded-xl bg-white p-5 ring-1 ring-brand-line" aria-labelledby="identity-title">
         <h2 id="identity-title" class="text-sm font-semibold text-ink">Guest details</h2>
         <p class="mt-1 text-xs text-muted">Contact and ID for {{ detail.guest.name }}.</p>
         <div class="mt-4 space-y-3">

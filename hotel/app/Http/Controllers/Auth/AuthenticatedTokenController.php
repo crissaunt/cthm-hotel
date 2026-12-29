@@ -4,7 +4,10 @@ namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Auth\LoginRequest;
+use App\Http\Resources\PropertyResource;
 use App\Http\Resources\UserResource;
+use App\Models\Property;
+use App\Models\Role;
 use App\Support\Audit\AuditLogger;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -26,10 +29,19 @@ class AuthenticatedTokenController extends Controller
 
         $this->audit->record('auth.login', $user, ['device' => $request->deviceName()], null, $user);
 
+        // Read once here for the answer below, and remembered for the permission checks it needs.
+        $user->loadMissing('roles.permissions', 'properties');
+        $user->rememberAccess(
+            $user->roles->flatMap(fn (Role $role) => $role->permissions->pluck('key'))->unique()->values()->all(),
+            $user->properties->modelKeys(),
+        );
+
         return response()->json([
             'token' => $token->plainTextToken,
             'token_type' => 'Bearer',
             'user' => new UserResource($user),
+            // The hotels the user can open, so the first page does not wait for another request to learn them.
+            'properties' => $user->hasPermission('properties.view') ? PropertyResource::collection(Property::visibleTo($user)->limit((new Property)->getPerPage())->get()) : null,
         ], Response::HTTP_CREATED);
     }
 

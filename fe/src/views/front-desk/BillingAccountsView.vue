@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import PageTutorialButton from '@/components/PageTutorialButton.vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { api, errorMessage } from '@/lib/api'
-import { readPage } from '@/lib/page-data'
+import { newestLoad, readPage } from '@/lib/page-data'
 import { can } from '@/lib/session'
 import { workingProperty } from '@/lib/properties'
 import { formatMoney, shortDate } from '@/lib/reservation-detail'
@@ -11,7 +12,8 @@ import Alert from '@/components/Alert.vue'
 
 const accounts = ref<BillingAccount[]>([])
 const loadError = ref('')
-const loading = ref(true)
+// Until the first answer is in, the list does not claim to be empty.
+const loaded = ref(false)
 const search = ref('')
 const kindFilter = ref<'all' | AccountKind>('all')
 
@@ -19,6 +21,7 @@ const open = ref(false)
 const editing = ref<BillingAccount | null>(null)
 const entries = ref<BillingAccountEntry[]>([])
 const entriesLoading = ref(false)
+const entriesError = ref('')
 const formError = ref('')
 const saving = ref(false)
 const panelEl = ref<HTMLElement | null>(null)
@@ -50,27 +53,29 @@ const filtered = computed(() => {
 })
 
 const inputClass =
-  'mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30 disabled:bg-gray-50'
+  'mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30 disabled:bg-gray-50'
+
+const startLoad = newestLoad()
 
 async function load() {
   if (workingProperty.id === null) return
+  const isNewest = startLoad()
   loadError.value = ''
-  loading.value = true
   try {
     await readPage<{ data: BillingAccount[] }>(`/properties/${workingProperty.id}/billing-accounts`, (body) => {
+      if (!isNewest()) return
       accounts.value = body.data
-      loading.value = false
+      loaded.value = true
     })
   } catch (e) {
-    loadError.value = errorMessage(e)
-  } finally {
-    loading.value = false
+    if (isNewest()) loadError.value = errorMessage(e)
   }
 }
 
 function openPanel(account: BillingAccount | null) {
   editing.value = account
   entries.value = []
+  entriesError.value = ''
   formError.value = ''
   form.value = account
     ? {
@@ -89,18 +94,22 @@ function openPanel(account: BillingAccount | null) {
   if (account) void loadEntries(account)
 }
 
+const startEntriesLoad = newestLoad()
+
 async function loadEntries(account: BillingAccount) {
+  // A slow reply for an account that is no longer open is dropped.
+  const isNewest = startEntriesLoad()
   entriesLoading.value = true
+  entriesError.value = ''
   try {
     const res = await api.get<{ data: { entries: BillingAccountEntry[] } }>(
       `/properties/${workingProperty.id}/billing-accounts/${account.kind}/${account.id}`,
     )
-    // A slow reply for an account that is no longer open is dropped.
-    if (editing.value?.id === account.id && editing.value.kind === account.kind) entries.value = res.data.data.entries
+    if (isNewest()) entries.value = res.data.data.entries
   } catch (e) {
-    formError.value = errorMessage(e)
+    if (isNewest()) entriesError.value = errorMessage(e)
   } finally {
-    entriesLoading.value = false
+    if (isNewest()) entriesLoading.value = false
   }
 }
 
@@ -127,27 +136,33 @@ async function save() {
   }
 }
 
-onMounted(load)
+// Another hotel: what each account owes is per hotel, so the last one's list goes while the new one loads.
 watch(
   () => workingProperty.id,
   () => {
     open.value = false
+    accounts.value = []
+    loaded.value = false
     void load()
   },
+  { immediate: true },
 )
 </script>
 
 <template>
-  <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
+  <section class="rounded-xl bg-white p-5 ring-1 ring-brand-line">
     <div class="flex flex-wrap items-start justify-between gap-4">
       <div>
-        <h1 class="text-lg font-semibold text-ink">Companies &amp; Agents</h1>
+        <div class="flex flex-wrap items-center gap-3">
+          <h1 class="text-2xl font-semibold tracking-tight text-ink">Companies &amp; Agents</h1>
+          <PageTutorialButton lesson="fd-billing-accounts" />
+        </div>
         <p class="mt-1 text-sm text-muted">Accounts that can pay for a guest's room, and what each one owes this hotel.</p>
       </div>
-      <button
+      <button data-tour="fd.acct.new"
         v-if="canEdit"
         type="button"
-        class="inline-flex items-center gap-2 rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark"
+        class="inline-flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark"
         @click="openPanel(null)"
       >
         <Icon name="plus" /> New account
@@ -157,28 +172,31 @@ watch(
     <div class="mt-6 flex flex-wrap items-center gap-3">
       <div class="relative w-full sm:w-72">
         <Icon name="magnifying-glass" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-        <input
+        <input data-tour="fd.acct.search"
           v-model="search"
           type="search"
           placeholder="Search by name"
           aria-label="Search accounts"
-          class="w-full rounded-xs bg-white py-2 pl-10 pr-3 text-sm text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand/30"
+          class="w-full rounded-lg bg-white py-2 pl-10 pr-3 text-sm text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand/30"
         />
       </div>
-      <select v-model="kindFilter" aria-label="Type" class="rounded-xs bg-white py-2 pl-3 pr-8 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30">
+      <select data-tour="fd.acct.type" v-model="kindFilter" aria-label="Type" class="rounded-lg bg-white py-2 pl-3 pr-8 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30">
         <option value="all">Type: all</option>
         <option value="company">Companies</option>
         <option value="travel_agent">Travel agents and OTAs</option>
       </select>
     </div>
 
-    <div class="mt-6"><Alert :message="loadError" /></div>
+    <div v-if="loadError" class="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-800" role="alert">
+      <p><span class="font-semibold">The accounts did not load.</span> {{ loadError }}</p>
+      <button type="button" class="rounded-lg bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="load">Try again</button>
+    </div>
 
-    <div class="mt-4 overflow-x-auto">
-      <table class="w-full min-w-2xl text-left text-sm">
-        <thead class="text-xs uppercase tracking-wider text-muted">
+    <div class="relative mt-4 overflow-x-auto">
+      <table data-tour="fd.acct.table" class="w-full min-w-2xl text-left text-sm">
+        <thead class="text-xs text-muted">
           <tr class="border-b border-brand-line">
-            <th scope="col" class="px-3 py-3 font-medium">Name</th>
+            <th scope="col" class="sticky left-0 bg-white px-3 py-3 font-medium">Name</th>
             <th scope="col" class="px-3 py-3 font-medium">Type</th>
             <th scope="col" class="px-3 py-3 font-medium">Contact</th>
             <th scope="col" class="px-3 py-3 font-medium">Billing</th>
@@ -188,20 +206,20 @@ watch(
         </thead>
         <tbody>
           <tr v-for="account in filtered" :key="`${account.kind}-${account.id}`" class="border-b border-brand-line last:border-0">
-            <td class="px-3 py-3 font-semibold text-ink">{{ account.name }}</td>
+            <td class="sticky left-0 max-w-44 bg-white px-3 py-3 font-semibold text-ink sm:max-w-none">{{ account.name }}</td>
             <td class="px-3 py-3 text-ink/80">{{ typeLabel(account) }}</td>
             <td class="px-3 py-3 text-muted">{{ account.contact_name ?? account.contact_phone ?? account.contact_email ?? '—' }}</td>
             <td class="px-3 py-3 text-ink/80">{{ !account.active ? 'Turned off' : account.can_be_billed ? 'Approved' : 'Not approved' }}</td>
             <td class="px-3 py-3 text-right text-ink">{{ money(account.owed) }}</td>
             <td class="px-3 py-3 text-right">
-              <button type="button" :aria-label="`Open ${account.name}`" class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="openPanel(account)">
+              <button data-tour="fd.acct.open" type="button" :aria-label="`Open ${account.name}`" class="rounded-lg bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="openPanel(account)">
                 Open
               </button>
             </td>
           </tr>
-          <tr v-if="!filtered.length">
+          <tr v-if="!filtered.length && !(loadError && !loaded)">
             <td colspan="6" class="px-3 py-12 text-center text-sm text-muted">
-              {{ loading ? 'Loading…' : accounts.length ? 'No accounts match.' : 'No companies or travel agents yet. Add one so a stay can be billed to it.' }}
+              {{ !loaded ? 'Loading…' : accounts.length ? 'No accounts match.' : 'No companies or travel agents yet. Add one so a stay can be billed to it.' }}
             </td>
           </tr>
         </tbody>
@@ -211,7 +229,7 @@ watch(
 
   <template v-if="open">
     <div class="fixed inset-0 z-40 bg-ink/40" aria-hidden="true" />
-    <aside
+    <aside data-tour="fd.acct.panel"
       ref="panelEl"
       class="fixed inset-y-0 right-0 z-50 flex w-full max-w-2xl flex-col bg-white shadow-xl outline-none"
       role="dialog"
@@ -226,54 +244,54 @@ watch(
             <h2 id="billing-account-title" class="text-lg font-semibold text-ink">{{ editing ? editing.name : 'New account' }}</h2>
             <p v-if="editing" class="mt-1 text-sm text-muted">{{ typeLabel(editing) }} · owes {{ money(editing.owed) }}</p>
           </div>
-          <button type="button" aria-label="Close" class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink" @click="open = false">
+          <button type="button" aria-label="Close" class="flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-gray-100 hover:text-ink" @click="open = false">
             <Icon name="xmark" />
           </button>
         </header>
 
         <div class="flex-1 space-y-6 overflow-y-auto p-6">
-          <Alert :message="formError" />
+          <Alert class="rounded-lg!" :message="formError" />
 
           <fieldset :disabled="!canEdit" class="grid gap-4 sm:grid-cols-2">
             <label v-if="!editing" class="block text-sm font-medium text-ink">
               Account type
-              <select v-model="form.kind" :class="inputClass">
+              <select data-tour="fd.acct.kind" v-model="form.kind" :class="inputClass">
                 <option v-for="(label, key) in ACCOUNT_KIND_LABELS" :key="key" :value="key">{{ label }}</option>
               </select>
             </label>
             <label v-if="form.kind === 'travel_agent'" class="block text-sm font-medium text-ink">
               Agent type
-              <select v-model="form.agent_type" :class="inputClass">
+              <select data-tour="fd.acct.agent-type" v-model="form.agent_type" :class="inputClass">
                 <option v-for="type in AGENT_TYPES" :key="type">{{ type }}</option>
               </select>
             </label>
             <label class="block text-sm font-medium text-ink sm:col-span-2">
               Name <span class="text-rose-600">*</span>
-              <input v-model="form.name" required maxlength="255" :class="inputClass" />
+              <input data-tour="fd.acct.name" v-model="form.name" required maxlength="255" :class="inputClass" />
             </label>
             <label class="block text-sm font-medium text-ink">
               Contact person
-              <input v-model="form.contact_name" maxlength="255" :class="inputClass" />
+              <input data-tour="fd.acct.contact" v-model="form.contact_name" maxlength="255" :class="inputClass" />
             </label>
             <label class="block text-sm font-medium text-ink">
               Phone
-              <input v-model="form.contact_phone" maxlength="50" :class="inputClass" />
+              <input data-tour="fd.acct.phone" v-model="form.contact_phone" maxlength="50" :class="inputClass" />
             </label>
             <label class="block text-sm font-medium text-ink sm:col-span-2">
               Email
-              <input v-model="form.contact_email" type="email" maxlength="255" :class="inputClass" />
+              <input data-tour="fd.acct.email" v-model="form.contact_email" type="email" maxlength="255" :class="inputClass" />
             </label>
             <label class="flex items-start gap-3 text-sm text-ink sm:col-span-2">
-              <input v-model="form.can_be_billed" type="checkbox" class="mt-1 accent-brand" />
+              <input data-tour="fd.acct.billed" v-model="form.can_be_billed" type="checkbox" class="mt-1 accent-brand" />
               <span>Approved for billing<span class="block text-xs text-muted">Staff can choose this account under "Who pays" at check-in.</span></span>
             </label>
             <label class="flex items-start gap-3 text-sm text-ink sm:col-span-2">
-              <input v-model="form.active" type="checkbox" class="mt-1 accent-brand" />
+              <input data-tour="fd.acct.active" v-model="form.active" type="checkbox" class="mt-1 accent-brand" />
               <span>Turned on<span class="block text-xs text-muted">A turned-off account is kept, but cannot be chosen for new stays.</span></span>
             </label>
           </fieldset>
 
-          <section v-if="editing">
+          <section data-tour="fd.acct.stays" v-if="editing">
             <h3 class="text-sm font-semibold text-ink">Stays billed to this account</h3>
             <ul v-if="entries.length" class="mt-2 divide-y divide-brand-line text-sm">
               <li v-for="entry in entries" :key="entry.id" class="flex items-start justify-between gap-4 py-3">
@@ -286,15 +304,19 @@ watch(
                 <span class="font-semibold text-ink">{{ money(entry.amount) }}</span>
               </li>
             </ul>
+            <div v-else-if="entriesError" class="mt-2 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-800" role="alert">
+      <p><span class="font-semibold">The stays did not load.</span> {{ entriesError }}</p>
+      <button type="button" class="rounded-lg bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="loadEntries(editing)">Try again</button>
+    </div>
             <p v-else class="mt-2 text-sm text-muted">{{ entriesLoading ? 'Loading…' : 'Nothing billed yet. A stay appears here after check-out.' }}</p>
           </section>
         </div>
 
         <footer class="flex items-center justify-end gap-2 border-t border-brand-line bg-gray-50 px-6 py-4">
-          <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="open = false">
+          <button data-tour="fd.acct.cancel" type="button" class="rounded-lg bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="open = false">
             {{ canEdit ? 'Cancel' : 'Close' }}
           </button>
-          <button v-if="canEdit" type="submit" :disabled="saving" class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
+          <button data-tour="fd.acct.save" v-if="canEdit" type="submit" :disabled="saving" class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50">
             {{ saving ? 'Saving…' : 'Save' }}
           </button>
         </footer>

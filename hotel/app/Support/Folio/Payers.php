@@ -28,6 +28,9 @@ final class Payers
     /** Charge types an account pays for. */
     public const COVERED_CHARGES = ['Room', 'Room Levy', 'Rate Adjustment'];
 
+    /** The booking still has nights to come or to post, so its room price is not all on the folio yet. */
+    private const STAY_NOT_OVER = ['Requested', 'Held', 'Pending Payment', 'Confirmed', 'Checked In'];
+
     public function __construct(
         private readonly BusinessDate $businessDate,
         private readonly Ledger $ledger,
@@ -72,23 +75,83 @@ final class Payers
     }
 
     /**
-     * The account's share of what is on the folio now and has not been billed yet, in centavos.
+     * What each folio has billed to an account, and its room charges, in centavos. Two queries however many folios
+     * there are: a page that lists stays reads this once and passes it to the methods below for every row.
+     *
+     * @param  iterable<int|string>  $folioIds
+     * @return array<int, array{billed: int, room: int}> by folio id
      */
-    public function dueFromAccount(object $folio): int
+    public function amounts(iterable $folioIds): array
     {
-        if ($this->payer($folio)['kind'] === self::GUEST || $this->ledger->billedToAccount((int) $folio->id) > 0) {
+        $amounts = [];
+
+        foreach ($folioIds as $id) {
+            $amounts[(int) $id] = ['billed' => 0, 'room' => 0];
+        }
+
+        if ($amounts === []) {
+            return [];
+        }
+
+        foreach (DB::table('folio_payments')->whereIn('folio_id', array_keys($amounts))->where('payment_kind', Ledger::BILLED_KIND)->get(['folio_id', 'amount']) as $payment) {
+            $amounts[(int) $payment->folio_id]['billed'] += Money::cents($payment->amount);
+        }
+
+        foreach (DB::table('folio_charges')->whereIn('folio_id', array_keys($amounts))->whereIn('charge_type', self::COVERED_CHARGES)->get(['folio_id', 'amount', 'total']) as $charge) {
+            $amounts[(int) $charge->folio_id]['room'] += Money::cents($charge->total ?? $charge->amount);
+        }
+
+        return $amounts;
+    }
+
+    /**
+     * The account's share of what is on the folio now and has not been billed yet, in centavos.
+     *
+     * @param  array{billed: int, room: int}|null  $amounts  this folio's entry from amounts(), when already read
+     */
+    public function dueFromAccount(object $folio, ?array $amounts = null): int
+    {
+        if ($this->kind($folio) === self::GUEST) {
             return 0;
         }
 
-        return max($this->roomCents((int) $folio->id), 0);
+        $amounts ??= $this->amounts([$folio->id])[(int) $folio->id];
+
+        return $amounts['billed'] > 0 ? 0 : max($amounts['room'], 0);
     }
 
     /**
      * What the guest still owes on the folio, in centavos. Negative when the guest is owed money.
+     *
+     * @param  array{billed: int, room: int}|null  $amounts  this folio's entry from amounts(), when already read
      */
-    public function dueFromGuest(object $folio): int
+    public function dueFromGuest(object $folio, ?array $amounts = null): int
     {
-        return Money::cents($folio->balance) - $this->dueFromAccount($folio);
+        return Money::cents($folio->balance) - $this->dueFromAccount($folio, $amounts);
+    }
+
+    /**
+     * What the guest still has to pay for the whole stay, in centavos. Room nights reach the folio only when each day is
+     * closed, so before arrival and during the stay the booked room price counts too. Negative when the guest is owed money.
+     *
+     * @param  object|null  $reservation  with status and amount_after_tax
+     * @param  array{billed: int, room: int}|null  $amounts  this folio's entry from amounts(), when already read
+     */
+    public function leftToPay(object $folio, ?object $reservation, ?array $amounts = null): int
+    {
+        $amounts ??= $this->amounts([$folio->id])[(int) $folio->id];
+        $onFolio = $this->dueFromGuest($folio, $amounts);
+
+        if ($reservation === null || $amounts['billed'] > 0 || ! in_array($reservation->status, self::STAY_NOT_OVER, true)) {
+            return $onFolio;
+        }
+
+        $charges = Money::cents($folio->grand_total);
+        $extras = $charges === 0 ? 0 : $charges - $amounts['room'];
+        $room = $this->kind($folio) === self::GUEST ? Money::cents($reservation->amount_after_tax) : 0;
+
+        // Nights past the booked departure are on the folio but not in the booked price.
+        return max($room + $extras - Money::cents($folio->payments_total), $onFolio);
     }
 
     /**
@@ -160,17 +223,18 @@ final class Payers
     {
         $folio = DB::table('folios')->where('reservation_id', $reservation->id)->first();
         $payer = $folio === null ? ['kind' => self::GUEST, 'account_id' => null, 'name' => null] : $this->payer($folio);
-        $billed = $folio === null ? 0 : $this->ledger->billedToAccount((int) $folio->id);
+        $amounts = $folio === null ? ['billed' => 0, 'room' => 0] : $this->amounts([$folio->id])[(int) $folio->id];
+        $billed = $amounts['billed'];
         $paid = $folio === null ? 0 : Money::cents($folio->payments_total) - $billed;
-        $extras = $folio === null ? 0 : Money::cents($folio->grand_total) - $this->roomCents((int) $folio->id);
+        $extras = $folio === null ? 0 : Money::cents($folio->grand_total) - $amounts['room'];
         $room = Money::cents($reservation->amount_after_tax);
         $account = $payer['kind'] === self::GUEST ? 0 : $room;
 
         return $payer + [
             'reference' => $folio?->billing_reference,
             'billed' => $billed > 0,
-            'covered' => Money::float($folio === null ? 0 : ($billed > 0 ? $billed : $this->dueFromAccount($folio))),
-            'guest_owes' => Money::float($folio === null ? 0 : $this->dueFromGuest($folio)),
+            'covered' => Money::float($folio === null ? 0 : ($billed > 0 ? $billed : $this->dueFromAccount($folio, $amounts))),
+            'guest_owes' => Money::float($folio === null ? 0 : $this->dueFromGuest($folio, $amounts)),
             'expected' => [
                 'stay' => Money::float($room + $extras),
                 'room' => Money::float($room),
@@ -196,6 +260,18 @@ final class Payers
         }
 
         return ['kind' => self::GUEST, 'account_id' => null, 'name' => null];
+    }
+
+    /** Which kind of payer the folio has, read from the folio row alone. */
+    private function kind(object $folio): string
+    {
+        foreach (self::ACCOUNTS as $kind => $map) {
+            if ($folio->{$map['folio']} !== null) {
+                return $kind;
+            }
+        }
+
+        return self::GUEST;
     }
 
     /**
@@ -229,16 +305,5 @@ final class Payers
             'can_be_billed' => (bool) $row->credit_allowed,
             'disabled' => (bool) $row->disabled,
         ];
-    }
-
-    private function roomCents(int $folioId): int
-    {
-        $total = 0;
-
-        foreach (DB::table('folio_charges')->where('folio_id', $folioId)->whereIn('charge_type', self::COVERED_CHARGES)->get(['amount', 'total']) as $charge) {
-            $total += Money::cents($charge->total ?? $charge->amount);
-        }
-
-        return $total;
     }
 }

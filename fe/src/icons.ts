@@ -2,6 +2,9 @@ import { library } from '@fortawesome/fontawesome-svg-core'
 import {
   faCashRegister,
   faCircleCheck,
+  faGraduationCap,
+  faHandPointer,
+  faArrowRight,
   faUserSlash,
   faUserPlus,
   faKey,
@@ -80,6 +83,9 @@ import {
 library.add(
   faCashRegister,
   faCircleCheck,
+  faGraduationCap,
+  faHandPointer,
+  faArrowRight,
   faUserSlash,
   faUserPlus,
   faKey,

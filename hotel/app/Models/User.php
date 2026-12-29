@@ -99,6 +99,22 @@ class User extends Authenticatable
     }
 
     /**
+     * Keeps what the sign-in check already read about this user, for the rest of the request.
+     *
+     * @param  list<string>  $permissionKeys
+     * @param  list<int>  $propertyIds
+     */
+    public function rememberAccess(array $permissionKeys, array $propertyIds): void
+    {
+        $request = request();
+
+        if ($request->route() !== null) {
+            $request->attributes->set("permission_keys.{$this->getKey()}", $permissionKeys);
+            $request->attributes->set("property_ids.{$this->getKey()}", $propertyIds);
+        }
+    }
+
+    /**
      * Whether the user may work in a property: all properties with
      * properties.access_all, otherwise only assigned ones.
      */
@@ -110,6 +126,12 @@ class User extends Authenticatable
 
         if ($this->hasPermission('properties.access_all')) {
             return true;
+        }
+
+        $assigned = request()->attributes->get("property_ids.{$this->getKey()}");
+
+        if (is_array($assigned)) {
+            return in_array((int) $property->getKey(), $assigned, true);
         }
 
         return $this->properties()->whereKey($property->getKey())->exists();

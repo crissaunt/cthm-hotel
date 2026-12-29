@@ -21,6 +21,7 @@ import CardSignature from '@/components/CardSignature.vue'
 import MoneyFields from '@/components/MoneyFields.vue'
 import PayerForm from '@/components/PayerForm.vue'
 import RegistrationCardDialog from '@/components/RegistrationCardDialog.vue'
+import PageTutorialButton from '@/components/PageTutorialButton.vue'
 
 const props = defineProps<{ propertyId: number; detail: ReservationDetail; currency: string }>()
 const emit = defineEmits<{ close: []; changed: []; 'checked-in': [] }>()
@@ -85,11 +86,11 @@ const currentKey = computed<StepKey>(() => steps[stepIndex.value]?.key ?? 'guest
 const isLast = computed(() => stepIndex.value === steps.length - 1)
 const hasRoom = computed(() => chosenRoom.value !== null)
 
-const inputClass = 'w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line'
+const inputClass = 'w-full rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line'
 const primaryButton =
-  'rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50'
+  'rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50'
 const secondaryButton =
-  'rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50'
+  'rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50'
 
 function ageOrNull(value: number | null): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
@@ -283,11 +284,12 @@ const idWarning = computed(() => {
 const idsDone = computed(() => idWarning.value === '')
 
 // The card shows the guests and the room, so a change to either needs a new signature.
-watch([identity, rows, () => chosenRoom.value?.number], () => {
+// Compared as text, because the booking is read again after other steps are saved and that alone changes nothing on the card.
+watch(() => JSON.stringify([identity.value, rows.value, chosenRoom.value?.number ?? null]), () => {
   if (signature.value === null) return
   signature.value = null
   signatureDropped.value = true
-}, { deep: true })
+})
 watch(signature, (value) => {
   if (value !== null) signatureDropped.value = false
 })
@@ -335,6 +337,10 @@ function removeOccupant(index: number) {
 
 // Room
 const roomNotReady = computed(() => notReady(chosenRoom.value?.housekeeping ?? null))
+/** Someone else is still checked in to the assigned room. The other rooms listed are already free. */
+const roomOccupied = computed(() => pickedRoom.value === 'assigned' && current.value.room.occupied === true)
+/** Both are refused by the server at the end, so they are stopped here before any money is taken. */
+const arrivesLater = computed(() => current.value.stay.arrives_later === true)
 
 // Deposit and advance
 const requiredDeposit = computed(() => current.value.required_deposit)
@@ -482,6 +488,7 @@ const idReasonNeeded = computed(() => !idsDone.value && idWaiverReason.value.tri
 /** What each step still needs before the next one opens, in the words shown to staff. */
 const missing = computed<Record<StepKey, string[]>>(() => {
   const guest: string[] = []
+  if (arrivesLater.value) guest.push('the arrival date')
   const email = identity.value.email.trim()
   if (identity.value.phone.trim() === '' && email === '') guest.push('phone or email')
   if (email !== '' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) guest.push('a valid email')
@@ -498,6 +505,7 @@ const missing = computed<Record<StepKey, string[]>>(() => {
 
   const room: string[] = []
   if (!hasRoom.value) room.push('a room')
+  else if (roomOccupied.value) room.push('a free room')
   else if (roomNotReady.value) room.push('a clean room')
 
   // Staff who may not take deposits are not held up by one.
@@ -520,6 +528,7 @@ const unfinished = computed(() => steps.find((step) => missing.value[step.key].l
 
 const checkInLabel = computed(() => {
   if (!hasRoom.value) return 'Choose a room to check in'
+  if (roomOccupied.value) return `Room ${chosenRoom.value?.number} still has a guest`
   if (roomNotReady.value) return `Room ${chosenRoom.value?.number} is not clean yet`
   if (unfinished.value) return `Finish "${unfinished.value.label}" first`
   const room = `Room ${chosenRoom.value?.number}`
@@ -528,8 +537,9 @@ const checkInLabel = computed(() => {
 
 // Closing drops the guests typed so far, so the first try only warns.
 const closeWarning = ref(false)
+const unsaved = () => guestsChanged() || moneyPending.value > 0 || signature.value !== null || typeof pickedRoom.value === 'number'
 function requestClose() {
-  if (guestsChanged() || moneyPending.value > 0 || signature.value !== null || typeof pickedRoom.value === 'number') {
+  if (unsaved()) {
     closeWarning.value = true
     return
   }
@@ -570,7 +580,7 @@ function openCard() {
   <!-- A click outside does not close the check-in, so a stray click cannot lose what was typed. -->
   <div class="fixed inset-0 z-40 bg-ink/40" aria-hidden="true" />
 
-  <aside
+  <aside data-tour="fd.ci"
     ref="panelEl"
     tabindex="-1"
     class="fixed inset-y-0 right-0 z-50 flex w-full max-w-6xl flex-col bg-white shadow-xl outline-none"
@@ -580,7 +590,7 @@ function openCard() {
     @keydown.esc="!cardOpen && requestClose()"
   >
     <header class="flex items-start justify-between gap-4 border-b border-brand-line px-6 py-4">
-      <div class="min-w-0">
+      <div data-tour="fd.ci.header" class="min-w-0">
         <h2 id="check-in-title" class="text-lg font-semibold text-ink">Check in {{ current.guest.name }}</h2>
         <p class="text-sm text-muted">
           {{ current.room.type }}{{ chosenRoom ? ` · Room ${chosenRoom.number}` : ' · no room yet' }} ·
@@ -588,17 +598,19 @@ function openCard() {
           {{ current.stay.adults }} adult{{ current.stay.adults === 1 ? '' : 's' }}
         </p>
       </div>
-      <button
+      <!-- Starting a lesson closes this panel, so the button goes once there is something to lose. -->
+      <PageTutorialButton v-if="!unsaved()" lesson="fd-check-in" label="Panel tutorial" class="ml-auto shrink-0" />
+      <button data-tour="fd.ci.close"
         type="button"
         aria-label="Close"
-        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xs text-muted hover:bg-gray-200 cursor-pointer hover:text-ink"
+        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-gray-100 cursor-pointer hover:text-ink"
         @click="requestClose"
       >
         <Icon name="xmark" />
       </button>
     </header>
 
-    <ol class="flex flex-wrap items-center gap-2 border-b border-brand-line px-6 py-3 text-sm">
+    <ol data-tour="fd.ci.steps" class="flex flex-wrap items-center gap-2 border-b border-brand-line px-6 py-3 text-sm">
       <li v-for="(item, index) in steps" :key="item.key">
         <button
           type="button"
@@ -621,15 +633,19 @@ function openCard() {
     </ol>
 
     <div class="flex-1 space-y-4 overflow-y-auto p-6">
-      <Alert :message="error" />
-      <p v-if="notice" class="rounded-xs bg-brand-soft p-3 text-sm text-brand">{{ notice }}</p>
+      <Alert class="rounded-lg!" :message="error" />
+      <p v-if="notice" class="rounded-lg bg-brand-soft p-3 text-sm text-brand">{{ notice }}</p>
+
+      <p v-if="arrivesLater" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-amber-300" role="status">
+        This guest arrives on {{ shortDate(current.stay.arrival) }}. Check-in opens when the hotel's business date reaches that day.
+      </p>
 
       <!-- 1. Guest and IDs -->
       <template v-if="currentKey === 'guest'">
         <h3 class="text-base font-semibold text-ink">Guest and IDs</h3>
         <p class="text-sm text-muted">Record the guest's details and ID, then everyone else staying in the room. They are saved when you finish the check-in.</p>
 
-        <section class="space-y-3 rounded-sm bg-white p-4 ring-1 ring-brand-line">
+        <section data-tour="fd.ci.guest" class="space-y-3 rounded-xl bg-white p-4 ring-1 ring-brand-line">
           <div class="flex items-center justify-between gap-3">
             <p class="font-semibold text-ink">{{ current.guest.name }}</p>
             <span
@@ -642,26 +658,26 @@ function openCard() {
           <div class="grid gap-3 sm:grid-cols-2">
             <label class="block text-sm">
               <span class="text-muted">Phone</span>
-              <input v-model="identity.phone" type="text" :class="inputClass" />
+              <input data-tour="fd.ci.phone" v-model="identity.phone" type="text" :class="inputClass" />
             </label>
             <label class="block text-sm">
               <span class="text-muted">Email</span>
-              <input v-model="identity.email" type="email" :class="inputClass" />
+              <input data-tour="fd.ci.email" v-model="identity.email" type="email" :class="inputClass" />
             </label>
             <label class="block text-sm">
               <span class="text-muted">Nationality</span>
-              <input v-model="identity.nationality" type="text" :class="inputClass" />
+              <input data-tour="fd.ci.nationality" v-model="identity.nationality" type="text" :class="inputClass" />
             </label>
             <label class="block text-sm">
               <span class="text-muted">ID type</span>
-              <select v-model="identity.id_type" :class="inputClass">
+              <select data-tour="fd.ci.id-type" v-model="identity.id_type" :class="inputClass">
                 <option value="">Choose</option>
                 <option v-for="type in ID_TYPES" :key="type" :value="type">{{ type }}</option>
               </select>
             </label>
             <label class="block text-sm sm:col-span-2">
               <span class="text-muted">ID number</span>
-              <input v-model="identity.id_number" type="text" :class="inputClass" />
+              <input data-tour="fd.ci.id-number" v-model="identity.id_number" type="text" :class="inputClass" />
             </label>
           </div>
           <div class="flex flex-wrap gap-2">
@@ -669,10 +685,10 @@ function openCard() {
           </div>
         </section>
 
-        <section class="space-y-3">
+        <section data-tour="fd.ci.everyone" class="space-y-3">
           <div class="flex items-center justify-between gap-3">
             <h4 class="text-sm font-semibold text-ink">Everyone staying ({{ listedPeople }})</h4>
-            <button
+            <button data-tour="fd.ci.add-guest"
               type="button"
               :class="secondaryButton"
               :disabled="rows.length >= maxOccupants"
@@ -687,10 +703,10 @@ function openCard() {
 
           <p v-if="rows.length" class="text-xs text-muted">Names given at booking are filled in. If an adult has not arrived, leave the card empty and give a reason below.</p>
 
-          <div
+          <div data-tour="fd.ci.other-guest"
             v-for="(row, index) in rows"
             :key="index"
-            class="space-y-3 rounded-sm bg-white p-4 ring-1 ring-brand-line"
+            class="space-y-3 rounded-xl bg-white p-4 ring-1 ring-brand-line"
           >
             <div class="flex items-center justify-between gap-3">
               <p class="text-sm font-semibold text-ink">Guest {{ index + 2 }}<span v-if="isChild(row)" class="font-normal text-muted"> (child, no ID needed)</span></p>
@@ -733,7 +749,7 @@ function openCard() {
           </div>
         </section>
 
-        <section v-if="!idsDone" class="space-y-2 rounded-sm bg-amber-50 p-4 ring-1 ring-amber-200">
+        <section data-tour="fd.ci.reason" v-if="!idsDone" class="space-y-2 rounded-xl bg-amber-50 p-4 ring-1 ring-amber-200">
           <p class="text-sm font-semibold text-amber-900">ID still needed for: {{ idWarning }}</p>
           <p class="text-sm text-amber-800">Enter it above, or say why the check-in goes ahead without it.</p>
           <label class="block text-sm">
@@ -747,7 +763,7 @@ function openCard() {
       <!-- 2. Who pays -->
       <template v-else-if="currentKey === 'pays'">
         <h3 class="text-base font-semibold text-ink">Who pays</h3>
-        <PayerForm
+        <PayerForm data-tour="fd.ci.pays"
           ref="payerForm"
           :property-id="propertyId"
           :reservation-id="current.id"
@@ -761,7 +777,7 @@ function openCard() {
       <template v-else-if="currentKey === 'room'">
         <h3 class="text-base font-semibold text-ink">Room</h3>
         <p class="text-sm text-muted">Choose a {{ current.room.type }} room. It is saved when you finish the check-in.</p>
-        <ul v-if="current.room.number || freeRooms.length" class="divide-y divide-brand-line rounded-sm bg-white ring-1 ring-brand-line">
+        <ul data-tour="fd.ci.rooms" v-if="current.room.number || freeRooms.length" class="divide-y divide-brand-line rounded-xl bg-white ring-1 ring-brand-line">
           <li v-if="current.room.number">
             <label class="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 text-sm" :class="{ 'bg-brand-soft': pickedRoom === 'assigned' }">
               <span class="flex items-center gap-3">
@@ -769,7 +785,7 @@ function openCard() {
                 <span class="font-semibold text-ink">Room {{ current.room.number }}</span>
                 <span class="text-xs text-muted">Already assigned</span>
               </span>
-              <span class="text-xs" :class="notReady(current.room.housekeeping) ? 'font-semibold text-amber-800' : 'text-muted'">{{ current.room.housekeeping ?? 'No status' }}</span>
+              <span class="text-xs" :class="current.room.occupied || notReady(current.room.housekeeping) ? 'font-semibold text-amber-800' : 'text-muted'">{{ current.room.occupied ? 'Still occupied' : (current.room.housekeeping ?? 'No status') }}</span>
             </label>
           </li>
           <li v-for="room in freeRooms" :key="room.id">
@@ -785,24 +801,27 @@ function openCard() {
             </label>
           </li>
         </ul>
-        <p v-else-if="!freeRoomsLoading" class="rounded-sm bg-red-50 p-4 text-sm text-red-700 ring-1 ring-red-200">
+        <p v-else-if="!freeRoomsLoading" class="rounded-xl bg-red-50 p-4 text-sm text-red-700 ring-1 ring-red-200">
           No {{ current.room.type }} room is free for the whole stay.
           <!-- A new tab, so the guests typed so far are kept. -->
           <RouterLink to="/front-desk/tape-chart" target="_blank" class="font-semibold underline">Open the Room Plan in a new tab</RouterLink>
         </p>
-        <p v-if="chosenRoom && roomNotReady" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800 ring-1 ring-amber-200">
+        <p v-if="roomOccupied" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800 ring-1 ring-amber-200">
+          Room {{ current.room.number }} still has a guest checked in. Choose another room, or check that guest out and refresh the list.
+        </p>
+        <p v-else-if="chosenRoom && roomNotReady" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800 ring-1 ring-amber-200">
           Room {{ chosenRoom.number }} is {{ chosenRoom.housekeeping }}. Choose another room, or ask housekeeping to clean it and refresh the list.
         </p>
         <p class="text-sm text-muted">
           {{ freeRoomsLoading ? 'Loading free rooms…' : 'Only rooms of the booked type are listed.' }}
-          <button v-if="!freeRoomsLoading" type="button" class="font-semibold text-brand hover:underline" @click="loadRooms">Refresh the list</button>
+          <button data-tour="fd.ci.rooms-refresh" v-if="!freeRoomsLoading" type="button" class="font-semibold text-brand hover:underline" @click="loadRooms">Refresh the list</button>
         </p>
       </template>
 
       <!-- 4. Deposit and advance -->
       <template v-else-if="currentKey === 'deposit'">
         <h3 class="text-base font-semibold text-ink">Deposit and advance</h3>
-        <dl class="grid grid-cols-2 gap-4 rounded-sm bg-white p-4 text-sm ring-1 ring-brand-line sm:grid-cols-4">
+        <dl data-tour="fd.ci.deposit-figures" class="grid grid-cols-2 gap-4 rounded-xl bg-white p-4 text-sm ring-1 ring-brand-line sm:grid-cols-4">
           <div>
             <dt class="text-xs text-muted">Required</dt>
             <dd class="font-semibold text-ink">{{ money(requiredDeposit) }}</dd>
@@ -821,12 +840,12 @@ function openCard() {
           </div>
         </dl>
 
-        <section class="space-y-3 rounded-sm bg-white p-4 ring-1 ring-brand-line">
+        <section data-tour="fd.ci.deposit" class="space-y-3 rounded-xl bg-white p-4 ring-1 ring-brand-line">
           <div>
             <h4 class="text-sm font-semibold text-ink">Security deposit</h4>
             <p class="text-sm text-muted">Held in case of damage or unpaid extras. It is kept apart from the bill and does not count as payment.</p>
           </div>
-          <p v-if="depositMet" class="rounded-xs bg-brand-soft p-3 text-sm text-brand">
+          <p v-if="depositMet" class="rounded-lg bg-brand-soft p-3 text-sm text-brand">
             {{ heldDeposit > 0 ? 'The security deposit is held.' : 'No security deposit is required.' }}<template v-if="cashTaken"> Keep the cash in the cashbox until check-out.</template>
           </p>
           <MoneyFields
@@ -836,12 +855,12 @@ function openCard() {
             :amount-label="depositMet ? 'Extra deposit (optional)' : 'Deposit amount'"
           />
           <p v-else class="text-sm text-muted">Your account cannot take a deposit.</p>
-          <p v-if="!depositMet" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+          <p v-if="!depositMet" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
             Continue records the deposit and opens the next step.
           </p>
         </section>
 
-        <section class="space-y-3 rounded-sm bg-white p-4 ring-1 ring-brand-line">
+        <section data-tour="fd.ci.advance" class="space-y-3 rounded-xl bg-white p-4 ring-1 ring-brand-line">
           <div>
             <h4 class="text-sm font-semibold text-ink">Advance payment (optional)</h4>
             <p class="text-sm text-muted">Money toward the bill, paid before check-out.</p>
@@ -862,7 +881,7 @@ function openCard() {
           </dl>
           <MoneyFields v-if="can('folio.post')" v-model="advance" :property-id="propertyId" amount-label="Advance amount" />
           <p v-else class="text-sm text-muted">Your account cannot record payments.</p>
-          <p v-if="typed(advance) > Math.max(stillToPay, 0)" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+          <p v-if="typed(advance) > Math.max(stillToPay, 0)" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
             This is more than the guest still has to pay. Check the amount before you continue.
           </p>
         </section>
@@ -872,12 +891,12 @@ function openCard() {
       <template v-else-if="currentKey === 'card'">
         <h3 class="text-base font-semibold text-ink">Registration card</h3>
         <p class="text-sm text-ink">Open the card to show or print it. The guest checks the details and signs.</p>
-        <button type="button" :class="primaryButton" @click="openCard">
+        <button data-tour="fd.ci.card-open" type="button" :class="primaryButton" @click="openCard">
           Open the card to show or print
         </button>
-        <div class="space-y-3 rounded-sm bg-white p-4 ring-1 ring-brand-line">
+        <div data-tour="fd.ci.signature" class="space-y-3 rounded-xl bg-white p-4 ring-1 ring-brand-line">
           <p class="text-sm font-semibold text-ink">Guest signature</p>
-          <p v-if="signatureDropped" role="alert" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+          <p v-if="signatureDropped" role="alert" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
             The guest or room details changed after signing. Show the guest the card again and ask them to sign again.
           </p>
           <CardSignature v-model="signature" :saved="current.card_signature" />
@@ -888,8 +907,8 @@ function openCard() {
       <!-- 6. Charges to the room -->
       <template v-else-if="currentKey === 'charges'">
         <h3 class="text-base font-semibold text-ink">Charges to the room</h3>
-        <div class="space-y-2 text-sm">
-          <label class="flex items-center gap-3 rounded-sm bg-white p-3 ring-1 ring-brand-line">
+        <div data-tour="fd.ci.charges" class="space-y-2 text-sm">
+          <label class="flex items-center gap-3 rounded-xl bg-white p-3 ring-1 ring-brand-line">
             <input
               type="radio"
               name="charges"
@@ -900,7 +919,7 @@ function openCard() {
             />
             <span class="text-ink">Allow charges to the room</span>
           </label>
-          <label class="flex items-center gap-3 rounded-sm bg-white p-3 ring-1 ring-brand-line">
+          <label class="flex items-center gap-3 rounded-xl bg-white p-3 ring-1 ring-brand-line">
             <input
               type="radio"
               name="charges"
@@ -924,7 +943,7 @@ function openCard() {
       <!-- 7. Check-in summary -->
       <template v-else>
         <h3 class="text-base font-semibold text-ink">Check-in summary</h3>
-        <ol class="divide-y divide-brand-line rounded-sm bg-white ring-1 ring-brand-line">
+        <ol data-tour="fd.ci.summary" class="divide-y divide-brand-line rounded-xl bg-white ring-1 ring-brand-line">
           <li v-for="item in summary" :key="item.key" class="flex items-center justify-between gap-3 px-4 py-3 text-sm">
             <div class="min-w-0">
               <p class="font-semibold text-ink">
@@ -938,26 +957,26 @@ function openCard() {
             </button>
           </li>
         </ol>
-        <p v-if="!hasRoom" class="rounded-xs bg-red-50 p-3 text-sm text-red-700">
+        <p v-if="!hasRoom" class="rounded-lg bg-red-50 p-3 text-sm text-red-700">
           Check-in needs a room. Go back to the Room step to assign one.
         </p>
       </template>
     </div>
 
-    <div v-if="closeWarning" role="alert" class="flex flex-wrap items-center justify-between gap-3 border-t border-amber-200 bg-amber-50 px-6 py-3 text-sm text-amber-900">
+    <div data-tour="fd.ci.warning" v-if="closeWarning" role="alert" class="flex flex-wrap items-center justify-between gap-3 border-t border-amber-200 bg-amber-50 px-6 py-3 text-sm text-amber-900">
       <p>What you typed is not saved yet. It will be lost if you close.</p>
       <div class="flex gap-2">
-        <button type="button" :class="secondaryButton" @click="emit('close')">Close without saving</button>
+        <button data-tour="fd.ci.discard" type="button" :class="secondaryButton" @click="emit('close')">Close without saving</button>
         <button type="button" :class="primaryButton" @click="closeWarning = false">Keep going</button>
       </div>
     </div>
     <footer class="flex flex-wrap items-center justify-between gap-3 border-t border-brand-line bg-gray-50 px-6 py-4">
-      <button v-if="stepIndex > 0" type="button" :class="secondaryButton" @click="back">Back</button>
+      <button data-tour="fd.ci.back" v-if="stepIndex > 0" type="button" :class="secondaryButton" @click="back">Back</button>
       <button v-else type="button" :class="secondaryButton" @click="requestClose">Close</button>
 
-      <div v-if="!isLast" class="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-3">
+      <div data-tour="fd.ci.footer" v-if="!isLast" class="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-3">
         <p v-if="neededNow.length" id="check-in-needed" class="text-right text-sm text-amber-800">Still needed: {{ neededNow.join('; ') }}</p>
-        <button
+        <button data-tour="fd.ci.next"
           type="button"
           :class="primaryButton"
           :disabled="busy || neededNow.length > 0"
@@ -967,7 +986,7 @@ function openCard() {
           {{ currentKey !== 'deposit' || takingNow === 0 ? 'Continue' : busy ? 'Recording…' : `Record ${money(takingNow)} and continue` }}
         </button>
       </div>
-      <button v-else type="button" :disabled="busy || !hasRoom || roomNotReady || unfinished !== null" :class="primaryButton" @click="checkIn">
+      <button data-tour="fd.ci.check-in" v-else type="button" :disabled="busy || !hasRoom || roomNotReady || unfinished !== null" :class="primaryButton" @click="checkIn">
         {{ busy ? 'Checking in…' : checkInLabel }}
       </button>
     </footer>

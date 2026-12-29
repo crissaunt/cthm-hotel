@@ -15,6 +15,8 @@ interface Change {
   channel: string | null
   reason: string | null
   note: string | null
+  /** For an override, the rate restrictions that were allowed. */
+  related?: { rules?: string[] } | null
   before: Record<string, unknown> | null
   after: Record<string, unknown> | null
 }
@@ -32,7 +34,7 @@ async function load() {
   }
 }
 
-const label: Record<string, string> = { cancelled: 'Cancelled', confirmed: 'Booking confirmed', amended: 'Changed', no_show: 'Marked no-show', guaranteed: 'Guarantee recorded', id_waived: 'Checked in without ID', card_signed: 'Registration card signed', room_charge_waived: 'Checked out with no room charge' }
+const label: Record<string, string> = { cancelled: 'Cancelled', confirmed: 'Booking confirmed', amended: 'Changed', no_show: 'Marked no-show', guaranteed: 'Guarantee recorded', id_waived: 'Checked in without ID', card_signed: 'Registration card signed', room_charge_waived: 'Checked out with no room charge', restriction_overridden: 'Rate restriction overridden' }
 
 // What an amendment changed, in words: only the fields that differ.
 const FIELDS: Record<string, string> = { check_in_date: 'arrival', check_out_date: 'departure', adults: 'adults', children: 'children', room_type_id: 'room type', amount_after_tax: 'total' }
@@ -49,7 +51,7 @@ watch(() => [props.reservationId, props.refreshKey], load)
 </script>
 
 <template>
-  <section v-if="changes.length || error" class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+  <section v-if="changes.length || error" class="rounded-xl bg-white p-4 ring-1 ring-brand-line">
     <h3 class="text-sm font-semibold text-ink">Change history</h3>
     <p v-if="error" class="mt-2 text-sm text-red-700">{{ error }}</p>
     <ul class="mt-3 divide-y divide-brand-line text-sm">
@@ -65,6 +67,7 @@ watch(() => [props.reservationId, props.refreshKey], load)
           <template v-if="change.channel"> via {{ change.channel }}</template>
         </p>
         <p v-if="summary(change)" class="mt-1 text-xs text-ink">{{ summary(change) }}</p>
+        <p v-if="change.related?.rules?.length" class="mt-1 text-xs text-ink">{{ change.related.rules.join(' ') }}</p>
         <p v-if="change.note" class="mt-1 text-xs text-ink">{{ change.note }}</p>
       </li>
     </ul>

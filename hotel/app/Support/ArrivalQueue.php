@@ -89,7 +89,8 @@ final class ArrivalQueue
             ->whereNull('reservations.queue_ended_at')
             ->orderByDesc('reservations.queue_rush')
             ->orderByRaw('case when guests.vip = ? or guests.vip_level_id is not null then 0 else 1 end', [true])
-            ->orderBy('reservations.queued_at');
+            ->orderBy('reservations.queued_at')
+            ->orderBy('reservations.id');
     }
 
     /**

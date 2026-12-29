@@ -1,3 +1,4 @@
+@import "@fontsource-variable/inter";
 @import "tailwindcss";
 
 /* Scan the app's own files so utility classes are generated. */
@@ -5,52 +6,52 @@
 @source "../**/*.ts";
 
 /*
- * Palette: #35004B (brand) and #FFFFFF. Neutrals (gray-*) use Tailwind's
- * default gray scale.
+ * Palette from DESIGN.md. Neutrals (gray-*) use Tailwind's default gray scale.
+ * brand-dark is the hover shade of brand buttons.
  */
 @theme {
   --color-brand: #35004b;
-  --color-brand-dark: #24002f;
-  --color-brand-soft: #f3e9f7;
-  --color-brand-line: #e9ddef;
-  --color-ink: #1c1023;
-  --color-muted: #6b6274;
+  --color-brand-dark: #4b1760;
+  --color-brand-soft: #f3ebf6;
+  --color-brand-subtle: #faf7fb;
+  --color-brand-line: #e8e7eb;
+  --color-canvas: #f8f8fa;
+  --color-ink: #25232a;
+  --color-muted: #77737d;
 
-  --font-sans: Verdana, Geneva, sans-serif;
-  --font-display: Verdana, Geneva, sans-serif;
+  --font-sans: "Inter Variable", Inter, system-ui, sans-serif;
+  --font-display: "Inter Variable", Inter, system-ui, sans-serif;
 
   /*
-   * Type sizes: the app uses only 11px, 13px and 15px.
-   * text-xs = 11px, text-sm = 13px, text-base and every larger step = 15px.
-   * Headings get their weight from font-semibold or font-bold, not size.
-   * Do not add text-[...] sizes; use one of these three.
+   * Type sizes from DESIGN.md: xs supporting text, sm and base body text, lg and xl section titles,
+   * 2xl to 4xl page titles, 3xl to 6xl KPI numbers. Do not add text-[...] sizes.
    */
-  --text-xs: 11px;
+  --text-xs: 12px;
   --text-xs--line-height: 16px;
   --text-sm: 13px;
   --text-sm--line-height: 20px;
-  --text-base: 15px;
+  --text-base: 14px;
   --text-base--line-height: 22px;
-  --text-lg: 15px;
-  --text-lg--line-height: 22px;
-  --text-xl: 15px;
-  --text-xl--line-height: 22px;
-  --text-2xl: 15px;
-  --text-2xl--line-height: 22px;
-  --text-3xl: 15px;
-  --text-3xl--line-height: 22px;
-  --text-4xl: 15px;
-  --text-4xl--line-height: 22px;
-  --text-5xl: 15px;
-  --text-5xl--line-height: 22px;
-  --text-6xl: 15px;
-  --text-6xl--line-height: 22px;
-  --text-7xl: 15px;
-  --text-7xl--line-height: 22px;
-  --text-8xl: 15px;
-  --text-8xl--line-height: 22px;
-  --text-9xl: 15px;
-  --text-9xl--line-height: 22px;
+  --text-lg: 16px;
+  --text-lg--line-height: 24px;
+  --text-xl: 18px;
+  --text-xl--line-height: 26px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 26px;
+  --text-3xl--line-height: 34px;
+  --text-4xl: 28px;
+  --text-4xl--line-height: 36px;
+  --text-5xl: 30px;
+  --text-5xl--line-height: 38px;
+  --text-6xl: 32px;
+  --text-6xl--line-height: 40px;
+  --text-7xl: 32px;
+  --text-7xl--line-height: 40px;
+  --text-8xl: 32px;
+  --text-8xl--line-height: 40px;
+  --text-9xl: 32px;
+  --text-9xl--line-height: 40px;
 }
 
 @layer base {
@@ -64,6 +65,17 @@
   h2,
   h3 {
     font-family: var(--font-display);
+  }
+
+  /* Everything clickable shows the hand cursor. A clickable row or box that is not one of these needs cursor-pointer. */
+  a[href],
+  button:not(:disabled),
+  summary,
+  select:not(:disabled),
+  label:has(input[type="checkbox"]:not(:disabled), input[type="radio"]:not(:disabled), input[type="file"]:not(:disabled)),
+  input:is([type="checkbox"], [type="radio"], [type="file"], [type="button"], [type="submit"]):not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
   }
 
   :focus-visible {

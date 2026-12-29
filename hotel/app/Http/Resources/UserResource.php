@@ -16,6 +16,9 @@ class UserResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        // Without this, the permissions of each role would be read on their own.
+        $this->resource->loadMissing('roles.permissions', 'properties');
+
         return [
             'id' => $this->id,
             'name' => $this->name,

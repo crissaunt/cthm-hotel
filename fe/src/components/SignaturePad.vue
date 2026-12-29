@@ -21,7 +21,7 @@ function pen(): CanvasRenderingContext2D | null {
     context.lineWidth = 4
     context.lineCap = 'round'
     context.lineJoin = 'round'
-    context.strokeStyle = '#1c1023'
+    context.strokeStyle = '#25232a'
   }
   return context
 }
@@ -90,7 +90,7 @@ onMounted(() => {
         :height="HEIGHT"
         role="img"
         :aria-label="model ? 'The guest has signed' : 'Signature box, empty'"
-        class="block aspect-[15/4] w-full max-w-2xl cursor-crosshair touch-none rounded-xs bg-white ring-1 ring-gray-400"
+        class="block aspect-[15/4] w-full max-w-2xl cursor-crosshair touch-none rounded-lg bg-white ring-1 ring-gray-400"
         @pointerdown="start"
         @pointermove="move"
         @pointerup="stop"

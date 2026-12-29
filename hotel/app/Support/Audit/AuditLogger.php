@@ -25,9 +25,32 @@ final class AuditLogger
         ?Property $property = null,
         ?User $actor = null,
     ): AuditLog {
+        return AuditLog::create($this->entry($event, $subject, $changes, $property, $actor));
+    }
+
+    /**
+     * One entry per set of changes, written together. For the same event on many records at once.
+     *
+     * @param  list<array<string, mixed>>  $changesOfEach
+     */
+    public function recordMany(string $event, array $changesOfEach, ?Property $property = null, ?User $actor = null): void
+    {
+        // Through the model, so the stored form (JSON, date format) is the same as record() writes.
+        AuditLog::query()->insert(array_map(
+            fn (array $changes): array => (new AuditLog)->fill($this->entry($event, null, $changes, $property, $actor))->getAttributes(),
+            $changesOfEach,
+        ));
+    }
+
+    /**
+     * @param  array<string, mixed>  $changes
+     * @return array<string, mixed>
+     */
+    private function entry(string $event, ?Model $subject, array $changes, ?Property $property, ?User $actor): array
+    {
         $actor ??= auth()->user();
 
-        return AuditLog::create([
+        return [
             'event' => $event,
             'user_id' => $actor?->getKey(),
             'property_id' => $property?->getKey(),
@@ -37,7 +60,7 @@ final class AuditLogger
             'ip_address' => request()->ip(),
             'user_agent' => mb_substr((string) request()->userAgent(), 0, 255),
             'created_at' => now(),
-        ]);
+        ];
     }
 
     /**

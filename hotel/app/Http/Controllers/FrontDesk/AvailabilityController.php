@@ -5,17 +5,20 @@ namespace App\Http\Controllers\FrontDesk;
 use App\Http\Controllers\Controller;
 use App\Models\Property;
 use App\Support\BusinessDate;
+use App\Support\Pricing\RateBook;
 use App\Support\Pricing\RateEngine;
-use App\Support\RoomAvailability;
+use App\Support\Pricing\RateRestrictions;
+use App\Support\RoomWindow;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
  * What the desk can offer for a request: every room type's free rooms and price, and, when the requested type is
- * full or too small, other types and nearby dates that work, plus whether the guest can go on the waitlist.
+ * full, too small or restricted, other types and nearby dates that work, plus whether the guest can go on the waitlist.
  * Read only: nothing is held or booked here.
  */
 class AvailabilityController extends Controller
@@ -27,9 +30,9 @@ class AvailabilityController extends Controller
     private const DATE_LIMIT = 5;
 
     public function __construct(
-        private readonly RoomAvailability $availability,
         private readonly RateEngine $rates,
         private readonly BusinessDate $businessDate,
+        private readonly RateRestrictions $restrictions,
     ) {}
 
     public function show(Request $request, Property $property): JsonResponse
@@ -52,7 +55,14 @@ class AvailabilityController extends Controller
             ->orderBy('room_type_name')
             ->get(['id', 'room_type_name', 'adults_capacity', 'children_capacity']);
 
-        $options = $types->map(fn (object $type): array => $this->option($property, $type, $checkIn, $checkOut, $adults, $children))->values()->all();
+        // Covers the dates asked for and every nearby date that may be suggested.
+        $from = Carbon::parse($checkIn)->subDays(self::DATE_SHIFT_DAYS)->toDateString();
+        $until = Carbon::parse($checkOut)->addDays(self::DATE_SHIFT_DAYS)->toDateString();
+        $rules = $this->restrictions->rules($property, $from, $until);
+        $rooms = RoomWindow::load($property, $from, $until);
+        $book = RateBook::load($property, $from, $until);
+
+        $options = $types->map(fn (object $type): array => $this->option($property, $type, $rules, $rooms, $book, $checkIn, $checkOut, $adults, $children))->values()->all();
 
         $requested = null;
         $alternatives = null;
@@ -69,7 +79,7 @@ class AvailabilityController extends Controller
             if (! $requested['available']) {
                 $alternatives = [
                     'room_types' => array_values(array_filter($options, fn (array $option): bool => $option['id'] !== $requested['id'] && $option['available'])),
-                    'dates' => $this->alternativeDates($property, $requestedType, $checkIn, $checkOut, $adults, $children),
+                    'dates' => $this->alternativeDates($property, $requestedType, $rules, $rooms, $book, $checkIn, $checkOut, $adults, $children),
                 ];
             }
         }
@@ -86,23 +96,27 @@ class AvailabilityController extends Controller
     }
 
     /**
-     * One room type for these dates and guests: how many rooms are free, whether the party fits, and the price.
+     * One room type for these dates and guests: how many rooms are free, whether the party fits, the rate restrictions
+     * the stay breaks on the default rate plan, and the price.
      *
-     * @return array{id: int, name: string, free_rooms: int, fits: bool, available: bool, nights: int, total: float}
+     * @param  Collection<int, object>  $rules
+     * @return array{id: int, name: string, free_rooms: int, fits: bool, restrictions: list<string>, available: bool, nights: int, total: float}
      */
-    private function option(Property $property, object $type, string $checkIn, string $checkOut, int $adults, int $children): array
+    private function option(Property $property, object $type, Collection $rules, RoomWindow $rooms, RateBook $book, string $checkIn, string $checkOut, int $adults, int $children): array
     {
-        $free = $this->availability->freeRooms($property, (int) $type->id, $checkIn, $checkOut);
+        $free = $rooms->freeRooms((int) $type->id, $checkIn, $checkOut);
         $fits = ($type->adults_capacity === null || $adults <= (int) $type->adults_capacity)
             && ($type->children_capacity === null || $children <= (int) $type->children_capacity);
-        $quote = $this->rates->quote($property, (int) $type->id, $checkIn, $checkOut, $adults, $children, null);
+        $quote = $this->rates->quote($property, (int) $type->id, $checkIn, $checkOut, $adults, $children, null, $book);
+        $broken = $this->restrictions->broken($rules, (int) $type->id, $quote['rate_plan']['id'] ?? null, $checkIn, $checkOut);
 
         return [
             'id' => (int) $type->id,
             'name' => (string) $type->room_type_name,
             'free_rooms' => $free,
             'fits' => $fits,
-            'available' => $free > 0 && $fits,
+            'restrictions' => array_column($broken, 'message'),
+            'available' => $free > 0 && $fits && $broken === [],
             'nights' => $quote['nights'],
             'total' => $quote['total'],
         ];
@@ -112,9 +126,10 @@ class AvailabilityController extends Controller
      * The same room type, same number of nights, on dates a few days either side of the request. Closest first,
      * never before the business date.
      *
+     * @param  Collection<int, object>  $rules
      * @return list<array{check_in_date: string, check_out_date: string, nights: int, free_rooms: int, total: float}>
      */
-    private function alternativeDates(Property $property, object $type, string $checkIn, string $checkOut, int $adults, int $children): array
+    private function alternativeDates(Property $property, object $type, Collection $rules, RoomWindow $rooms, RateBook $book, string $checkIn, string $checkOut, int $adults, int $children): array
     {
         $nights = (int) Carbon::parse($checkIn)->diffInDays(Carbon::parse($checkOut));
         $today = $this->businessDate->current($property)->toDateString();
@@ -129,7 +144,7 @@ class AvailabilityController extends Controller
                 }
 
                 $end = Carbon::parse($start)->addDays($nights)->toDateString();
-                $option = $this->option($property, $type, $start, $end, $adults, $children);
+                $option = $this->option($property, $type, $rules, $rooms, $book, $start, $end, $adults, $children);
 
                 if (! $option['available']) {
                     continue;

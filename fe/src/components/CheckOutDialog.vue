@@ -8,6 +8,7 @@ import PayerForm from '@/components/PayerForm.vue'
 import DepositPanel from '@/components/DepositPanel.vue'
 import FolioReceiptDialog from '@/components/FolioReceiptDialog.vue'
 import Icon from '@/components/Icon.vue'
+import PageTutorialButton from '@/components/PageTutorialButton.vue'
 import Alert from '@/components/Alert.vue'
 
 const props = defineProps<{ propertyId: number; detail: ReservationDetail; currency: string }>()
@@ -54,9 +55,9 @@ const nightUnsettled = computed(() => nightDue.value !== null && !(canWaiveNight
 
 const money = (amount: number) => formatMoney(amount, props.currency)
 const primaryButton =
-  'rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50'
+  'rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50'
 const secondaryButton =
-  'rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50'
+  'rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50'
 
 const stayUrl = `/properties/${props.propertyId}/reservations/${props.detail.id}`
 const sendable = (list: CheckOutAction[]) => list.map(({ type, data }) => ({ type, data: data ?? {} }))
@@ -189,25 +190,26 @@ watch([busy, step, changingPayer, closeWarning, showReceipt, () => actions.value
     aria-labelledby="check-out-title"
     @keydown.esc.stop="requestClose"
   >
-    <div class="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-sm bg-white shadow-xl">
+    <div data-tour="fd.co" class="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-xl bg-white shadow-xl">
       <header class="flex items-start justify-between gap-4 border-b border-brand-line px-6 py-4">
         <div>
-          <h2 id="check-out-title" class="text-lg font-semibold text-ink">Check out {{ current.guest.name }}</h2>
+          <h2 data-tour="fd.co.title" id="check-out-title" class="text-lg font-semibold text-ink">Check out {{ current.guest.name }}</h2>
           <p class="text-sm text-muted">
             {{ current.room.number ? `Room ${current.room.number}` : 'Room not assigned' }} · {{ current.room.type }}
           </p>
         </div>
+        <PageTutorialButton v-if="step !== 'done' && actions.length === 0" lesson="fd-check-out" label="Panel tutorial" class="ml-auto shrink-0" />
         <button
           type="button"
           aria-label="Close"
-          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
+          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-gray-100 hover:text-ink"
           @click="requestClose"
         >
           <Icon name="xmark" />
         </button>
       </header>
 
-      <ol class="flex flex-wrap items-center gap-2 border-b border-brand-line px-6 py-3 text-sm">
+      <ol data-tour="fd.co.steps" class="flex flex-wrap items-center gap-2 border-b border-brand-line px-6 py-3 text-sm">
         <li v-for="(item, index) in steps" :key="item.key">
           <span
             class="flex items-center gap-2 rounded-full px-3 py-1 ring-1"
@@ -226,9 +228,9 @@ watch([busy, step, changingPayer, closeWarning, showReceipt, () => actions.value
       </ol>
 
       <div class="flex-1 space-y-4 overflow-y-auto p-6">
-        <Alert :message="error" />
+        <Alert class="rounded-lg!" :message="error" />
 
-        <section v-if="step !== 'done' && actions.length" class="rounded-sm bg-brand-soft p-4 text-sm" aria-labelledby="check-out-pending">
+        <section data-tour="fd.co.pending" v-if="step !== 'done' && actions.length" class="rounded-xl bg-brand-soft p-4 text-sm" aria-labelledby="check-out-pending">
           <h3 id="check-out-pending" class="font-semibold text-ink">Not saved yet</h3>
           <p class="text-xs text-muted">These are saved when you press Check out guest on the last step.</p>
           <ul class="mt-2 space-y-1">
@@ -243,7 +245,7 @@ watch([busy, step, changingPayer, closeWarning, showReceipt, () => actions.value
 
         <!-- Bill -->
         <template v-if="step === 'bill'">
-          <section v-if="nightDue" class="space-y-3 rounded-sm bg-amber-50 p-4 ring-1 ring-amber-300">
+          <section data-tour="fd.co.night" v-if="nightDue" class="space-y-3 rounded-xl bg-amber-50 p-4 ring-1 ring-amber-300">
             <div>
               <h3 class="text-sm font-semibold text-amber-900">No room night has been charged</h3>
               <p class="mt-1 text-sm text-amber-800">
@@ -259,21 +261,21 @@ watch([busy, step, changingPayer, closeWarning, showReceipt, () => actions.value
                 v-model="noChargeReason"
                 type="text"
                 maxlength="255"
-                class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+                class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
               />
               <span class="mt-1 block text-xs text-amber-800">Kept on the booking with your name and the time.</span>
             </label>
             <p v-else class="text-sm text-amber-800">If there should be no charge, a supervisor has to check this guest out.</p>
           </section>
-          <p v-if="owedToGuest > 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+          <p v-if="owedToGuest > 0" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
             Owed to guest {{ money(owedToGuest) }}. Refunds are not recorded here yet.
           </p>
-          <p v-else-if="guestOwes > 0" class="rounded-xs bg-red-50 p-3 text-sm text-red-700">
+          <p v-else-if="guestOwes > 0" class="rounded-lg bg-red-50 p-3 text-sm text-red-700">
             Guest owes {{ money(guestOwes) }}. Collect it before check-out.
           </p>
-          <p v-else-if="!nightDue" class="rounded-xs bg-emerald-50 p-3 text-sm text-emerald-800">The bill is settled.</p>
+          <p v-else-if="!nightDue" class="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">The bill is settled.</p>
 
-          <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+          <section data-tour="fd.co.summary" class="rounded-xl bg-white p-4 ring-1 ring-brand-line">
             <h3 class="text-sm font-semibold text-ink">Stay summary</h3>
             <dl class="mt-3 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
               <div>
@@ -295,7 +297,7 @@ watch([busy, step, changingPayer, closeWarning, showReceipt, () => actions.value
             </dl>
           </section>
 
-          <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+          <section data-tour="fd.co.payer" class="rounded-xl bg-white p-4 ring-1 ring-brand-line">
             <div class="flex items-start justify-between gap-4">
               <div>
                 <h3 class="text-sm font-semibold text-ink">Who pays</h3>
@@ -327,6 +329,7 @@ watch([busy, step, changingPayer, closeWarning, showReceipt, () => actions.value
           </section>
 
           <DepositPanel
+            data-tour="fd.co.deposit"
             :property-id="propertyId"
             :reservation-id="current.id"
             :currency="currency"
@@ -336,31 +339,33 @@ watch([busy, step, changingPayer, closeWarning, showReceipt, () => actions.value
             :hold="hold"
             :saved-ids="savedDepositIds"
           />
-          <p v-if="depositHeld > 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+          <p v-if="depositHeld > 0" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
             Settle the security deposit before check-out: return it, put it toward the bill or withhold it for damage.
           </p>
         </template>
 
         <!-- Payment -->
         <template v-else-if="step === 'payment'">
-          <p v-if="guestOwes === 0" class="text-sm text-muted">Nothing to collect. The bill is settled.</p>
+          <p data-tour="fd.co.settled" v-if="guestOwes === 0" class="text-sm text-muted">Nothing to collect. The bill is settled.</p>
           <form v-else class="grid gap-4 sm:grid-cols-2" @submit.prevent="addPayment">
             <label class="block text-sm font-medium text-ink">
               Amount
               <input
+                data-tour="fd.co.amount"
                 v-model="paymentAmount"
                 type="number"
                 min="0.01"
                 :max="guestOwes"
                 step="0.01"
-                class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+                class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
               />
             </label>
             <label class="block text-sm font-medium text-ink">
               Mode
               <select
+                data-tour="fd.co.mode"
                 v-model="paymentMode"
-                class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+                class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
               >
                 <option v-for="mode in PAYMENT_MODES" :key="mode">{{ mode }}</option>
               </select>
@@ -368,16 +373,17 @@ watch([busy, step, changingPayer, closeWarning, showReceipt, () => actions.value
             <label class="block text-sm font-medium text-ink sm:col-span-2">
               Reference<span v-if="needsReference" class="text-red-700"> (required for {{ paymentMode }})</span>
               <input
+                data-tour="fd.co.reference"
                 v-model="paymentReference"
                 type="text"
                 maxlength="255"
-                class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+                class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
               />
             </label>
             <CashboxNotice v-if="paymentMode === 'Cash'" class="sm:col-span-2" :property-id="propertyId" />
             <div class="flex items-center justify-between gap-3 sm:col-span-2">
               <p class="text-sm text-muted">Still owed {{ money(guestOwes) }}</p>
-              <button type="submit" :disabled="busy || !(Number(paymentAmount) > 0) || (needsReference && paymentReference.trim() === '')" :class="primaryButton">
+              <button data-tour="fd.co.add-payment" type="submit" :disabled="busy || !(Number(paymentAmount) > 0) || (needsReference && paymentReference.trim() === '')" :class="primaryButton">
                 {{ busy ? 'Checking…' : 'Add payment' }}
               </button>
             </div>
@@ -386,35 +392,36 @@ watch([busy, step, changingPayer, closeWarning, showReceipt, () => actions.value
 
         <!-- Check out -->
         <template v-else-if="step === 'checkout'">
-          <p class="text-sm text-ink">
+          <p data-tour="fd.co.last" class="text-sm text-ink">
             Check {{ current.guest.name }} out of {{ current.room.number ? `room ${current.room.number}` : 'the room' }}. The room will be
             marked Vacant and Dirty for housekeeping.
           </p>
-          <p v-if="current.payer.covered > 0" class="rounded-xs bg-brand-soft p-3 text-sm text-brand">
+          <p v-if="current.payer.covered > 0" class="rounded-lg bg-brand-soft p-3 text-sm text-brand">
             {{ money(current.payer.covered) }} for the room will be billed to {{ current.payer.name }}. This cannot be changed after check-out.
           </p>
-          <p v-if="owedToGuest > 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+          <p v-if="owedToGuest > 0" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
             Owed to guest {{ money(owedToGuest) }} stays on the folio. Record a refund on the bill once the money is returned.
           </p>
-          <p v-if="nightDue" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+          <p v-if="nightDue" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
             No room night is charged. Reason: {{ noChargeReason.trim() }}
           </p>
-          <p v-if="depositHeld > 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+          <p v-if="depositHeld > 0" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
             A security deposit of {{ money(depositHeld) }} is still held. Go back to the bill and settle it first.
           </p>
         </template>
 
         <!-- Done -->
-        <div v-else class="py-6 text-center">
+        <div data-tour="fd.co.done" v-else class="py-6 text-center">
           <span class="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-50 text-emerald-700">
             <Icon name="check" />
           </span>
           <h3 class="mt-4 text-lg font-semibold text-ink">{{ current.guest.name }} is checked out</h3>
           <p class="mt-1 text-sm text-muted">The room is Vacant and Dirty. Close this to return to the reservation.</p>
           <button
+            data-tour="fd.co.receipt"
             v-if="current.folio"
             type="button"
-            class="mt-4 rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200"
+            class="mt-4 rounded-lg bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100"
             @click="showReceipt = true"
           >
             View receipt
@@ -430,21 +437,21 @@ watch([busy, step, changingPayer, closeWarning, showReceipt, () => actions.value
         </div>
       </div>
 
-      <footer class="flex items-center justify-between gap-3 border-t border-brand-line bg-gray-50 px-6 py-4">
+      <footer data-tour="fd.co.footer" class="flex items-center justify-between gap-3 border-t border-brand-line bg-gray-50 px-6 py-4">
         <button v-if="step === 'bill'" type="button" :class="secondaryButton" @click="requestClose">Cancel</button>
         <button v-else-if="step === 'payment'" type="button" :class="secondaryButton" @click="step = 'bill'">Back</button>
         <button v-else-if="step === 'checkout'" type="button" :class="secondaryButton" @click="step = 'payment'">Back</button>
         <span v-else />
 
         <div class="flex gap-2">
-          <button v-if="step === 'bill'" type="button" :disabled="busy || nightUnsettled" :class="primaryButton" @click="goToPayment">Continue</button>
-          <button v-else-if="step === 'payment'" type="button" :disabled="busy || guestOwes > 0" :class="primaryButton" @click="step = 'checkout'">
+          <button data-tour="fd.co.to-payment" v-if="step === 'bill'" type="button" :disabled="busy || nightUnsettled" :class="primaryButton" @click="goToPayment">Continue</button>
+          <button data-tour="fd.co.to-last" v-else-if="step === 'payment'" type="button" :disabled="busy || guestOwes > 0" :class="primaryButton" @click="step = 'checkout'">
             Continue
           </button>
-          <button v-else-if="step === 'checkout'" type="button" :disabled="busy || guestOwes > 0 || depositHeld > 0 || nightUnsettled" :class="primaryButton" @click="checkOut">
+          <button data-tour="fd.co.finish" v-else-if="step === 'checkout'" type="button" :disabled="busy || guestOwes > 0 || depositHeld > 0 || nightUnsettled" :class="primaryButton" @click="checkOut">
             {{ busy ? 'Checking out…' : 'Check out guest' }}
           </button>
-          <button v-else type="button" :class="primaryButton" @click="emit('close')">Close</button>
+          <button data-tour="fd.co.close" v-else type="button" :class="primaryButton" @click="emit('close')">Close</button>
         </div>
       </footer>
     </div>

@@ -5,15 +5,20 @@ namespace App\Http\Controllers\FrontDesk;
 use App\Http\Controllers\Controller;
 use App\Models\Property;
 use App\Support\Pricing\RateEngine;
+use App\Support\Pricing\RateRestrictions;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 /**
- * The price a booking would get for these dates and guests. Read only: the booking itself is priced again when saved.
+ * The price a booking would get for these dates and guests, and the rate restrictions the stay breaks. Read only: the
+ * booking itself is priced and checked again when saved.
  */
 class RateQuoteController extends Controller
 {
-    public function __construct(private readonly RateEngine $rates) {}
+    public function __construct(
+        private readonly RateEngine $rates,
+        private readonly RateRestrictions $restrictions,
+    ) {}
 
     public function show(Request $request, Property $property): JsonResponse
     {
@@ -36,6 +41,14 @@ class RateQuoteController extends Controller
             isset($validated['rate_plan_id']) ? (int) $validated['rate_plan_id'] : null,
         );
 
-        return response()->json(['data' => $quote]);
+        $broken = $this->restrictions->check(
+            $property,
+            (int) $validated['room_type_id'],
+            $quote['rate_plan']['id'] ?? null,
+            $validated['check_in_date'],
+            $validated['check_out_date'],
+        );
+
+        return response()->json(['data' => [...$quote, 'restrictions' => array_column($broken, 'message')]]);
     }
 }

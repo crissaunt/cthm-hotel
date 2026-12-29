@@ -1,7 +1,7 @@
 import { reactive } from 'vue'
 import axios from 'axios'
 import { api, TOKEN_KEY } from './api'
-import { forgetPages, readPage } from './page-data'
+import { forgetPages, keepPage, readPage } from './page-data'
 import type { User } from '@/types'
 
 interface SessionState {
@@ -34,6 +34,8 @@ export async function login(email: string, password: string): Promise<void> {
   const { data } = await api.post('/auth/login', { email, password, device_name: 'web' })
   forgetPages()
   localStorage.setItem(TOKEN_KEY, data.token)
+  // The sign-in answer already names the hotels, so the first page starts without asking for them.
+  if (data.properties) keepPage('/properties', { data: data.properties })
   session.user = data.user
   session.ready = true
 }
@@ -46,13 +48,16 @@ export async function restoreSession(): Promise<void> {
   }
   // After a reload the page opens at once as the user of a moment ago, and the answer then confirms or corrects it.
   // The server checks the sign-in and the permissions on every request, whatever the page shows.
+  const token = localStorage.getItem(TOKEN_KEY)
+  // Signing out, or in as someone else, does not wait for this answer. A late one must not bring the old user back.
+  const current = () => localStorage.getItem(TOKEN_KEY) === token
   await new Promise<void>((resolve) => {
     readPage<{ data: User }>('/auth/me', (body) => {
-      session.user = body.data
+      if (current()) session.user = body.data
       resolve()
     }).catch((error: unknown) => {
       // Only a refused sign-in ends it. A slow or unreachable server does not sign anyone out.
-      if (axios.isAxiosError(error) && error.response?.status === 401) {
+      if (current() && axios.isAxiosError(error) && error.response?.status === 401) {
         localStorage.removeItem(TOKEN_KEY)
         forgetPages()
         session.user = null
@@ -63,12 +68,18 @@ export async function restoreSession(): Promise<void> {
   session.ready = true
 }
 
+/**
+ * Signs out of this browser at once, then tells the server to cancel the token in the background. The server can take a
+ * minute to wake up or be unreachable, and neither may keep someone signed in on a shared computer.
+ */
 export async function logout(): Promise<void> {
-  try {
-    await api.post('/auth/logout')
-  } finally {
-    localStorage.removeItem(TOKEN_KEY)
-    forgetPages()
-    session.user = null
+  const token = localStorage.getItem(TOKEN_KEY)
+  localStorage.removeItem(TOKEN_KEY)
+  forgetPages()
+  session.user = null
+  if (token) {
+    api.post('/auth/logout', null, { headers: { Authorization: `Bearer ${token}` } }).catch(() => {
+      // This browser no longer has the token, so there is nothing left to do here.
+    })
   }
 }

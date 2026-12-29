@@ -1,14 +1,16 @@
 <script setup lang="ts">
+import PageTutorialButton from '@/components/PageTutorialButton.vue'
 import { computed, ref, watch } from 'vue'
 import { api, errorMessage } from '@/lib/api'
 import { can } from '@/lib/session'
 import { workingProperty } from '@/lib/properties'
-import { dateTime, formatMoney } from '@/lib/reservation-detail'
+import { dateTime as dateTimeIn, formatMoney } from '@/lib/reservation-detail'
 import type { CashboxState } from '@/lib/cashbox'
 import Alert from '@/components/Alert.vue'
 import Spinner from '@/components/Spinner.vue'
 
 const state = ref<CashboxState | null>(null)
+const loadError = ref('')
 const error = ref('')
 const notice = ref('')
 const busy = ref(false)
@@ -17,7 +19,10 @@ const countedCash = ref<number | ''>('')
 const note = ref('')
 
 const canPost = computed(() => can('folio.post'))
-const currency = computed(() => workingProperty.list.find((property) => property.id === workingProperty.id)?.currency ?? 'PHP')
+const hotel = computed(() => workingProperty.list.find((property) => property.id === workingProperty.id))
+const currency = computed(() => hotel.value?.currency ?? 'PHP')
+// Shift times are the hotel's, whatever time zone the computer is set to.
+const dateTime = (value: string) => dateTimeIn(value, hotel.value?.timezone)
 const money = (amount: number) => formatMoney(amount, currency.value)
 const base = () => `/properties/${workingProperty.id}/cashbox`
 
@@ -35,18 +40,19 @@ function differenceLabel(amount: number): string {
 const differenceClass = (amount: number) => (amount === 0 ? 'text-emerald-700' : 'text-red-700')
 
 const inputClass =
-  'mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30'
+  'mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30'
 const primaryButton =
-  'rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50'
+  'rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50'
 
 async function load() {
   if (workingProperty.id === null) return
   const id = workingProperty.id
+  loadError.value = ''
   try {
     const res = await api.get<{ data: CashboxState }>(base())
     if (id === workingProperty.id) state.value = res.data.data
   } catch (e) {
-    error.value = errorMessage(e)
+    if (id === workingProperty.id) loadError.value = errorMessage(e)
   }
 }
 
@@ -76,7 +82,13 @@ function closeBox() {
   if (session.value === null || difference.value === null) return
   void send(
     'close',
-    { session_id: session.value.id, counted_cash: countedCash.value, expected_cash: session.value.expected, note: note.value.trim() || null },
+    {
+      session_id: session.value.id,
+      counted_cash: countedCash.value,
+      expected_cash: session.value.expected,
+      // A reason typed for an earlier count that did not match is not kept with one that does.
+      note: difference.value === 0 ? null : note.value.trim() || null,
+    },
     `The cashbox is closed. ${differenceLabel(difference.value)}.`,
   )
 }
@@ -85,6 +97,9 @@ watch(
   () => workingProperty.id,
   () => {
     state.value = null
+    openingCash.value = ''
+    countedCash.value = ''
+    note.value = ''
     error.value = ''
     notice.value = ''
     void load()
@@ -94,29 +109,36 @@ watch(
 </script>
 
 <template>
-  <Alert :message="error" />
-  <Alert :message="notice" tone="success" />
+  <div v-if="loadError" class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-800" role="alert">
+      <p><span class="font-semibold">The cashbox did not load.</span> {{ loadError }}</p>
+      <button type="button" class="rounded-lg bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="load">Try again</button>
+    </div>
+  <Alert class="rounded-lg!" :message="error" />
+  <Alert class="rounded-lg!" :message="notice" tone="success" />
 
   <div>
-    <h1 class="text-base font-semibold text-ink">Cashbox</h1>
+    <div class="flex flex-wrap items-center gap-3">
+      <h1 class="text-2xl font-semibold tracking-tight text-ink">Cashbox</h1>
+      <PageTutorialButton lesson="fd-cashbox" />
+    </div>
     <p class="mt-1 text-sm text-muted">The cash at the front desk. Card, GCash and other payments are not counted here.</p>
   </div>
 
-  <div v-if="!state && !error" class="mt-10 flex justify-center"><Spinner /></div>
+  <div v-if="!state && !loadError" class="mt-10 flex justify-center"><Spinner /></div>
 
   <template v-if="state">
     <!-- Closed: count the starting cash. -->
-    <section v-if="!session" class="mt-6 max-w-xl rounded-sm bg-white p-6 ring-1 ring-brand-line">
-      <h2 class="text-sm font-semibold text-ink">The cashbox is closed</h2>
+    <section data-tour="fd.cash.closed" v-if="!session" class="mt-6 max-w-xl rounded-xl bg-white p-5 ring-1 ring-brand-line">
+      <h2 class="text-lg font-semibold text-ink">The cashbox is closed</h2>
       <p class="mt-1 text-sm text-muted">
         Count the cash in the box to start the shift. After that, cash payments, deposits and refunds are added for you.
       </p>
       <form v-if="canPost" class="mt-4 flex flex-wrap items-end gap-3" @submit.prevent="openBox">
         <label class="block min-w-48 flex-1 text-sm font-medium text-ink">
           Starting cash
-          <input v-model.number="openingCash" type="number" min="0" step="0.01" required placeholder="0.00" :class="inputClass" />
+          <input data-tour="fd.cash.opening" v-model.number="openingCash" type="number" min="0" step="0.01" required placeholder="0.00" :class="inputClass" />
         </label>
-        <button type="submit" :disabled="busy || typeof openingCash !== 'number'" :class="primaryButton">
+        <button data-tour="fd.cash.open" type="submit" :disabled="busy || typeof openingCash !== 'number'" :class="primaryButton">
           {{ busy ? 'Opening…' : 'Open cashbox' }}
         </button>
       </form>
@@ -125,10 +147,10 @@ watch(
 
     <!-- Open: what should be in the box, what moved, and the closing count. -->
     <div v-else class="mt-6 grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem] xl:items-start">
-      <section class="rounded-sm bg-white ring-1 ring-brand-line">
+      <section data-tour="fd.cash.session" class="rounded-xl bg-white ring-1 ring-brand-line">
         <div class="p-6">
           <p class="text-sm text-muted">Opened {{ dateTime(session.opened_at) }} by {{ session.opened_by ?? 'staff' }}</p>
-          <dl class="mt-4 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
+          <dl data-tour="fd.cash.figures" class="mt-4 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
             <div>
               <dt class="text-xs text-muted">Starting cash</dt>
               <dd class="font-semibold tabular-nums text-ink">{{ money(session.opening_cash) }}</dd>
@@ -147,7 +169,7 @@ watch(
             </div>
           </dl>
         </div>
-        <ul v-if="session.entries.length" class="divide-y divide-brand-line border-t border-brand-line text-sm">
+        <ul data-tour="fd.cash.entries" v-if="session.entries.length" class="divide-y divide-brand-line border-t border-brand-line text-sm">
           <li v-for="entry in session.entries" :key="entry.id" class="flex items-center justify-between gap-4 px-6 py-3">
             <span class="min-w-0">
               <span class="block truncate text-ink">{{ entry.what }}<template v-if="entry.guest">, {{ entry.guest }}</template></span>
@@ -163,32 +185,32 @@ watch(
         </p>
       </section>
 
-      <form v-if="canPost" class="space-y-4 rounded-sm bg-white p-6 ring-1 ring-brand-line" @submit.prevent="closeBox">
+      <form data-tour="fd.cash.close-form" v-if="canPost" class="space-y-4 rounded-xl bg-white p-5 ring-1 ring-brand-line" @submit.prevent="closeBox">
         <div>
-          <h2 class="text-sm font-semibold text-ink">End the shift</h2>
+          <h2 class="text-lg font-semibold text-ink">End the shift</h2>
           <p class="mt-1 text-sm text-muted">Count all the cash in the box, then type the total.</p>
         </div>
         <label class="block text-sm font-medium text-ink">
           Counted cash
-          <input v-model.number="countedCash" type="number" min="0" step="0.01" required placeholder="0.00" :class="inputClass" />
+          <input data-tour="fd.cash.counted" v-model.number="countedCash" type="number" min="0" step="0.01" required placeholder="0.00" :class="inputClass" />
         </label>
-        <p v-if="difference !== null" role="status" class="text-sm font-semibold" :class="differenceClass(difference)">
+        <p data-tour="fd.cash.difference" v-if="difference !== null" role="status" class="text-sm font-semibold" :class="differenceClass(difference)">
           {{ differenceLabel(difference) }}
         </p>
         <label v-if="difference" class="block text-sm font-medium text-ink">
           Why is it {{ difference < 0 ? 'short' : 'over' }}?
-          <textarea v-model="note" rows="2" maxlength="500" required :class="inputClass" />
+          <textarea data-tour="fd.cash.note" v-model="note" rows="2" maxlength="500" required :class="inputClass" />
         </label>
-        <button type="submit" :disabled="busy || !canClose" :class="[primaryButton, 'w-full']">
+        <button data-tour="fd.cash.close" type="submit" :disabled="busy || !canClose" :class="[primaryButton, 'w-full']">
           {{ busy ? 'Closing…' : 'Close cashbox' }}
         </button>
       </form>
     </div>
 
-    <section v-if="state.closed.length" class="mt-6 rounded-sm bg-white p-6 ring-1 ring-brand-line">
-      <h2 class="text-sm font-semibold text-ink">Last shifts</h2>
-      <div class="mt-3 overflow-x-auto">
-        <table class="w-full min-w-[44rem] text-left text-sm">
+    <section data-tour="fd.cash.history" v-if="state.closed.length" class="mt-6 rounded-xl bg-white p-5 ring-1 ring-brand-line">
+      <h2 class="text-lg font-semibold text-ink">Last shifts</h2>
+      <div class="relative mt-3 overflow-x-auto">
+        <table data-tour="fd.cash.table" class="w-full min-w-[44rem] text-left text-sm">
           <thead class="text-xs text-muted">
             <tr class="border-b border-brand-line">
               <th scope="col" class="py-3 pr-4 font-semibold">Opened</th>

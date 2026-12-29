@@ -32,7 +32,7 @@ function keepSaved() {
 <template>
   <div class="space-y-3">
     <template v-if="saved && !showForm">
-      <img v-if="saved.image" :src="saved.image" alt="The guest's signature" class="h-24 max-w-full rounded-xs bg-white object-contain ring-1 ring-brand-line" />
+      <img v-if="saved.image" :src="saved.image" alt="The guest's signature" class="h-24 max-w-full rounded-lg bg-white object-contain ring-1 ring-brand-line" />
       <p class="text-sm text-ink">
         {{ saved.method === 'screen' ? 'Signed on screen' : 'Signed on the printed card' }}
         <span class="block text-xs text-muted">Recorded by {{ saved.by ?? 'staff' }}, {{ dateTime(saved.at) }}</span>

@@ -30,7 +30,7 @@ final class RoleDefinitions
                     'housekeeping.view', 'housekeeping.update', 'housekeeping.supervise',
                     'fb.view',
                     'folio.post', 'folio.refund', 'folio.adjust', 'folio.waive_room_charge', 'deposits.collect', 'deposits.settle', 'deposits.withhold',
-                    'reservations.cancel', 'reservations.amend', 'reservations.override_fee',
+                    'reservations.cancel', 'reservations.amend', 'reservations.override_fee', 'reservations.override_restrictions',
                 ],
             ],
             'Front Desk' => [

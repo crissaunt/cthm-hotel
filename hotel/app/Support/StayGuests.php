@@ -141,20 +141,21 @@ final class StayGuests
         DB::transaction(function () use ($stay, $occupants): void {
             DB::table('stay_occupants')->where('reservation_id', $stay->id)->delete();
 
-            foreach (array_values($occupants) as $index => $occupant) {
-                DB::table('stay_occupants')->insert([
-                    'reservation_id' => $stay->id,
-                    'idx' => $index,
-                    'full_name' => trim($occupant['full_name']),
-                    'age' => $occupant['age'] ?? null,
-                    'gender' => $occupant['gender'] ?? null,
-                    'nationality' => $occupant['nationality'] ?? null,
-                    'id_type' => $occupant['id_type'] ?? null,
-                    'id_number' => $occupant['id_number'] ?? null,
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
-            }
+            $occupants = array_values($occupants);
+            $now = now();
+
+            DB::table('stay_occupants')->insert(array_map(fn (array $occupant, int $index): array => [
+                'reservation_id' => $stay->id,
+                'idx' => $index,
+                'full_name' => trim($occupant['full_name']),
+                'age' => $occupant['age'] ?? null,
+                'gender' => $occupant['gender'] ?? null,
+                'nationality' => $occupant['nationality'] ?? null,
+                'id_type' => $occupant['id_type'] ?? null,
+                'id_number' => $occupant['id_number'] ?? null,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ], $occupants, array_keys($occupants)));
         });
     }
 }

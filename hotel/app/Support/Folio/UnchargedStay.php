@@ -33,7 +33,7 @@ final class UnchargedStay
     {
         $stay = DB::table('reservations')->where('id', $reservationId)->first(['id', 'status', 'check_in_date', 'nights', 'amount_before_tax', 'tax_amount']);
 
-        if ($stay === null || $stay->status !== 'Checked In' || self::standing($reservationId)->exists()) {
+        if ($stay === null || $stay->status !== 'Checked In' || self::standing([$reservationId])->exists()) {
             return null;
         }
 
@@ -79,24 +79,35 @@ final class UnchargedStay
     }
 
     /**
-     * Whether the desk already charged this night, for a guest who then stayed. The night audit must not charge it again.
+     * Which of these stays the desk already charged for this night, for guests who then stayed. The night audit must not
+     * charge them again.
+     *
+     * @param  list<int>  $reservationIds
+     * @return array<int, true> by reservation id
      */
-    public static function chargedAtDesk(int $reservationId, string $date): bool
+    public static function chargedAtDesk(array $reservationIds, string $date): array
     {
-        return self::standing($reservationId)
-            ->where('stay_date', $date)
-            ->where('idempotency_key', 'like', self::KEY_PREFIX.'%')
-            ->exists();
+        return self::standing($reservationIds)
+            ->join('folios', 'folios.id', '=', 'folio_charges.folio_id')
+            ->where('folio_charges.stay_date', $date)
+            ->where('folio_charges.idempotency_key', 'like', self::KEY_PREFIX.'%')
+            ->pluck('folios.reservation_id')
+            ->mapWithKeys(fn (mixed $id): array => [(int) $id => true])
+            ->all();
     }
 
-    /** Room nights on the bill that have not been undone. */
-    private static function standing(int $reservationId): Builder
+    /**
+     * Room nights on the bills of these stays that have not been undone.
+     *
+     * @param  list<int>  $reservationIds
+     */
+    private static function standing(array $reservationIds): Builder
     {
         return DB::table('folio_charges')
-            ->whereIn('folio_id', DB::table('folios')->where('reservation_id', $reservationId)->select('id'))
-            ->where('charge_type', 'Room')
-            ->where(fn (Builder $query) => $query->whereNull('entry_kind')->orWhere('entry_kind', 'Charge'))
-            ->whereNull('voided_at')
+            ->whereIn('folio_charges.folio_id', DB::table('folios')->whereIn('reservation_id', $reservationIds)->select('id'))
+            ->where('folio_charges.charge_type', 'Room')
+            ->where(fn (Builder $query) => $query->whereNull('folio_charges.entry_kind')->orWhere('folio_charges.entry_kind', 'Charge'))
+            ->whereNull('folio_charges.voided_at')
             ->whereNotExists(fn (Builder $query) => $query->from('folio_charges as undo')->whereColumn('undo.reverses_charge_id', 'folio_charges.id'));
     }
 }

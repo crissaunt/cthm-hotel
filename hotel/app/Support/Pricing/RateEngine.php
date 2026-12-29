@@ -3,6 +3,7 @@
 namespace App\Support\Pricing;
 
 use App\Models\Property;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -13,35 +14,33 @@ use Illuminate\Validation\ValidationException;
  * for one adult when set), then the matching season, then the rate plan, then extra adults above the base
  * occupancy. Each night is rounded to 2 decimals and never goes below zero. Tax is the room type's tax on the total.
  *
- * Children, extra beds, the room levy, vouchers, company and agent rates, and rate restrictions are not priced
- * here. The quote lists them in not_included, so the desk can tell the guest.
+ * Children, extra beds, the room levy, vouchers, and company and agent rates are not priced here. The quote lists
+ * them in not_included, so the desk can tell the guest. Rate restrictions are checked by RateRestrictions.
  */
 final class RateEngine
 {
     /**
+     * @param  RateBook|null  $book  Already read rates that cover these dates, for a page that prices several stays.
      * @return array{nights: int, lines: list<array{date: string, base: float, season: string|null, rate: float}>, before_tax: float, tax_percent: float, tax: float, total: float, rate_plan: array{id: int, name: string, code: string|null, cancellation_policy: string|null}|null, non_refundable: bool, not_included: list<string>}
      */
-    public function quote(Property $property, int $roomTypeId, string $checkIn, string $checkOut, int $adults, int $children, ?int $ratePlanId): array
+    public function quote(Property $property, int $roomTypeId, string $checkIn, string $checkOut, int $adults, int $children, ?int $ratePlanId, ?RateBook $book = null): array
     {
-        $roomType = DB::table('room_types')
-            ->where('property_id', $property->getKey())
-            ->where('id', $roomTypeId)
-            ->first(['id', 'base_price', 'single_occupancy_price', 'extra_adult_price', 'base_occupancy', 'tax_percent', 'room_levy_amount']);
+        $book ??= RateBook::load($property, $checkIn, $checkOut, $roomTypeId, $ratePlanId);
+        $roomType = $book->roomType($roomTypeId);
 
         if ($roomType === null) {
             throw ValidationException::withMessages(['room_type_id' => 'Choose a room type of this hotel.']);
         }
 
-        $plan = $this->planFor($property, $ratePlanId);
+        $plan = $book->plan($ratePlanId);
+
+        if ($ratePlanId !== null && $plan === null) {
+            throw ValidationException::withMessages(['rate_plan_id' => 'Choose an open nightly rate plan of this hotel.']);
+        }
+
         $nights = (int) Carbon::parse($checkIn)->diffInDays(Carbon::parse($checkOut));
 
-        $seasons = DB::table('seasons')
-            ->where('property_id', $property->getKey())
-            ->where('disabled', false)
-            ->where(fn ($query) => $query->whereNull('room_type_id')->orWhere('room_type_id', $roomTypeId))
-            ->where('start_date', '<=', $checkOut)
-            ->where('end_date', '>=', $checkIn)
-            ->get();
+        $seasons = $book->seasons($roomTypeId, $checkIn, $checkOut);
 
         $lines = [];
         $nonRefundable = false;
@@ -91,7 +90,7 @@ final class RateEngine
                 'cancellation_policy' => $plan->cancellation_policy,
             ],
             'non_refundable' => $nonRefundable,
-            'not_included' => $this->notIncluded($property, $roomType, $children, $nights, $checkIn, $checkOut),
+            'not_included' => [...$this->notIncluded($roomType, $children, $book->hasLongStayDiscount($roomTypeId, $nights)), ...$this->seasonsMissed($seasons, $lines, $nights, $roomTypeId)],
         ];
     }
 
@@ -102,17 +101,14 @@ final class RateEngine
      * booking on that date costs what the grid says. Seasons that need a longer stay do not apply to a one-night
      * price. With no plans, each room type has one entry, under key 0, at the base price.
      *
-     * The whole grid takes two queries, however many room types and plans the hotel has.
+     * The whole grid takes one query, however many room types and plans the hotel has.
      *
+     * @param  Collection<int, object>  $roomTypes  rows of room_types with id, base_price, single_occupancy_price, base_occupancy and adults_capacity
      * @param  Collection<int, object>  $plans  rows of rate_plans with id, modifier_type and modifier_value
      * @return array<int, array<int, list<array{date: string, rate: float, season: string|null}>>> by room type id, then plan id
      */
-    public function nightlyRates(Property $property, string $from, string $until, Collection $plans): array
+    public function nightlyRates(Property $property, string $from, string $until, Collection $roomTypes, Collection $plans): array
     {
-        $roomTypes = DB::table('room_types')
-            ->where('property_id', $property->getKey())
-            ->get(['id', 'base_price', 'single_occupancy_price', 'base_occupancy', 'adults_capacity']);
-
         $seasons = DB::table('seasons')
             ->where('property_id', $property->getKey())
             ->where('disabled', false)
@@ -150,34 +146,21 @@ final class RateEngine
         return $rates;
     }
 
-    /**
-     * The named plan, or the default plan when none is named. A named plan must be this hotel's, enabled and nightly.
-     */
-    private function planFor(Property $property, ?int $ratePlanId): ?object
+    /** The plan a stay with no plan named is priced with, or null when the hotel has no default. */
+    public function defaultPlanId(Property $property): ?int
     {
-        $nightly = fn ($query) => $query->whereNull('billing_basis')->orWhere('billing_basis', 'Nightly');
+        $id = self::openPlans($property)->where('is_default', true)->value('id');
 
-        if ($ratePlanId !== null) {
-            $plan = DB::table('rate_plans')
-                ->where('property_id', $property->getKey())
-                ->where('id', $ratePlanId)
-                ->where('disabled', false)
-                ->where($nightly)
-                ->first();
+        return $id === null ? null : (int) $id;
+    }
 
-            if ($plan === null) {
-                throw ValidationException::withMessages(['rate_plan_id' => 'Choose an open nightly rate plan of this hotel.']);
-            }
-
-            return $plan;
-        }
-
+    /** The plans a stay can be priced with: this hotel's, enabled and nightly. */
+    public static function openPlans(Property $property): Builder
+    {
         return DB::table('rate_plans')
             ->where('property_id', $property->getKey())
-            ->where('is_default', true)
             ->where('disabled', false)
-            ->where($nightly)
-            ->first();
+            ->where(fn (Builder $query) => $query->whereNull('billing_basis')->orWhere('billing_basis', 'Nightly'));
     }
 
     /**
@@ -227,7 +210,7 @@ final class RateEngine
      *
      * @return list<string>
      */
-    private function notIncluded(Property $property, object $roomType, int $children, int $nights, string $checkIn, string $checkOut): array
+    private function notIncluded(object $roomType, int $children, bool $longStay): array
     {
         $notes = ['Vouchers and discount codes', 'Company and travel agent rates', 'Extra beds'];
 
@@ -239,28 +222,31 @@ final class RateEngine
             $notes[] = 'Room levy';
         }
 
-        $longStay = DB::table('long_stay_discounts')
-            ->where('property_id', $property->getKey())
-            ->where('disabled', false)
-            ->where('min_nights', '<=', $nights)
-            ->where(fn ($query) => $query->whereNull('room_type_id')->orWhere('room_type_id', $roomType->id))
-            ->exists();
-
         if ($longStay) {
             $notes[] = 'Long-stay discount';
         }
 
-        $restricted = DB::table('rate_restrictions')
-            ->where('property_id', $property->getKey())
-            ->where('disabled', false)
-            ->where('start_date', '<=', $checkOut)
-            ->where('end_date', '>=', $checkIn)
-            ->exists();
+        return $notes;
+    }
 
-        if ($restricted) {
-            $notes[] = 'Rate restrictions (stop sell, closed to arrival or departure, minimum or maximum nights) are not checked by the quote';
+    /**
+     * Seasons that would have priced a night of this stay if it were longer, so a missed season price is never silent.
+     *
+     * @param  list<array{date: string}>  $lines
+     * @return list<string>
+     */
+    private function seasonsMissed(Collection $seasons, array $lines, int $nights, int $roomTypeId): array
+    {
+        $notes = [];
+
+        foreach ($lines as $line) {
+            $season = $this->seasonFor($seasons, $line['date'], PHP_INT_MAX, $roomTypeId);
+
+            if ($season !== null && (int) ($season->minimum_nights ?? 0) > $nights) {
+                $notes[] = "{$season->season_name} price not applied: needs {$season->minimum_nights} nights";
+            }
         }
 
-        return $notes;
+        return array_values(array_unique($notes));
     }
 }

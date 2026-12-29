@@ -83,6 +83,8 @@ final class CheckOutActions
     {
         $this->folios->openMissing($property, [$reservation]);
         $folio = DB::table('folios')->where('reservation_id', $reservation)->first();
+        // The limit below is the stricter one, so the one on the Bills page is not asked too.
+        $step->merge(['allow_overpayment' => true]);
         app(FolioController::class)->recordPayment($step, $property, (int) $folio->id);
 
         $owed = max($this->payers->dueFromGuest($folio), 0);

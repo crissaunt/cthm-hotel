@@ -55,14 +55,14 @@ const emit = defineEmits<{ close: [] }>()
   <div
     role="dialog"
     aria-label="Business date calendar"
-    class="absolute right-0 top-full z-50 mt-2 w-72 rounded-sm bg-white p-4 text-ink shadow-lg ring-1 ring-brand-line"
+    class="absolute right-0 top-full z-50 mt-2 w-72 rounded-xl bg-white p-4 text-ink shadow-lg ring-1 ring-brand-line"
     @keydown.esc="emit('close')"
   >
     <div class="flex items-center justify-between">
       <button
         type="button"
         aria-label="Previous month"
-        class="flex h-8 w-8 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
+        class="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-gray-100 hover:text-ink"
         @click="shiftMonth(-1)"
       >
         <Icon name="chevron-left" />
@@ -71,7 +71,7 @@ const emit = defineEmits<{ close: [] }>()
       <button
         type="button"
         aria-label="Next month"
-        class="flex h-8 w-8 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
+        class="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-gray-100 hover:text-ink"
         @click="shiftMonth(1)"
       >
         <Icon name="chevron-right" />
@@ -86,7 +86,7 @@ const emit = defineEmits<{ close: [] }>()
         <span v-if="cell === null" />
         <span
           v-else
-          class="flex h-8 items-center justify-center rounded-xs"
+          class="flex h-8 items-center justify-center rounded-lg"
           :class="cell === props.date ? 'bg-brand font-semibold text-white' : 'text-ink'"
           :aria-current="cell === props.date ? 'date' : undefined"
         >

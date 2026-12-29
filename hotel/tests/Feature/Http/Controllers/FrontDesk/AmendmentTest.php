@@ -143,10 +143,25 @@ it('keeps payments as they are and never refunds an overpayment by itself', func
     $changes = ['check_out_date' => '2026-12-16'];
     $quote = $this->postJson("{$this->base}/{$id}/amendment-quote", $changes)->assertOk()
         ->assertJsonPath('data.proposed.total', 2800)->assertJsonPath('data.overpaid', 2800)->json('data');
-    $this->postJson("{$this->base}/{$id}/amend", amConfirm($quote, $changes))->assertOk()->assertJsonPath('data.advance_paid', 5600);
+    $this->postJson("{$this->base}/{$id}/amend", amConfirm($quote, $changes))->assertOk()->assertJsonPath('data.advance_paid', 5600)->assertJsonPath('data.owed_to_guest', 2800);
 
     expect(DB::table('folio_payments')->where('folio_id', $folio->id)->count())->toBe(1)
         ->and(Money::cents(DB::table('reservations')->where('id', $id)->value('advance_paid')))->toBe(560000);
+});
+
+it('says nothing is owed back when the guest has paid less than the changed stay costs', function () {
+    $id = amBooking();
+    app(Folios::class)->openMissing($this->hotel, [$id]);
+    $ledger = app(Ledger::class);
+    $folio = $ledger->lockOpenFolio($this->hotel, (int) DB::table('folios')->where('reservation_id', $id)->value('id'));
+    $ledger->recordPayment($this->hotel, $folio, 'Advance', 'Cash', 100000, null, 'part-payment', $this->desk->id);
+    $ledger->recalculate((int) $folio->id);
+    Sanctum::actingAs($this->desk);
+
+    $changes = ['check_out_date' => '2026-12-18'];
+    $quote = $this->postJson("{$this->base}/{$id}/amendment-quote", $changes)->assertOk()->json('data');
+    $this->postJson("{$this->base}/{$id}/amend", amConfirm($quote, $changes))->assertOk()
+        ->assertJsonPath('data.folio_balance', -1000)->assertJsonPath('data.owed_to_guest', 0);
 });
 
 it('works out the advance the hotel\'s deposit policy asks for and what is still short', function () {

@@ -3,9 +3,11 @@
 namespace App\Support\Config;
 
 use App\Models\Property;
+use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /**
  * One kind of hotel configuration (room types, floors, payment methods, ...).
@@ -22,6 +24,7 @@ final class ConfigResource
     /**
      * @param  class-string<Model>  $model
      * @param  list<array<string, mixed>>  $fields
+     * @param  (Closure(array<string, mixed>): array<string, string>)|null  $check  Looks at the whole record before it is saved. Returns field => message for what is wrong.
      */
     public function __construct(
         public readonly string $key,
@@ -33,6 +36,7 @@ final class ConfigResource
         public readonly array $fields,
         public readonly string $orderBy = 'id',
         public readonly ?string $codePrefix = null,
+        public readonly ?Closure $check = null,
     ) {}
 
     public function table(): string
@@ -245,6 +249,20 @@ final class ConfigResource
         }
 
         return $validated;
+    }
+
+    /**
+     * Runs the resource's own check on the record as it would be saved.
+     *
+     * @param  array<string, mixed>  $values
+     */
+    public function assertValid(array $values): void
+    {
+        $errors = $this->check === null ? [] : ($this->check)($values);
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
     }
 
     public function nextCode(): ?string

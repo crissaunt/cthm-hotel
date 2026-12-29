@@ -113,7 +113,7 @@ onMounted(() => {
 })
 
 const inputClass =
-  'mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30'
+  'mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30'
 </script>
 
 <template>
@@ -126,7 +126,7 @@ const inputClass =
     class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-ink/40 p-4 outline-none"
     @keydown.esc.stop="emit('close')"
   >
-    <div class="my-4 w-full max-w-2xl rounded-sm bg-white shadow-xl">
+    <div class="my-4 w-full max-w-2xl rounded-xl bg-white shadow-xl">
       <header class="flex items-center justify-between gap-4 border-b border-brand-line px-6 py-4">
         <div>
           <h2 id="cancel-booking-title" class="text-lg font-semibold text-ink">Cancel booking</h2>
@@ -135,7 +135,7 @@ const inputClass =
         <button
           type="button"
           aria-label="Close"
-          class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
+          class="flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-gray-100 hover:text-ink"
           @click="emit('close')"
         >
           <Icon name="xmark" />
@@ -143,10 +143,10 @@ const inputClass =
       </header>
 
       <div class="space-y-4 px-6 py-5">
-        <Alert :message="error" />
+        <Alert class="rounded-lg!" :message="error" />
 
         <template v-if="result">
-          <p class="rounded-xs bg-emerald-50 p-3 text-sm text-emerald-800">
+          <p class="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">
             Cancelled as {{ result.cancellation_number }}. The room is free again for these dates.
           </p>
           <dl class="grid grid-cols-2 gap-3 text-sm">
@@ -159,13 +159,13 @@ const inputClass =
               <dd class="font-semibold text-ink">{{ result.folio.status }} · balance {{ money(result.folio.balance) }}</dd>
             </div>
           </dl>
-          <p v-if="result.folio && result.folio.balance > 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+          <p v-if="result.folio && result.folio.balance > 0" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
             The guest still owes {{ money(result.folio.balance) }}. The bill stays open until it is paid.
           </p>
-          <p v-if="result.folio && result.folio.balance < 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+          <p v-if="result.folio && result.folio.balance < 0" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
             {{ money(-result.folio.balance) }} is owed back to the guest. Record the refund on the bill once the money has been returned.
           </p>
-          <p v-if="result.deposit_held > 0" class="rounded-xs bg-amber-50 p-3 text-sm text-amber-800">
+          <p v-if="result.deposit_held > 0" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
             A security deposit of {{ money(result.deposit_held) }} is still held. Return it from the reservation.
           </p>
           <RouterLink
@@ -180,7 +180,7 @@ const inputClass =
         <p v-else-if="loading" class="text-sm text-muted">Working out the cancellation charge…</p>
 
         <template v-else-if="quote">
-          <section class="rounded-xs bg-gray-50 p-4 text-sm ring-1 ring-brand-line">
+          <section class="rounded-lg bg-gray-50 p-4 text-sm ring-1 ring-brand-line">
             <p class="text-ink">{{ quote.policy.rule }}</p>
             <p class="mt-1 text-xs text-muted">
               {{ quote.days_before_arrival }} day{{ quote.days_before_arrival === 1 ? '' : 's' }} before arrival ·
@@ -261,11 +261,11 @@ const inputClass =
             </template>
 
             <div class="flex justify-end gap-2 sm:col-span-2">
-              <button type="button" class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line" @click="emit('close')">Keep booking</button>
+              <button type="button" class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line" @click="emit('close')">Keep booking</button>
               <button
                 type="submit"
                 :disabled="saving || !ready"
-                class="rounded-xs bg-red-700 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                class="rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {{ saving ? 'Cancelling…' : 'Cancel booking' }}
               </button>

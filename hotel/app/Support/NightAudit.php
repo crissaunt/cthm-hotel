@@ -114,46 +114,52 @@ final class NightAudit
         $postedNights = 0;
         $postedTotal = 0.0;
 
-        foreach ($this->activeStays($property, $date) as $stay) {
+        // Everything the nights need is read once, then all of them are posted together.
+        $stays = $this->activeStays($property, $date);
+        $stayIds = $stays->pluck('id')->map(fn (mixed $id): int => (int) $id)->all();
+        $chargedAtDesk = UnchargedStay::chargedAtDesk($stayIds, $date);
+        $keyOf = fn (object $stay): string => "room-night:{$stay->id}:{$date}";
+        $used = DB::table('folio_charges')->whereIn('idempotency_key', $stays->map($keyOf))->pluck('idempotency_key')->flip()->all();
+        $nightRates = DB::table('reservation_night_rates')
+            ->whereIn('reservation_id', $stayIds)
+            ->where('stay_date', $date)
+            ->get(['reservation_id', 'rate', 'gst_rate'])
+            ->keyBy('reservation_id');
+        $nights = [];
+
+        foreach ($stays as $stay) {
             // The desk charged this night at check-out and the guest then stayed: it is already on the bill.
-            if (UnchargedStay::chargedAtDesk((int) $stay->id, $date)) {
+            if (isset($chargedAtDesk[(int) $stay->id])) {
                 continue;
             }
 
-            $key = "room-night:{$stay->id}:{$date}";
+            $key = $keyOf($stay);
 
-            if (DB::table('folio_charges')->where('idempotency_key', $key)->exists()) {
+            if (isset($used[$key])) {
                 // The night is already on the folio for this date, so the day cannot close on a second posting.
                 throw ValidationException::withMessages([
                     'room_nights' => "The room night for {$stay->code} is already posted for {$date}. Check the folio before closing the day.",
                 ]);
             }
 
-            $night = DB::table('reservation_night_rates')
-                ->where('reservation_id', $stay->id)
-                ->where('stay_date', $date)
-                ->first(['rate', 'gst_rate']);
+            $used[$key] = true;
+            $night = $nightRates->get($stay->id);
             $nightly = RoomNight::nightly($stay, $night);
-            $amount = $nightly['amount'];
-            $tax = $nightly['tax'];
-            $total = $nightly['total'];
 
             // The night's tax was fixed when the stay was booked, so it is posted as booked, not re-read from today's setup.
-            $this->ledger->postCharge($property, $this->ledger->lockFolio($property, (int) $stay->folio_id), 'Room', 'Room night · '.$date, Money::cents($total), [
-                'stay_date' => $date,
-                'auto_posted' => true,
-                'idempotency_key' => $key,
-                'user_id' => $user->getKey(),
-                'fixed_tax' => [
-                    'rate_micros' => Money::rateMicros($night->gst_rate ?? self::rateOf($amount, $tax)),
-                    'net' => Money::cents($amount),
-                    'tax' => Money::cents($tax),
-                ],
-            ]);
+            $nights[] = [
+                'folio_id' => (int) $stay->folio_id,
+                'key' => $key,
+                'net' => Money::cents($nightly['amount']),
+                'tax' => Money::cents($nightly['tax']),
+                'rate_micros' => Money::rateMicros($night->gst_rate ?? self::rateOf($nightly['amount'], $nightly['tax'])),
+            ];
 
             $postedNights++;
-            $postedTotal += $total;
+            $postedTotal += $nightly['total'];
         }
+
+        $this->ledger->postRoomNights($property, $date, $nights, $user->getKey());
 
         $postedTotal = round($postedTotal, 2);
         $exceptions = $this->countOf($checks, 'warnings');
@@ -342,6 +348,7 @@ final class NightAudit
             ->where('reservations.status', 'Checked In')
             ->where('reservations.check_out_date', '<=', $date)
             ->orderBy('reservations.check_out_date')
+            ->orderBy('reservations.id')
             ->get();
 
         return $this->check(
@@ -351,7 +358,7 @@ final class NightAudit
             'blocker',
             'departing guest(s) are still checked in. Check them out before closing the day.',
             $this->stayItems($rows),
-            ['label' => 'Check out in In House', 'route' => '/front-desk/in-house'],
+            ['label' => 'Check out in Guests in Hotel', 'route' => '/front-desk/in-house'],
         );
     }
 
@@ -363,6 +370,7 @@ final class NightAudit
             ->where('reservations.status', 'Confirmed')
             ->where('reservations.check_in_date', '<=', $date)
             ->orderBy('reservations.check_in_date')
+            ->orderBy('reservations.id')
             ->get();
 
         return $this->check(
@@ -389,6 +397,7 @@ final class NightAudit
             ->whereIn('reservations.status', Unconfirmed::STATUSES)
             ->where('reservations.check_in_date', '<=', $date)
             ->orderBy('reservations.check_in_date')
+            ->orderBy('reservations.id')
             ->get();
 
         return $this->check(
@@ -528,11 +537,11 @@ final class NightAudit
             ->where('status', 'Settled')
             ->where('business_date', $date)
             ->whereNotNull('folio_id')
-            ->get(['id', 'code', 'folio_id', 'total'])
-            ->filter(fn (object $check): bool => ! DB::table('folio_charges')
-                ->where('folio_id', $check->folio_id)
-                ->where('description', 'Restaurant POS '.$check->code)
-                ->exists())
+            ->whereNotExists(fn (Builder $query) => $query->from('folio_charges')
+                ->whereColumn('folio_charges.folio_id', 'fb_checks.folio_id')
+                ->whereRaw("folio_charges.description = 'Restaurant POS ' || fb_checks.code"))
+            ->orderBy('id')
+            ->get(['code'])
             ->map(fn (object $check): array => [
                 'ref' => (string) $check->code,
                 'room' => '',

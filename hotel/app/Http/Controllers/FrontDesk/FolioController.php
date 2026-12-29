@@ -18,6 +18,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Guest folios: the bill for each booking, with room nights, extra charges and payments.
@@ -113,6 +114,7 @@ class FolioController extends Controller
 
     /**
      * Records money received: a payment, or an advance before arrival. Security deposits are taken on the stay, not here.
+     * More than the guest has left to pay is refused unless the desk says it is on purpose.
      */
     public function recordPayment(Request $request, Property $property, int $folio): JsonResponse
     {
@@ -122,22 +124,33 @@ class FolioController extends Controller
             'amount' => self::AMOUNT,
             'reference' => ['nullable', 'string', 'max:255', Rule::requiredIf(fn (): bool => in_array($request->input('mode'), PaymentModes::NEEDS_REFERENCE, true))],
             'idempotency_key' => ['nullable', 'string', 'max:100'],
+            'allow_overpayment' => ['sometimes', 'boolean'],
         ], [
             'payment_kind.in' => 'Record a payment or an advance here. A security deposit is taken on the stay, so it does not count toward the bill.',
             'reference.required' => 'Enter the reference number for this payment.',
         ]);
 
         $kind = $validated['payment_kind'] ?? 'Payment';
-        $record = $this->posting($property, $folio, fn (object $open): int => $this->ledger->recordPayment(
-            $property,
-            $open,
-            $kind,
-            $validated['mode'],
-            Money::cents($validated['amount']),
-            $validated['reference'] ?? null,
-            $this->key($request, $validated),
-            $request->user()?->getKey(),
-        ));
+        $key = $this->key($request, $validated);
+        $record = $this->posting($property, $folio, function (object $open) use ($request, $property, $validated, $kind, $key): int {
+            // A repeat of a payment already recorded is answered by the ledger, whatever is left to pay by now.
+            $repeat = $key !== null && DB::table('folio_payments')->where('folio_id', $open->id)->where('idempotency_key', $key)->exists();
+
+            if (! $repeat && ! ($validated['allow_overpayment'] ?? false)) {
+                $this->assertNotOverpaid($open, Money::cents($validated['amount']));
+            }
+
+            return $this->ledger->recordPayment(
+                $property,
+                $open,
+                $kind,
+                $validated['mode'],
+                Money::cents($validated['amount']),
+                $validated['reference'] ?? null,
+                $key,
+                $request->user()?->getKey(),
+            );
+        });
 
         $this->audit->record('folio.payment_recorded', null, [
             'folio' => $record['folio']->code,
@@ -257,6 +270,20 @@ class FolioController extends Controller
         return $this->created($property, $folio);
     }
 
+    private function assertNotOverpaid(object $folio, int $amountCents): void
+    {
+        $left = max(0, $this->payers->leftToPay($folio, $this->stay($folio)));
+
+        if ($amountCents > $left) {
+            throw ValidationException::withMessages(['amount' => 'The guest has ₱'.number_format($left / 100, 2).' left to pay for the stay. Check the amount, or confirm that the guest is paying extra on purpose.']);
+        }
+    }
+
+    private function stay(object $folio): ?object
+    {
+        return $folio->reservation_id === null ? null : DB::table('reservations')->where('id', $folio->reservation_id)->first(['id', 'status', 'amount_after_tax', 'company_id', 'travel_agent_id']);
+    }
+
     /**
      * Runs one ledger write under the shared business date lock and the folio row lock.
      *
@@ -319,7 +346,7 @@ class FolioController extends Controller
         $payments = DB::table('folio_payments')->where('folio_id', $folio->id)->orderBy('posting_date')->orderBy('id')->get();
         $undoneCharges = $charges->pluck('reverses_charge_id')->filter()->map(fn (mixed $id): int => (int) $id)->all();
         $undonePayments = $payments->pluck('reverses_payment_id')->filter()->map(fn (mixed $id): int => (int) $id)->all();
-        $stay = $folio->reservation_id !== null ? DB::table('reservations')->where('id', $folio->reservation_id)->first(['id', 'amount_after_tax', 'company_id', 'travel_agent_id']) : null;
+        $stay = $this->stay($folio);
 
         return [
             'id' => (int) $folio->id,
@@ -373,6 +400,8 @@ class FolioController extends Controller
                 'payments' => Money::float(Money::cents($folio->payments_total)),
                 'balance' => Money::float(Money::cents($folio->balance)),
             ],
+            // For the whole stay, room nights still to come included.
+            'left_to_pay' => Money::float($this->payers->leftToPay($folio, $stay)),
             'payer' => $stay === null ? null : $this->payers->summary($stay),
             'deposit' => $stay === null ? null : $this->deposits->summary($property, $stay),
         ];

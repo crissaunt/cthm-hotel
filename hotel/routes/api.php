@@ -210,6 +210,7 @@ Route::middleware(['auth:sanctum', 'property.access'])->prefix('properties/{prop
         Route::get('/guests/{guest}/booking-history', [GuestController::class, 'bookingHistory'])->whereNumber('guest')->name('front-desk.guests.booking-history');
         Route::get('/group-bookings', [GroupBookingController::class, 'index'])->name('front-desk.group-bookings.index');
         Route::post('/group-bookings', [GroupBookingController::class, 'store'])->name('front-desk.group-bookings.store');
+        Route::get('/group-bookings/restrictions', [GroupBookingController::class, 'restrictions'])->name('front-desk.group-bookings.restrictions');
         Route::get('/group-bookings/{group}', [GroupBookingController::class, 'show'])->whereNumber('group')->name('front-desk.group-bookings.show');
         Route::post('/group-bookings/quotations', [GroupBookingController::class, 'storeQuotation'])->name('front-desk.group-bookings.quotations.store');
         Route::get('/group-bookings/{group}/quotation', [GroupBookingController::class, 'quotation'])->whereNumber('group')->name('front-desk.group-bookings.quotation');

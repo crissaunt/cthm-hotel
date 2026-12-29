@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import PageTutorialButton from '@/components/PageTutorialButton.vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
+import RestrictionNotice from '@/components/RestrictionNotice.vue'
 import { api, errorMessage, fieldErrors } from '@/lib/api'
 import { newestLoad, readPage } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
 import { formatMoney, shortDate } from '@/lib/reservation-detail'
-import { parseGuestRows } from '@/lib/group-names'
+import { parseGuestRows, readCsvText } from '@/lib/group-names'
+import StatusBadge from '@/components/StatusBadge.vue'
 
 interface GroupRow {
   id: number
@@ -62,6 +65,8 @@ interface GroupDetail {
   rooming: RoomingRow[]
   totals: { rooms: number; charges: number; paid: number; due: number }
   movements: { date: string; arrivals: number; departures: number; in_house: number }[]
+  /** Rate restrictions a quotation would break if it were booked. Missing from the tutorial's example answers. */
+  restrictions?: string[]
 }
 
 interface Quotation {
@@ -104,18 +109,40 @@ const currency = computed(() => workingProperty.list.find((item) => item.id === 
 const money = (amount: number) => formatMoney(amount, currency.value)
 
 const groups = ref<GroupRow[]>([])
-const listError = ref('')
+// Until the first answer is in, the list does not claim to be empty.
+const loaded = ref(false)
+const loadError = ref('')
 const search = ref('')
 const statusFilter = ref('all')
 const arrivalFrom = ref('')
 const arrivalTo = ref('')
+
+const arrivalRangeError = computed(() =>
+  arrivalFrom.value && arrivalTo.value && arrivalTo.value < arrivalFrom.value ? 'The second arrival date must be on or after the first.' : '',
+)
+
+// The hotel's date decides which rooms can be checked in. Unknown, check-in is offered and the server decides.
+const businessDate = ref('')
+
+async function loadBusinessDate() {
+  const propertyId = workingProperty.id
+  if (propertyId === null) return
+  try {
+    await readPage<{ data: { business_date: string } }>(`${base()}/business-date`, (body) => {
+      if (propertyId === workingProperty.id) businessDate.value = body.data.business_date
+    })
+  } catch {
+    // Left to the server's own check.
+  }
+}
 
 const startGroupLoad = newestLoad()
 
 async function loadGroups() {
   if (workingProperty.id === null) return
   const isNewest = startGroupLoad()
-  listError.value = ''
+  loadError.value = ''
+  if (arrivalRangeError.value) return
   const params: Record<string, string> = {}
   if (search.value.trim()) params.search = search.value.trim()
   if (statusFilter.value !== 'all') params.status = statusFilter.value
@@ -123,15 +150,22 @@ async function loadGroups() {
   if (arrivalTo.value) params.arrival_to = arrivalTo.value
   try {
     await readPage<{ data: GroupRow[] }>(`${base()}/group-bookings`, (body) => {
-      if (isNewest()) groups.value = body.data
+      if (!isNewest()) return
+      groups.value = body.data
+      loaded.value = true
     }, params)
   } catch (e) {
-    if (isNewest()) listError.value = errorMessage(e)
+    if (isNewest()) loadError.value = errorMessage(e)
   }
 }
 
-watch(() => workingProperty.id, loadGroups, { immediate: true })
 watch([search, statusFilter, arrivalFrom, arrivalTo], loadGroups)
+
+// The panels and the quotation take focus when they open, so Escape closes them.
+const wizardEl = ref<HTMLElement | null>(null)
+const detailEl = ref<HTMLElement | null>(null)
+const quotationEl = ref<HTMLElement | null>(null)
+const focusOn = (panel: typeof wizardEl) => nextTick(() => panel.value?.focus())
 
 // Wizard -----------------------------------------------------------------
 
@@ -139,7 +173,7 @@ const showForm = ref(false)
 const step = ref(0)
 const attempted = ref(false)
 const formError = ref('')
-const submitting = ref(false)
+const submitting = ref<'quote' | 'book' | null>(null)
 const roomTypes = ref<RoomType[]>([])
 const quantities = ref<Record<number, number>>({})
 const guestsByType = ref<Record<number, RoomGuest[]>>({})
@@ -184,6 +218,8 @@ async function openForm() {
   pasteText.value = ''
   namesMessage.value = ''
   showForm.value = true
+  void focusOn(wizardEl)
+  void loadBusinessDate()
   try {
     const res = await api.get<{ data: RoomType[] }>(`${base()}/room-types`)
     roomTypes.value = res.data.data
@@ -196,6 +232,7 @@ async function openForm() {
 const stepOneError = computed(() => {
   if (!form.value.name.trim()) return 'Enter a group name.'
   if (!form.value.arrival || !form.value.departure) return 'Choose the arrival and departure dates.'
+  if (businessDate.value && form.value.arrival < businessDate.value) return 'The arrival date has already passed. Choose today or a later date.'
   if (form.value.departure <= form.value.arrival) return 'The departure must be after the arrival.'
   if (!form.value.mainGuest.trim()) return form.value.payer === 'company' ? 'Enter the company name.' : 'Enter the main guest.'
   return ''
@@ -224,7 +261,8 @@ watch(quantities, (counts) => {
 watch(guestsByType, (byType) => {
   for (const guests of Object.values(byType)) {
     for (const guest of guests) {
-      const others = Math.max(0, (Number(guest.adults) || 1) - 1)
+      // The server takes up to 20 adults a room, so a slip such as 200 does not draw 199 fields.
+      const others = Math.min(19, Math.max(0, (Number(guest.adults) || 1) - 1))
       if (guest.occupants.length < others) {
         guest.occupants.push(...Array.from({ length: others - guest.occupants.length }, () => ''))
       } else if (guest.occupants.length > others) {
@@ -240,16 +278,22 @@ const roomsInOrder = computed(() =>
   ),
 )
 
-const stepTwoError = computed(() => (totalRooms.value === 0 ? 'Choose at least one room.' : ''))
+const stepTwoError = computed(() => {
+  if (totalRooms.value === 0) return 'Choose at least one room.'
+  return totalRooms.value > 100 ? 'A group can have up to 100 rooms. Book the rest as a second group.' : ''
+})
 
 const stepThreeError = computed(() => {
   for (const { type, guest } of roomsInOrder.value) {
     if (!guest.guest_name.trim()) return 'Enter the primary guest for every room.'
     if (guest.adults < 1) return `${type.name} needs at least one adult.`
-    if (guest.occupants.some((name) => !name.trim())) return 'Enter a name for every adult in each room.'
     if (type.adults_capacity !== null && guest.adults > type.adults_capacity) {
-      return `${type.name} holds up to ${type.adults_capacity} adults.`
+      return `${type.name} holds up to ${type.adults_capacity} ${type.adults_capacity === 1 ? 'adult' : 'adults'}.`
     }
+    if (type.children_capacity !== null && guest.children > type.children_capacity) {
+      return `${type.name} holds up to ${type.children_capacity} ${type.children_capacity === 1 ? 'child' : 'children'}.`
+    }
+    if (guest.occupants.some((name) => !name.trim())) return 'Enter a name for every adult in each room.'
   }
   return ''
 })
@@ -273,6 +317,37 @@ const priceRows = computed(() =>
 )
 
 const priceTotal = computed(() => priceRows.value.reduce((sum, row) => sum + row.total, 0))
+
+// Rate restrictions on the group's dates and room types, shown with the price. If they cannot load, the server still
+// checks when the group is booked.
+const restrictions = ref<string[]>([])
+const overrideReason = ref('')
+const checkingRestrictions = ref(false)
+const startRestrictionCheck = newestLoad()
+
+watch(
+  () => [step.value, showForm.value, form.value.arrival, form.value.departure, priceRows.value.map((row) => row.type.id).join()] as const,
+  async ([current, open]) => {
+    const isNewest = startRestrictionCheck()
+    restrictions.value = []
+    overrideReason.value = ''
+    checkingRestrictions.value = false
+    if (!open || current !== steps.length - 1 || workingProperty.id === null || stepOneError.value || priceRows.value.length === 0) return
+    checkingRestrictions.value = true
+    try {
+      const res = await api.get<{ data: string[] }>(`${base()}/group-bookings/restrictions`, {
+        params: { arrival: form.value.arrival, departure: form.value.departure, room_type_ids: priceRows.value.map((row) => row.type.id) },
+      })
+      if (isNewest()) restrictions.value = res.data.data
+    } catch {
+      // Left to the server's own check.
+    } finally {
+      if (isNewest()) checkingRestrictions.value = false
+    }
+  },
+)
+
+const restrictedWithoutReason = computed(() => restrictions.value.length > 0 && overrideReason.value.trim() === '')
 
 function nextStep() {
   attempted.value = true
@@ -307,7 +382,7 @@ async function onCsvChosen(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) return
-  applyGuestNames(await file.text())
+  applyGuestNames(await readCsvText(file))
   input.value = ''
 }
 
@@ -347,17 +422,21 @@ function payloadFromForm() {
 async function submitWizard(kind: 'quote' | 'book') {
   attempted.value = true
   if (workingProperty.id === null || stepOneError.value || stepTwoError.value || stepThreeError.value) return
-  submitting.value = true
+  submitting.value = kind
   formError.value = ''
   try {
     const path = kind === 'quote' ? 'group-bookings/quotations' : 'group-bookings'
-    const res = await api.post<{ data: { id: number; code: string } }>(`${base()}/${path}`, payloadFromForm())
+    const override = kind === 'book' && restrictions.value.length > 0 ? { restriction_override_reason: overrideReason.value.trim() } : {}
+    const res = await api.post<{ data: { id: number; code: string } }>(`${base()}/${path}`, { ...payloadFromForm(), ...override })
     result.value = { kind, id: res.data.data.id, code: res.data.data.code, rooms: totalRooms.value }
     await loadGroups()
   } catch (e) {
+    // A rule added since the price was shown: show it in the notice, where a manager can give a reason.
+    const refused = fieldErrors(e).rate_restrictions
+    if (refused) restrictions.value = [refused]
     formError.value = errorMessage(e)
   } finally {
-    submitting.value = false
+    submitting.value = null
   }
 }
 
@@ -390,28 +469,39 @@ const nameEdits = ref<Record<number, string>>({})
 const selectedRooms = ref<number[]>([])
 const savingNames = ref(false)
 
+const startDetailLoad = newestLoad()
+
 async function openDetail(id: number) {
+  const isNewest = startDetailLoad()
+  const opening = selectedId.value !== id
   selectedId.value = id
+  if (opening) void focusOn(detailEl)
   detail.value = null
   detailError.value = ''
   checkInMessage.value = ''
   idReasonFor.value = null
   idReason.value = ''
+  quoteOverrideReason.value = ''
   selectedRooms.value = []
   nameEdits.value = {}
   tab.value = 'guests'
+  void loadBusinessDate()
   try {
     const res = await api.get<{ data: GroupDetail }>(`${base()}/group-bookings/${id}`)
-    detail.value = res.data.data
+    if (isNewest()) detail.value = res.data.data
   } catch (e) {
-    detailError.value = errorMessage(e)
+    if (isNewest()) detailError.value = errorMessage(e)
   }
 }
 
 const isQuotation = computed(() => detail.value?.status === 'Quoted')
+const quoteRestrictions = computed(() => (isQuotation.value ? (detail.value?.restrictions ?? []) : []))
+const quoteOverrideReason = ref('')
 
-// Rooms that can be checked in now: confirmed and not yet arrived as checked in.
-const checkInRows = computed(() => detail.value?.rooming.filter((row) => row.status === 'Confirmed') ?? [])
+// Rooms that can be checked in now: confirmed, and due on or before the hotel's date, as the server checks.
+const canCheckIn = (row: RoomingRow): boolean => row.status === 'Confirmed' && !isQuotation.value && (!businessDate.value || row.arrival <= businessDate.value)
+const checkInRows = computed(() => detail.value?.rooming.filter(canCheckIn) ?? [])
+const arrivesLater = computed(() => checkInRows.value.length === 0 && (detail.value?.rooming.some((row) => row.status === 'Confirmed') ?? false))
 
 const namedRooms = computed(() => detail.value?.rooming.filter((row) => row.guest.trim() !== '').length ?? 0)
 
@@ -495,10 +585,14 @@ async function bookQuotation() {
   bookingQuote.value = true
   detailError.value = ''
   try {
-    await api.post(`${base()}/group-bookings/${groupId}/book`)
+    await api.post(`${base()}/group-bookings/${groupId}/book`, {
+      restriction_override_reason: quoteRestrictions.value.length > 0 ? quoteOverrideReason.value.trim() : undefined,
+    })
     await openDetail(groupId)
     await loadGroups()
   } catch (e) {
+    const refused = fieldErrors(e).rate_restrictions
+    if (refused && detail.value) detail.value.restrictions = [refused]
     detailError.value = errorMessage(e)
   } finally {
     bookingQuote.value = false
@@ -511,75 +605,106 @@ const quotationId = ref<number | null>(null)
 const quotation = ref<Quotation | null>(null)
 const quotationError = ref('')
 
+const startQuotationLoad = newestLoad()
+
 async function openQuotation(id: number) {
+  const isNewest = startQuotationLoad()
   quotationId.value = id
+  void focusOn(quotationEl)
   quotation.value = null
   quotationError.value = ''
   try {
     const res = await api.get<{ data: Quotation }>(`${base()}/group-bookings/${id}/quotation`)
-    quotation.value = res.data.data
+    if (isNewest()) quotation.value = res.data.data
   } catch (e) {
-    quotationError.value = errorMessage(e)
+    if (isNewest()) quotationError.value = errorMessage(e)
   }
 }
 
 function closeQuotation() {
   quotationId.value = null
   quotation.value = null
+  void focusOn(detailEl)
 }
 
+// The server writes the valid-until date in the terms as 2027-01-12. The client reads it like the other dates.
+const readableTerm = (term: string): string => term.replace(/\d{4}-\d{2}-\d{2}/g, (date) => shortDate(date))
+
 const printQuotation = () => window.print()
+
+// Another hotel: nothing of the last one may stay on screen while the new one loads.
+watch(
+  () => workingProperty.id,
+  () => {
+    groups.value = []
+    loaded.value = false
+    businessDate.value = ''
+    showForm.value = false
+    selectedId.value = null
+    quotationId.value = null
+    quotation.value = null
+    void loadGroups()
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
-  <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line print:hidden">
+  <section class="rounded-xl bg-white p-5 ring-1 ring-brand-line print:hidden">
     <div class="flex flex-wrap items-start justify-between gap-4">
       <div>
-        <h1 class="text-lg font-semibold text-ink">Groups &amp; Blocks</h1>
+        <div class="flex flex-wrap items-center gap-3">
+          <h1 class="text-2xl font-semibold tracking-tight text-ink">Group Bookings</h1>
+          <PageTutorialButton lesson="fd-group-booking" />
+        </div>
         <p class="mt-1 text-sm text-muted">Group Rooms Control - blocks, pickup and rooming lists.</p>
       </div>
-      <button
+      <button data-tour="fd.group.new"
         type="button"
-        class="inline-flex items-center gap-2 rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark"
+        class="inline-flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark"
         @click="openForm"
       >
         <Icon name="plus" /> New group booking
       </button>
     </div>
 
-    <Alert :message="listError" />
+    <Alert class="mt-4 rounded-lg!" :message="arrivalRangeError" />
+    <div v-if="loadError" class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-800" role="alert">
+      <p><span class="font-semibold">The groups did not load.</span> {{ loadError }}</p>
+      <button type="button" class="rounded-lg bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="loadGroups">Try again</button>
+    </div>
 
     <div class="mt-6 flex flex-wrap items-center gap-3">
       <div class="relative w-full sm:w-72">
         <Icon name="magnifying-glass" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-        <input
+        <input data-tour="fd.group.search"
           v-model="search"
           type="search"
-          placeholder="Search..."
+          placeholder="Search group or company"
           aria-label="Search groups"
-          class="w-full rounded-xs bg-white py-2 pl-10 pr-3 text-sm text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand/30"
+          class="w-full rounded-lg bg-white py-2 pl-10 pr-3 text-sm text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand/30"
         />
       </div>
-      <select
+      <select data-tour="fd.group.status"
         v-model="statusFilter"
         aria-label="Status"
-        class="rounded-xs bg-white py-2 pl-3 pr-8 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+        class="rounded-lg bg-white py-2 pl-3 pr-8 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
       >
         <option value="all">Status: all</option>
         <option v-for="status in statuses" :key="status" :value="status">{{ status }}</option>
       </select>
-      <div class="flex items-center gap-2 text-sm text-muted">
+      <div class="flex flex-wrap items-center gap-2 text-sm text-muted">
         <span>Arrival</span>
-        <input v-model="arrivalFrom" type="date" aria-label="Arrival from" class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
+        <input data-tour="fd.group.from" v-model="arrivalFrom" type="date" aria-label="Arrival from" class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
         <span>to</span>
-        <input v-model="arrivalTo" type="date" aria-label="Arrival to" class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
+        <input data-tour="fd.group.to" v-model="arrivalTo" type="date" :min="arrivalFrom || undefined" aria-label="Arrival to" class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
       </div>
       <div class="ml-auto flex gap-2">
         <button
           type="button"
           disabled
           title="Export is not built yet"
-          class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink/80 ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-60"
+          class="inline-flex items-center gap-2 rounded-lg bg-white px-3 py-2 text-sm text-ink/80 ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-60"
         >
           <Icon name="download" /> Export
         </button>
@@ -587,18 +712,18 @@ const printQuotation = () => window.print()
           type="button"
           disabled
           title="Choosing columns is not built yet"
-          class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink/80 ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-60"
+          class="inline-flex items-center gap-2 rounded-lg bg-white px-3 py-2 text-sm text-ink/80 ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-60"
         >
           <Icon name="table-columns" /> Columns
         </button>
       </div>
     </div>
 
-    <div class="mt-6 overflow-x-auto">
-      <table class="w-full min-w-[48rem] text-left text-sm">
-        <thead class="text-xs uppercase tracking-wider text-muted">
+    <div class="relative mt-6 overflow-x-auto">
+      <table data-tour="fd.group.table" class="w-full min-w-[48rem] text-left text-sm">
+        <thead class="text-xs text-muted">
           <tr class="border-b border-brand-line">
-            <th scope="col" class="px-3 py-3 font-medium">Group</th>
+            <th scope="col" class="sticky left-0 bg-white px-3 py-3 font-medium">Group</th>
             <th scope="col" class="px-3 py-3 font-medium">Code</th>
             <th scope="col" class="px-3 py-3 font-medium">Company</th>
             <th scope="col" class="px-3 py-3 font-medium">Arrive</th>
@@ -607,24 +732,24 @@ const printQuotation = () => window.print()
           </tr>
         </thead>
         <tbody>
-          <tr
+          <tr data-tour="fd.group.row"
             v-for="group in groups"
             :key="group.id"
-            class="cursor-pointer border-b border-brand-line last:border-0 hover:bg-gray-200"
+            class="group cursor-pointer border-b border-brand-line last:border-0 hover:bg-gray-100"
             tabindex="0"
             @click="openDetail(group.id)"
             @keydown.enter="openDetail(group.id)"
           >
-            <td class="px-3 py-3 font-semibold text-ink">{{ group.name }}</td>
+            <td class="sticky left-0 max-w-44 bg-white px-3 py-3 font-semibold text-ink group-hover:bg-gray-100 sm:max-w-none">{{ group.name }}</td>
             <td class="px-3 py-3 text-ink/80">{{ group.code }}</td>
             <td class="px-3 py-3 text-ink/80">{{ group.company ?? '—' }}</td>
             <td class="px-3 py-3 text-ink/80">{{ shortDate(group.arrival) }}</td>
             <td class="px-3 py-3 text-ink/80">{{ shortDate(group.departure) }}</td>
-            <td class="px-3 py-3 text-ink/80">{{ group.status }}</td>
+            <td class="px-3 py-3"><StatusBadge :status="group.status" /></td>
           </tr>
-          <tr v-if="!groups.length">
+          <tr v-if="!groups.length && !(loadError && !loaded)">
             <td colspan="6" class="px-3 py-12 text-center text-sm text-muted">
-              {{ search || statusFilter !== 'all' || arrivalFrom || arrivalTo ? 'No groups match these filters.' : 'Nothing here yet.' }}
+              {{ !loaded ? 'Loading the groups…' : search || statusFilter !== 'all' || arrivalFrom || arrivalTo ? 'No groups match these filters.' : 'No group bookings yet.' }}
             </td>
           </tr>
         </tbody>
@@ -634,9 +759,10 @@ const printQuotation = () => window.print()
 
   <!-- New group wizard -->
   <div v-if="showForm" class="fixed inset-0 z-30 bg-ink/40 print:hidden" aria-hidden="true" />
-  <aside
+  <aside data-tour="fd.group.wizard"
     v-if="showForm"
-    class="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col bg-white shadow-2xl ring-1 ring-brand-line print:hidden"
+    ref="wizardEl"
+    class="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col bg-white shadow-2xl ring-1 ring-brand-line outline-none print:hidden"
     role="dialog"
     aria-labelledby="group-booking-title"
     tabindex="-1"
@@ -645,16 +771,16 @@ const printQuotation = () => window.print()
     <header class="border-b border-brand-line px-6 py-4">
       <div class="flex items-start justify-between gap-4">
         <h2 id="group-booking-title" class="text-lg font-semibold text-ink">New group booking</h2>
-        <button
+        <button data-tour="fd.group.close"
           type="button"
           aria-label="Close"
-          class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
+          class="flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-gray-100 hover:text-ink"
           @click="showForm = false"
         >
           <Icon name="xmark" />
         </button>
       </div>
-      <ol class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+      <ol data-tour="fd.group.steps" class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
         <li v-for="(label, index) in steps" :key="label" :class="index === step ? 'font-semibold text-brand' : 'text-muted'">
           {{ index + 1 }}. {{ label }}
         </li>
@@ -662,7 +788,8 @@ const printQuotation = () => window.print()
     </header>
 
     <div class="flex-1 overflow-y-auto p-6">
-      <Alert :message="formError" />
+      <Alert class="rounded-lg!" :message="formError" />
+      <RestrictionNotice v-if="!result && step === steps.length - 1" v-model:reason="overrideReason" :messages="restrictions" class="mb-4" />
 
       <!-- Result of saving a quotation or booking -->
       <template v-if="result">
@@ -689,12 +816,12 @@ const printQuotation = () => window.print()
         <div class="space-y-6">
           <label class="block text-sm font-medium text-ink">
             Group name <span class="text-rose-600">*</span>
-            <input v-model="form.name" maxlength="255" placeholder="e.g. Sharma Wedding" class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand/30" />
+            <input data-tour="fd.group.name" v-model="form.name" maxlength="255" placeholder="e.g. Sharma Wedding" class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand/30" />
           </label>
 
           <label class="block text-sm font-medium text-ink">
             Group type
-            <select v-model="form.type" class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30">
+            <select data-tour="fd.group.type" v-model="form.type" class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30">
               <option v-for="type in groupTypes" :key="type" :value="type">{{ type }}</option>
             </select>
           </label>
@@ -702,15 +829,15 @@ const printQuotation = () => window.print()
           <div class="grid gap-6 sm:grid-cols-2">
             <label class="block text-sm font-medium text-ink">
               Arrival <span class="text-rose-600">*</span>
-              <input v-model="form.arrival" type="date" class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
+              <input data-tour="fd.group.arrival" v-model="form.arrival" type="date" :min="businessDate || undefined" class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
             </label>
             <label class="block text-sm font-medium text-ink">
               Departure <span class="text-rose-600">*</span>
-              <input v-model="form.departure" type="date" class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
+              <input data-tour="fd.group.departure" v-model="form.departure" type="date" :min="form.arrival || undefined" class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
             </label>
           </div>
 
-          <fieldset>
+          <fieldset data-tour="fd.group.payer">
             <legend class="text-sm font-medium text-ink">Who pays</legend>
             <div class="mt-2 flex flex-wrap gap-6 text-sm text-ink">
               <label class="flex items-center gap-2">
@@ -727,20 +854,20 @@ const printQuotation = () => window.print()
           <div class="grid gap-6 sm:grid-cols-2">
             <label class="block text-sm font-medium text-ink">
               {{ form.payer === 'company' ? 'Company' : 'Main guest' }} <span class="text-rose-600">*</span>
-              <input v-model="form.mainGuest" maxlength="255" class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
+              <input data-tour="fd.group.main" v-model="form.mainGuest" maxlength="255" class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
             </label>
             <label v-if="form.payer === 'company'" class="block text-sm font-medium text-ink">
               Contact name
-              <input v-model="form.contactName" maxlength="255" class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
+              <input data-tour="fd.group.contact" v-model="form.contactName" maxlength="255" class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
             </label>
             <div class="block text-sm font-medium text-ink">
               Phone
-              <div class="mt-1 flex rounded-xs bg-white ring-1 ring-brand-line focus-within:ring-2 focus-within:ring-brand/30">
-                <select v-model="form.phoneCode" aria-label="Country code" class="rounded-l-xs bg-transparent py-2 pl-3 pr-2 text-sm font-normal text-ink focus:outline-none">
+              <div class="mt-1 flex rounded-lg bg-white ring-1 ring-brand-line focus-within:ring-2 focus-within:ring-brand/30">
+                <select data-tour="fd.group.phone-code" v-model="form.phoneCode" aria-label="Country code" class="rounded-l-lg bg-transparent py-2 pl-3 pr-2 text-sm font-normal text-ink focus:outline-none">
                   <option value="">Select</option>
                   <option v-for="code in phoneCodes" :key="code" :value="code">{{ code }}</option>
                 </select>
-                <input v-model="form.phone" type="tel" maxlength="15" placeholder="Mobile number" class="w-full rounded-r-xs bg-transparent px-3 py-2 text-sm font-normal text-ink placeholder:text-muted focus:outline-none" />
+                <input data-tour="fd.group.phone" v-model="form.phone" type="tel" maxlength="15" placeholder="Mobile number" class="w-full rounded-r-md bg-transparent px-3 py-2 text-sm font-normal text-ink placeholder:text-muted focus:outline-none" />
               </div>
             </div>
           </div>
@@ -752,7 +879,7 @@ const printQuotation = () => window.print()
         <p class="text-sm text-muted">
           {{ nights }} night{{ nights === 1 ? '' : 's' }} · choose how many rooms of each type. Rooms are checked against what is free on those dates when you book.
         </p>
-        <ul class="mt-4 divide-y divide-brand-line rounded-sm ring-1 ring-brand-line">
+        <ul data-tour="fd.group.rooms" class="mt-4 divide-y divide-brand-line rounded-xl ring-1 ring-brand-line">
           <li v-for="type in roomTypes" :key="type.id" class="flex flex-wrap items-center justify-between gap-4 px-4 py-3">
             <div>
               <p class="text-sm font-semibold text-ink">{{ type.name }}</p>
@@ -761,20 +888,20 @@ const printQuotation = () => window.print()
               </p>
             </div>
             <div class="flex items-center gap-2">
-              <button
+              <button data-tour="fd.group.fewer"
                 type="button"
                 :aria-label="`Fewer ${type.name} rooms`"
-                class="flex h-8 w-8 items-center justify-center rounded-xs bg-white text-ink ring-1 ring-brand-line disabled:opacity-40"
+                class="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-ink ring-1 ring-brand-line disabled:opacity-40"
                 :disabled="(quantities[type.id] ?? 0) === 0"
                 @click="quantities[type.id] = (quantities[type.id] ?? 0) - 1"
               >
                 −
               </button>
               <span class="w-8 text-center text-sm font-semibold text-ink">{{ quantities[type.id] ?? 0 }}</span>
-              <button
+              <button data-tour="fd.group.more"
                 type="button"
                 :aria-label="`More ${type.name} rooms`"
-                class="flex h-8 w-8 items-center justify-center rounded-xs bg-white text-ink ring-1 ring-brand-line"
+                class="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-ink ring-1 ring-brand-line"
                 @click="quantities[type.id] = (quantities[type.id] ?? 0) + 1"
               >
                 +
@@ -783,7 +910,7 @@ const printQuotation = () => window.print()
           </li>
           <li v-if="!roomTypes.length" class="px-4 py-6 text-sm text-muted">No room types yet. Add them under hotel configuration first.</li>
         </ul>
-        <p class="mt-4 text-sm text-ink">Total rooms: <span class="font-semibold">{{ totalRooms }}</span></p>
+        <p data-tour="fd.group.total" class="mt-4 text-sm text-ink">Total rooms: <span class="font-semibold">{{ totalRooms }}</span></p>
       </template>
 
       <!-- 3. Guest names -->
@@ -793,26 +920,26 @@ const printQuotation = () => window.print()
         </p>
 
         <div class="mt-4 flex flex-wrap gap-2">
-          <button type="button" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="pasteOpen = !pasteOpen">
+          <button data-tour="fd.group.paste" type="button" class="inline-flex items-center gap-2 rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="pasteOpen = !pasteOpen">
             <Icon name="clipboard-list" /> Paste from Excel
           </button>
-          <button type="button" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="csvInput?.click()">
+          <button data-tour="fd.group.csv" type="button" class="inline-flex items-center gap-2 rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="csvInput?.click()">
             <Icon name="upload" /> Upload CSV
           </button>
           <input ref="csvInput" type="file" accept=".csv,text/csv" class="hidden" aria-label="Choose a CSV file of guest names" @change="onCsvChosen" />
-          <button type="button" class="inline-flex items-center gap-2 rounded-xs bg-white px-3 py-2 text-sm font-semibold text-brand ring-1 ring-brand-line hover:bg-gray-200" @click="downloadTemplate">
+          <button data-tour="fd.group.template" type="button" class="inline-flex items-center gap-2 rounded-lg bg-white px-3 py-2 text-sm font-semibold text-brand ring-1 ring-brand-line hover:bg-gray-100" @click="downloadTemplate">
             <Icon name="download" /> Download template
           </button>
         </div>
 
-        <div v-if="pasteOpen" class="mt-3 rounded-sm bg-white p-4 ring-1 ring-brand-line">
+        <div v-if="pasteOpen" class="mt-3 rounded-xl bg-white p-4 ring-1 ring-brand-line">
           <label class="block text-xs font-medium text-muted">
             Copy the guest names from Excel (one guest per row) and paste them here
-            <textarea v-model="pasteText" rows="5" class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
+            <textarea v-model="pasteText" rows="5" class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
           </label>
           <div class="mt-3 flex gap-2">
-            <button type="button" class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark" @click="applyGuestNames(pasteText)">Fill the rooms</button>
-            <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="pasteOpen = false">Cancel</button>
+            <button type="button" class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark" @click="applyGuestNames(pasteText)">Fill the rooms</button>
+            <button type="button" class="rounded-lg bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="pasteOpen = false">Cancel</button>
           </div>
         </div>
 
@@ -824,45 +951,45 @@ const printQuotation = () => window.print()
             <div
               v-for="(guest, index) in guestsByType[type.id]"
               :key="index"
-              class="rounded-sm bg-white p-4 ring-1 ring-brand-line"
+              class="rounded-xl bg-white p-4 ring-1 ring-brand-line"
             >
               <div class="grid gap-3 sm:grid-cols-[1fr_6rem_6rem]">
               <label class="block text-xs font-medium text-muted">
                 Room {{ index + 1 }} · primary guest (gets the room key)
-                <input
+                <input data-tour="fd.group.guest-name"
                   v-model="guest.guest_name"
                   maxlength="255"
-                  class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+                  class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
                 />
               </label>
               <label class="block text-xs font-medium text-muted">
                 Adults
-                <input
+                <input data-tour="fd.group.adults"
                   v-model.number="guest.adults"
                   type="number"
                   min="1"
                   :max="type.adults_capacity ?? 20"
-                  class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+                  class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
                 />
               </label>
               <label class="block text-xs font-medium text-muted">
                 Children
-                <input
+                <input data-tour="fd.group.children"
                   v-model.number="guest.children"
                   type="number"
                   min="0"
                   :max="type.children_capacity ?? 10"
-                  class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+                  class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
                 />
               </label>
               </div>
               <div v-if="guest.occupants.length" class="mt-3 grid gap-3 sm:grid-cols-2">
                 <label v-for="(_, otherIndex) in guest.occupants" :key="otherIndex" class="block text-xs font-medium text-muted">
                   Adult {{ otherIndex + 2 }} name
-                  <input
+                  <input data-tour="fd.group.occupant"
                     v-model="guest.occupants[otherIndex]"
                     maxlength="255"
-                    class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+                    class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
                   />
                 </label>
               </div>
@@ -874,8 +1001,8 @@ const printQuotation = () => window.print()
       <!-- 4. Price and confirm -->
       <template v-else>
         <p class="text-sm text-muted">Rates come from the room types. Booking holds the rooms; saving a quotation does not.</p>
-        <table class="mt-4 w-full text-left text-sm">
-          <thead class="text-xs uppercase tracking-wider text-muted">
+        <table data-tour="fd.group.price" class="mt-4 w-full text-left text-sm">
+          <thead class="text-xs text-muted">
             <tr class="border-b border-brand-line">
               <th class="py-2 font-medium">Room type</th>
               <th class="py-2 text-right font-medium">Rooms</th>
@@ -901,9 +1028,9 @@ const printQuotation = () => window.print()
 
         <label class="mt-6 block text-sm font-medium text-ink">
           Quotation valid until (optional)
-          <input v-model="form.validUntil" type="date" class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30 sm:w-64" />
+          <input data-tour="fd.group.valid" v-model="form.validUntil" type="date" :min="businessDate || undefined" class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30 sm:w-64" />
         </label>
-        <p class="mt-2 rounded-sm bg-gray-50 p-3 text-xs text-muted">
+        <p class="mt-2 rounded-xl bg-gray-50 p-3 text-xs text-muted">
           Save as quotation: nothing is held or booked, and you can print it for the client. Book group: keeps the rooms and books the named guests now.
         </p>
       </template>
@@ -914,41 +1041,41 @@ const printQuotation = () => window.print()
       <span v-else />
       <div class="flex gap-2">
         <template v-if="result">
-          <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="showForm = false">
+          <button type="button" class="rounded-lg bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="showForm = false">
             Close
           </button>
-          <button v-if="result.kind === 'book'" type="button" class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark" @click="openResultGroup">
+          <button v-if="result.kind === 'book'" type="button" class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark" @click="openResultGroup">
             Open group
           </button>
         </template>
         <template v-else>
-          <button v-if="step > 0" type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="step--">
+          <button data-tour="fd.group.back" v-if="step > 0" type="button" class="rounded-lg bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="step--">
             Back
           </button>
-          <button
+          <button data-tour="fd.group.next"
             v-if="step < steps.length - 1"
             type="button"
-            class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark"
+            class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark"
             @click="nextStep"
           >
             Next
           </button>
           <template v-else>
-            <button
+            <button data-tour="fd.group.quote"
               type="button"
-              :disabled="submitting"
-              class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="submitting !== null"
+              class="rounded-lg bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
               @click="submitWizard('quote')"
             >
-              Save as quotation
+              {{ submitting === 'quote' ? 'Saving…' : 'Save as quotation' }}
             </button>
-            <button
+            <button data-tour="fd.group.book"
               type="button"
-              :disabled="submitting"
-              class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="submitting !== null || checkingRestrictions || restrictedWithoutReason"
+              class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
               @click="submitWizard('book')"
             >
-              {{ submitting ? 'Booking…' : 'Book group' }}
+              {{ submitting === 'book' ? 'Booking…' : 'Book group' }}
             </button>
           </template>
         </template>
@@ -958,9 +1085,10 @@ const printQuotation = () => window.print()
 
   <!-- Group detail: rooming list, bill, movement sheet, check-in -->
   <div v-if="selectedId !== null && quotationId === null" class="fixed inset-0 z-30 bg-ink/40 print:hidden" aria-hidden="true" />
-  <aside
+  <aside data-tour="fd.group.detail"
     v-if="selectedId !== null && quotationId === null"
-    class="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col bg-white shadow-2xl ring-1 ring-brand-line print:hidden"
+    ref="detailEl"
+    class="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col bg-white shadow-2xl ring-1 ring-brand-line outline-none print:hidden"
     role="dialog"
     aria-labelledby="group-detail-title"
     tabindex="-1"
@@ -975,17 +1103,11 @@ const printQuotation = () => window.print()
         </p>
       </div>
       <div class="flex items-center gap-2">
-        <span
-          v-if="detail"
-          class="rounded-xs px-2 py-1 text-xs font-medium"
-          :class="isQuotation ? 'bg-amber-50 text-amber-800' : detail.status === 'Confirmed' ? 'bg-emerald-50 text-emerald-800' : 'bg-gray-100 text-ink/80'"
-        >
-          {{ isQuotation ? 'Quotation' : detail.status }}
-        </span>
-        <button
+        <StatusBadge v-if="detail" :status="isQuotation ? 'Quotation' : detail.status" />
+        <button data-tour="fd.group.detail-close"
           type="button"
           aria-label="Close"
-          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
+          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-gray-100 hover:text-ink"
           @click="selectedId = null"
         >
           <Icon name="xmark" />
@@ -994,62 +1116,67 @@ const printQuotation = () => window.print()
     </header>
 
     <div class="flex-1 space-y-6 overflow-y-auto p-6">
-      <Alert :message="detailError" />
+      <Alert class="rounded-lg!" :message="detailError" />
+      <RestrictionNotice v-model:reason="quoteOverrideReason" :messages="quoteRestrictions" class="mb-4" />
       <form
         v-if="idReasonFor"
-        class="space-y-3 rounded-sm bg-amber-50 p-4 ring-1 ring-amber-300"
+        class="space-y-3 rounded-xl bg-amber-50 p-4 ring-1 ring-amber-300"
         @submit.prevent="checkIn(idReasonFor.rooms, idReason.trim())"
       >
         <p class="text-sm text-amber-900">{{ idReasonFor.message }}</p>
         <label class="block text-sm text-amber-900">
           Reason
-          <input v-model="idReason" type="text" maxlength="255" required class="mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line" />
+          <input v-model="idReason" type="text" maxlength="255" required class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line" />
         </label>
         <div class="flex gap-2">
-          <button type="submit" :disabled="checkingIn || idReason.trim() === ''" class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
+          <button type="submit" :disabled="checkingIn || idReason.trim() === ''" class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50">
             Check in without ID
           </button>
-          <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line" @click="idReasonFor = null">Cancel</button>
+          <button type="button" class="rounded-lg bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line" @click="idReasonFor = null">Cancel</button>
         </div>
       </form>
-      <p v-if="checkInMessage" class="rounded-xs bg-emerald-50 p-3 text-sm text-emerald-800">{{ checkInMessage }}</p>
+      <p v-if="checkInMessage" class="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{{ checkInMessage }}</p>
       <p v-if="!detail && !detailError" class="text-sm text-muted">Loading group…</p>
 
       <template v-if="detail">
-        <div v-if="isQuotation" class="rounded-sm bg-amber-50 p-4 text-sm text-amber-900">
+        <div v-if="isQuotation" class="rounded-xl bg-amber-50 p-4 text-sm text-amber-900">
           This is a quotation. No rooms are held until you book the group.
         </div>
-        <div v-else-if="checkInRows.length" class="rounded-sm bg-emerald-50 p-4 ring-1 ring-emerald-200">
+        <div v-else-if="checkInRows.length" class="rounded-xl bg-emerald-50 p-4 ring-1 ring-emerald-200">
           <p class="text-sm font-semibold text-emerald-900">What to do next: {{ checkInRows.length }} room(s) not yet checked in.</p>
           <div class="mt-3 flex flex-wrap gap-2">
             <button
               type="button"
               :disabled="checkingIn"
-              class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
+              class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
               @click="checkIn(null)"
             >
               {{ checkingIn ? 'Checking in…' : `Check in all (${checkInRows.length})` }}
             </button>
-            <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="tab = 'guests'">
+            <button type="button" class="rounded-lg bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="tab = 'guests'">
               Check in one by one
             </button>
           </div>
         </div>
 
-        <dl class="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
-          <div class="rounded-sm bg-white p-3 ring-1 ring-brand-line">
+        <p v-else-if="arrivesLater" class="rounded-xl bg-gray-50 p-4 text-sm text-ink">
+          This group arrives on {{ shortDate(detail.arrival) }}. Check-in opens that day.
+        </p>
+
+        <dl data-tour="fd.group.totals" class="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+          <div class="rounded-xl bg-white p-3 ring-1 ring-brand-line">
             <dt class="text-xs text-muted">Rooms</dt>
             <dd class="text-ink">{{ namedRooms }} named of {{ detail.totals.rooms }}</dd>
           </div>
-          <div class="rounded-sm bg-white p-3 ring-1 ring-brand-line">
+          <div class="rounded-xl bg-white p-3 ring-1 ring-brand-line">
             <dt class="text-xs text-muted">Room charges (with tax)</dt>
             <dd class="text-ink">{{ money(detail.totals.charges) }}</dd>
           </div>
-          <div class="rounded-sm bg-white p-3 ring-1 ring-brand-line">
+          <div class="rounded-xl bg-white p-3 ring-1 ring-brand-line">
             <dt class="text-xs text-muted">Paid so far</dt>
             <dd class="text-ink">{{ money(detail.totals.paid) }}</dd>
           </div>
-          <div class="rounded-sm bg-white p-3 ring-1 ring-brand-line">
+          <div class="rounded-xl bg-white p-3 ring-1 ring-brand-line">
             <dt class="text-xs text-muted">Still to pay</dt>
             <dd class="text-ink">{{ money(detail.totals.due) }}</dd>
           </div>
@@ -1061,7 +1188,7 @@ const printQuotation = () => window.print()
           · Who pays: <span class="text-ink">{{ detail.payer === 'company' ? detail.payer_name : 'Main guest' }}</span>
         </p>
 
-        <div class="flex gap-1 border-b border-brand-line text-sm">
+        <div data-tour="fd.group.tabs" class="flex gap-1 border-b border-brand-line text-sm">
           <button
             v-for="item in [{ key: 'guests', label: `Guests (${detail.rooming.length})` }, { key: 'rooms', label: 'Rooms' }, { key: 'bill', label: 'Bill' }]"
             :key="item.key"
@@ -1078,15 +1205,15 @@ const printQuotation = () => window.print()
         <section v-if="tab === 'guests'">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <p class="text-xs text-muted">
-              Tick rooms to check them in together.
-              <span v-if="roomingUnassigned" class="text-amber-700">{{ roomingUnassigned }} room(s) without a room number, so they need a room on the tape chart first.</span>
+              <template v-if="checkInRows.length">Tick rooms to check them in together.{{ ' ' }}</template>
+              <span v-if="roomingUnassigned" class="text-amber-700">{{ roomingUnassigned }} room(s) without a room number, so they need one from the Room Plan before check-in.</span>
             </p>
             <div class="flex gap-2">
               <button
                 v-if="selectedRooms.length && !isQuotation"
                 type="button"
                 :disabled="checkingIn"
-                class="rounded-xs bg-brand px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
+                class="rounded-lg bg-brand px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
                 @click="checkIn(selectedRooms)"
               >
                 Check in ({{ selectedRooms.length }})
@@ -1094,7 +1221,7 @@ const printQuotation = () => window.print()
               <button
                 type="button"
                 :disabled="!changedNames.length || savingNames"
-                class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
+                class="rounded-lg bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
                 @click="saveNames"
               >
                 {{ savingNames ? 'Saving…' : `Save names (${changedNames.length})` }}
@@ -1102,23 +1229,23 @@ const printQuotation = () => window.print()
             </div>
           </div>
 
-          <div class="mt-3 overflow-x-auto rounded-sm ring-1 ring-brand-line">
-            <table class="w-full min-w-[40rem] text-left text-sm">
-              <thead class="bg-gray-50 text-xs uppercase tracking-wider text-muted">
+          <div class="mt-3 overflow-x-auto rounded-xl ring-1 ring-brand-line">
+            <table class="w-full min-w-[36rem] text-left text-sm">
+              <thead class="bg-gray-50 text-xs text-muted">
                 <tr>
-                  <th class="px-3 py-2 font-medium"><span class="sr-only">Select</span></th>
-                  <th class="px-3 py-2 font-medium">Guest</th>
-                  <th class="px-3 py-2 font-medium">Room</th>
-                  <th class="px-3 py-2 font-medium">Status</th>
-                  <th class="px-3 py-2 text-right font-medium">Owes</th>
-                  <th class="px-3 py-2 font-medium"><span class="sr-only">Action</span></th>
+                  <th class="px-2 py-2 font-medium"><span class="sr-only">Select</span></th>
+                  <th class="px-2 py-2 font-medium">Guest</th>
+                  <th class="px-2 py-2 font-medium">Room</th>
+                  <th class="px-2 py-2 font-medium">Status</th>
+                  <th class="px-2 py-2 text-right font-medium">Owes</th>
+                  <th class="px-2 py-2 font-medium"><span class="sr-only">Action</span></th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="row in detail.rooming" :key="row.id" class="border-t border-brand-line align-top">
-                  <td class="px-3 py-2">
+                  <td class="px-2 py-2">
                     <input
-                      v-if="row.status === 'Confirmed' && !isQuotation"
+                      v-if="canCheckIn(row)"
                       type="checkbox"
                       class="mt-2 h-4 w-4 text-brand focus:ring-brand/30"
                       :checked="selectedRooms.includes(row.id)"
@@ -1126,12 +1253,12 @@ const printQuotation = () => window.print()
                       @change="toggleRoom(row.id)"
                     />
                   </td>
-                  <td class="px-3 py-2">
+                  <td class="px-2 py-2">
                     <input
                       :value="nameEdits[row.id] ?? row.guest"
                       maxlength="255"
                       :aria-label="`Guest name for ${row.room_type}`"
-                      class="w-full rounded-xs bg-white px-2 py-1.5 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+                      class="w-full rounded-lg bg-white px-2 py-1.5 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
                       :disabled="row.status !== 'Confirmed' && row.status !== 'Quoted'"
                       @input="nameEdits[row.id] = ($event.target as HTMLInputElement).value"
                     />
@@ -1140,15 +1267,15 @@ const printQuotation = () => window.print()
                     </p>
                     <p v-if="row.others.length" class="text-xs text-muted">Also staying: {{ row.others.join(', ') }}</p>
                   </td>
-                  <td class="px-3 py-2 text-ink">{{ row.room ?? 'Not assigned' }}</td>
-                  <td class="px-3 py-2 text-ink/80">{{ row.status }}</td>
-                  <td class="px-3 py-2 text-right text-ink/80">{{ row.amount - row.paid > 0 ? money(row.amount - row.paid) : '—' }}</td>
-                  <td class="px-3 py-2 text-right">
+                  <td class="px-2 py-2 text-ink">{{ row.room ?? 'Not assigned' }}</td>
+                  <td class="px-2 py-2"><StatusBadge :status="row.status" /></td>
+                  <td class="px-2 py-2 text-right text-ink/80">{{ row.amount - row.paid > 0 ? money(row.amount - row.paid) : '—' }}</td>
+                  <td class="px-2 py-2 text-right">
                     <button
-                      v-if="row.status === 'Confirmed' && !isQuotation"
+                      v-if="canCheckIn(row)"
                       type="button"
                       :disabled="checkingIn"
-                      class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
+                      class="rounded-lg bg-white px-3 py-1.5 text-sm whitespace-nowrap text-ink ring-1 ring-brand-line hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
                       @click="checkIn([row.id])"
                     >
                       Check in
@@ -1161,14 +1288,14 @@ const printQuotation = () => window.print()
               </tbody>
             </table>
           </div>
-          <p class="mt-2 text-xs text-muted">Assign rooms on the tape chart. Changing a room from here is not built yet.</p>
+          <p class="mt-2 text-xs text-muted">Give rooms on the Room Plan, with Auto-assign arrivals.</p>
         </section>
 
         <!-- Rooms -->
         <section v-else-if="tab === 'rooms'" class="space-y-6">
           <div>
             <h3 class="text-sm font-semibold text-ink">Room blocks</h3>
-            <ul class="mt-2 divide-y divide-brand-line rounded-sm text-sm ring-1 ring-brand-line">
+            <ul class="mt-2 divide-y divide-brand-line rounded-xl text-sm ring-1 ring-brand-line">
               <li v-for="block in detail.blocks" :key="block.room_type" class="flex justify-between px-3 py-2">
                 <span class="text-ink">{{ block.room_type }} · {{ block.rooms }} room{{ block.rooms === 1 ? '' : 's' }}</span>
                 <span class="text-muted">{{ money(block.rate) }} / night</span>
@@ -1178,9 +1305,9 @@ const printQuotation = () => window.print()
 
           <div>
             <h3 class="text-sm font-semibold text-ink">Movement sheet</h3>
-            <div class="mt-2 overflow-x-auto rounded-sm ring-1 ring-brand-line">
+            <div class="mt-2 overflow-x-auto rounded-xl ring-1 ring-brand-line">
               <table class="w-full min-w-[24rem] text-left text-sm">
-                <thead class="bg-gray-50 text-xs uppercase tracking-wider text-muted">
+                <thead class="bg-gray-50 text-xs text-muted">
                   <tr>
                     <th class="px-3 py-2 font-medium">Date</th>
                     <th class="px-3 py-2 text-right font-medium">Arrive</th>
@@ -1203,9 +1330,9 @@ const printQuotation = () => window.print()
 
         <!-- Bill -->
         <section v-else>
-          <div class="overflow-x-auto rounded-sm ring-1 ring-brand-line">
+          <div class="overflow-x-auto rounded-xl ring-1 ring-brand-line">
             <table class="w-full min-w-[32rem] text-left text-sm">
-              <thead class="bg-gray-50 text-xs uppercase tracking-wider text-muted">
+              <thead class="bg-gray-50 text-xs text-muted">
                 <tr>
                   <th class="px-3 py-2 font-medium">Room type</th>
                   <th class="px-3 py-2 text-right font-medium">Rooms</th>
@@ -1248,19 +1375,19 @@ const printQuotation = () => window.print()
       </p>
       <div class="flex gap-2">
         <template v-if="isQuotation">
-          <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" :disabled="!detail" @click="detail && openQuotation(detail.id)">
+          <button type="button" class="rounded-lg bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" :disabled="!detail" @click="detail && openQuotation(detail.id)">
             Open quotation
           </button>
           <button
             type="button"
-            :disabled="bookingQuote || !detail"
-            class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="bookingQuote || !detail || (quoteRestrictions.length > 0 && !quoteOverrideReason.trim())"
+            class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
             @click="bookQuotation"
           >
             {{ bookingQuote ? 'Booking…' : 'Book group' }}
           </button>
         </template>
-        <button type="button" class="rounded-xs bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200" @click="selectedId = null">
+        <button type="button" class="rounded-lg bg-white px-4 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="selectedId = null">
           Close
         </button>
       </div>
@@ -1268,9 +1395,14 @@ const printQuotation = () => window.print()
   </aside>
 
   <!-- Printable quotation -->
+  <!-- Placed on the body, so printing can leave out the menu and the page header. -->
+  <Teleport to="body">
   <section
     v-if="quotationId !== null"
-    class="fixed inset-0 z-50 overflow-y-auto bg-gray-50 p-6 print:static print:overflow-visible print:bg-white print:p-0"
+    ref="quotationEl"
+    tabindex="-1"
+    @keydown.esc="closeQuotation"
+    class="group-quotation fixed inset-0 z-50 overflow-y-auto bg-gray-50 p-6 outline-none print:static print:overflow-visible print:bg-white print:p-0"
     aria-label="Group quotation"
   >
     <div class="mx-auto mb-4 flex max-w-3xl items-center justify-between gap-4 print:hidden">
@@ -1280,7 +1412,7 @@ const printQuotation = () => window.print()
       <button
         type="button"
         :disabled="!quotation"
-        class="inline-flex items-center gap-2 rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:opacity-50"
+        class="inline-flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:opacity-50"
         @click="printQuotation"
       >
         <Icon name="print" /> Print / Save as PDF
@@ -1290,10 +1422,10 @@ const printQuotation = () => window.print()
     <Alert :message="quotationError" class="mx-auto max-w-3xl" />
     <p v-if="!quotation && !quotationError" class="mx-auto max-w-3xl text-sm text-muted">Loading quotation…</p>
 
-    <article v-if="quotation" class="mx-auto max-w-3xl rounded-sm bg-white p-8 ring-1 ring-brand-line print:ring-0">
+    <article v-if="quotation" class="mx-auto max-w-3xl rounded-xl bg-white p-8 ring-1 ring-brand-line print:ring-0">
       <header class="flex flex-wrap items-start justify-between gap-6">
         <div>
-          <h1 class="text-lg font-semibold text-ink">{{ quotation.property.name }}</h1>
+          <h1 class="text-2xl font-semibold tracking-tight text-ink">{{ quotation.property.name }}</h1>
           <p v-if="quotation.property.address" class="mt-1 text-sm text-muted">{{ quotation.property.address }}</p>
           <p class="text-sm text-muted">
             <span v-if="quotation.property.phone">{{ quotation.property.phone }}</span>
@@ -1309,7 +1441,7 @@ const printQuotation = () => window.print()
         </div>
       </header>
 
-      <div class="mt-6 rounded-sm bg-gray-50 p-4 text-sm text-ink">
+      <div class="mt-6 rounded-xl bg-gray-50 p-4 text-sm text-ink">
         <p>
           <span class="font-semibold">Group:</span> {{ quotation.group.name }}<span v-if="quotation.group.type"> ({{ quotation.group.type }})</span>
         </p>
@@ -1322,7 +1454,7 @@ const printQuotation = () => window.print()
       </div>
 
       <table class="mt-6 w-full text-left text-sm">
-        <thead class="border-b border-brand-line text-xs uppercase tracking-wider text-muted">
+        <thead class="border-b border-brand-line text-xs text-muted">
           <tr>
             <th class="py-2 font-medium">Room type</th>
             <th class="py-2 text-right font-medium">Rooms</th>
@@ -1353,9 +1485,23 @@ const printQuotation = () => window.print()
       <div class="mt-8">
         <h2 class="text-sm font-semibold text-ink">Terms</h2>
         <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-ink">
-          <li v-for="term in quotation.terms" :key="term">{{ term }}</li>
+          <li v-for="term in quotation.terms" :key="term">{{ readableTerm(term) }}</li>
         </ul>
       </div>
     </article>
   </section>
+  </Teleport>
 </template>
+
+<style>
+@media print {
+  body:has(> .group-quotation) > :not(.group-quotation) {
+    display: none !important;
+  }
+  /* The receipt and registration card hide the whole page when printing, and their styles stay loaded. */
+  .group-quotation,
+  .group-quotation * {
+    visibility: visible;
+  }
+}
+</style>

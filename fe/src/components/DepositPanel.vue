@@ -48,8 +48,8 @@ const error = ref('')
 const errors = ref<Record<string, string>>({})
 
 const inputClass =
-  'mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30'
-const buttonClass = 'rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50'
+  'mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30'
+const buttonClass = 'rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50'
 
 const held = computed(() => props.deposit.held)
 const due = computed(() => Math.max(props.folioBalance ?? 0, 0))
@@ -140,14 +140,14 @@ async function submit() {
 </script>
 
 <template>
-  <section class="rounded-sm bg-white p-4 ring-1 ring-amber-300">
+  <section class="rounded-xl bg-white p-4 ring-1 ring-amber-300">
     <div class="flex items-center justify-between">
       <h3 class="text-sm font-semibold text-ink">Security deposit</h3>
       <span class="text-sm text-muted">Held {{ money(deposit.held) }} · {{ deposit.status }}</span>
     </div>
     <p class="mt-1 text-xs text-muted">Held apart from the bill. It is not a payment until it is put toward the bill.</p>
 
-    <p v-if="deposit.legacy_unreconciled > 0" class="mt-3 rounded-xs bg-amber-50 p-3 text-xs text-amber-800">
+    <p v-if="deposit.legacy_unreconciled > 0" class="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
       {{ money(deposit.legacy_unreconciled) }} was recorded on the bill as a payment before deposits were kept apart. It still counts
       toward the bill until an admin reconciles it.
     </p>
@@ -177,15 +177,15 @@ async function submit() {
       <button v-if="canCollect !== false && can('deposits.collect')" type="button" :class="buttonClass" @click="open('collect')">
         {{ deposit.held > 0 ? 'Collect more' : 'Collect deposit' }}
       </button>
-      <button v-if="can('deposits.settle')" type="button" :class="buttonClass" :disabled="held <= 0" @click="open('refund')">Refund deposit</button>
+      <button data-tour="fd.deposit.refund" v-if="can('deposits.settle')" type="button" :class="buttonClass" :disabled="held <= 0" @click="open('refund')">Refund deposit</button>
       <button v-if="can('deposits.settle')" type="button" :class="buttonClass" :disabled="held <= 0 || due <= 0" @click="open('apply')">
         Put toward the bill
       </button>
       <button v-if="can('deposits.withhold')" type="button" :class="buttonClass" :disabled="held <= 0" @click="open('withhold')">Withhold for damage</button>
     </div>
 
-    <form v-else class="mt-4 grid gap-3 rounded-xs bg-brand-soft/40 p-3 sm:grid-cols-2" @submit.prevent="submit">
-      <Alert :message="error" class="sm:col-span-2" />
+    <form data-tour="fd.deposit.form" v-else class="mt-4 grid gap-3 rounded-lg bg-brand-soft/40 p-3 sm:grid-cols-2" @submit.prevent="submit">
+      <Alert :message="error" class="rounded-lg! sm:col-span-2" />
       <p class="text-sm font-semibold text-ink sm:col-span-2">
         {{
           {
@@ -233,7 +233,7 @@ async function submit() {
         :taking-out="action === 'refund'"
       />
 
-      <label v-if="action === 'refund'" class="flex items-start gap-2 text-sm text-ink sm:col-span-2">
+      <label data-tour="fd.deposit.returned" v-if="action === 'refund'" class="flex items-start gap-2 text-sm text-ink sm:col-span-2">
         <input v-model="moneyReturned" type="checkbox" class="mt-0.5 h-4 w-4 rounded border-brand-line text-brand focus:ring-brand/30" />
         The money has been handed back to the guest.
       </label>
@@ -241,9 +241,10 @@ async function submit() {
 
       <div class="flex gap-2 sm:col-span-2">
         <button
+          data-tour="fd.deposit.save"
           type="submit"
           :disabled="saving || (action === 'refund' && !moneyReturned)"
-          class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+          class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
         >
           {{ saving ? (hold ? 'Checking…' : 'Saving…') : hold ? 'Add to check-out' : 'Confirm' }}
         </button>

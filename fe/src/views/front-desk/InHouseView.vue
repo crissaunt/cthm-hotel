@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import PageTutorialButton from '@/components/PageTutorialButton.vue'
 import { computed, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import type { IconName } from '@fortawesome/fontawesome-svg-core'
 import { api, errorMessage } from '@/lib/api'
 import { readPage } from '@/lib/page-data'
@@ -34,11 +35,14 @@ interface Stay {
   balance: number | null
   /** Nothing charged or paid yet, so a balance of zero does not mean paid. */
   bill_empty: boolean
+  /** What the guest still has to pay for the whole stay. Set before arrival, when no room night is on the bill yet. */
+  to_pay?: number | null
 }
 
 interface InHouseLists {
   date: string
   until: string | null
+  business_date?: string
   currency: string
   arrivals: Stay[]
   in_house: Stay[]
@@ -50,7 +54,9 @@ type Tab = 'arrivals' | 'inhouse' | 'departures'
 const error = ref('')
 const loading = ref(false)
 const lists = ref<InHouseLists | null>(null)
-const tab = ref<Tab>('arrivals')
+// Another page can open one of the lists, for example ?tab=departures.
+const openOn = useRoute().query.tab
+const tab = ref<Tab>(openOn === 'inhouse' || openOn === 'departures' ? openOn : 'arrivals')
 // Empty until the first response, which fills in the property's business date.
 const date = ref('')
 const until = ref('')
@@ -137,7 +143,13 @@ function money(amount: number): string {
 
 /** What the guest still owes: above zero is to pay, below zero is money held in credit. */
 function balanceOf(stay: Stay): number {
-  return stay.balance ?? stay.total - stay.advance
+  return stay.to_pay ?? stay.balance ?? stay.total - stay.advance
+}
+
+// Check-in opens when the hotel's business date reaches the arrival.
+function arrivesLater(stay: Stay): boolean {
+  const today = lists.value?.business_date
+  return today !== undefined && stay.arrival > today
 }
 
 function initials(name: string): string {
@@ -245,6 +257,8 @@ async function load() {
   } catch (e) {
     if (id !== requestId) return
     error.value = errorMessage(e)
+    // The rows on screen are still the last ones that loaded, so the date goes back to theirs.
+    if (lists.value) date.value = lists.value.date
   } finally {
     if (id === requestId) loading.value = false
   }
@@ -253,7 +267,9 @@ async function load() {
 function shift(days: number) {
   date.value = addDays(date.value || todayIso(), days)
   page.value = 1
-  load()
+  // The server refuses a range that ends before it starts. Clearing Until reloads the lists by itself.
+  if (until.value && until.value < date.value) until.value = ''
+  else load()
 }
 
 watch(until, () => {
@@ -265,6 +281,7 @@ watch(
   () => workingProperty.id,
   () => {
     date.value = ''
+    lists.value = null
     load()
   },
 )
@@ -276,31 +293,34 @@ onMounted(load)
   <!-- Fills the screen below the header (4rem) and the page padding (2rem). The table takes the space that is left. -->
   <div class="flex flex-col md:h-[calc(100dvh-6rem)]">
     <!-- Errors that come with the lists show here. A failed first load shows in the table instead. -->
-    <Alert :message="lists ? error : ''" />
+    <Alert class="rounded-lg!" :message="lists ? error : ''" />
     <p role="status" class="sr-only">{{ loading ? 'Loading guests' : '' }}</p>
 
     <section class="flex shrink-0 flex-wrap items-start justify-between gap-6">
       <div>
-        <h1 class="font-display text-3xl font-semibold tracking-tight text-ink">In House</h1>
+        <div class="flex flex-wrap items-center gap-3">
+          <h1 class="text-2xl font-semibold tracking-tight text-ink">Guests in Hotel</h1>
+          <PageTutorialButton lesson="fd-in-house" />
+        </div>
         <p class="mt-1 text-sm text-muted">Arrivals, guests in house and departures, in one list.</p>
       </div>
 
-      <div class="flex flex-wrap items-center overflow-hidden rounded-sm bg-white ring-1 ring-brand-line">
-        <button
+      <div data-tour="fd.inhouse.dates" class="flex flex-wrap items-center overflow-hidden rounded-xl bg-white ring-1 ring-brand-line">
+        <button data-tour="fd.inhouse.prev"
           type="button"
-          class="p-3 text-ink/70 transition hover:bg-gray-200 hover:text-brand"
+          class="p-3 text-ink/70 transition hover:bg-gray-100 hover:text-brand"
           aria-label="Previous day"
           @click="shift(-1)"
         >
           <Icon name="chevron-left" />
         </button>
-        <span class="flex min-w-40 justify-center px-2 font-semibold text-brand">
+        <span data-tour="fd.inhouse.date" class="flex min-w-40 justify-center px-2 font-semibold text-brand">
           <Spinner v-if="!date && !error" size="sm" />
           <template v-else>{{ dateLabel }}</template>
         </span>
-        <button
+        <button data-tour="fd.inhouse.next"
           type="button"
-          class="p-3 text-ink/70 transition hover:bg-gray-200 hover:text-brand"
+          class="p-3 text-ink/70 transition hover:bg-gray-100 hover:text-brand"
           aria-label="Next day"
           @click="shift(1)"
         >
@@ -309,7 +329,7 @@ onMounted(load)
 
         <span class="mx-1 h-6 w-px bg-brand-line" aria-hidden="true" />
 
-        <label class="flex items-center gap-2 px-3 text-sm text-muted">
+        <label data-tour="fd.inhouse.until" class="flex items-center gap-2 px-3 text-sm text-muted">
           Until
           <input
             v-model="until"
@@ -325,9 +345,9 @@ onMounted(load)
       The key rack: the room number is a solid key tag that leads each row, and
       everything else on the sheet stays quiet. A dashed tag means no room yet.
     -->
-    <section class="mt-4 flex min-h-0 flex-1 flex-col overflow-hidden rounded-sm border border-brand-line bg-white" :aria-busy="loading">
-      <div class="flex shrink-0 overflow-x-auto border-b border-brand-line px-2" role="group" aria-label="Guest lists">
-        <button
+    <section class="mt-4 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-brand-line bg-white" :aria-busy="loading">
+      <div data-tour="fd.inhouse.tabs" class="flex shrink-0 overflow-x-auto border-b border-brand-line px-2" role="group" aria-label="Guest lists">
+        <button :data-tour="`fd.inhouse.tab.${item.key}`"
           v-for="item in tabs"
           :key="item.key"
           type="button"
@@ -345,16 +365,16 @@ onMounted(load)
           <Spinner v-if="!lists && !error" size="sm" />
           <span
             v-else
-            class="min-w-6 rounded-xs px-1.5 py-0.5 text-center text-xs font-semibold tabular-nums"
+            class="min-w-6 rounded-md px-1.5 py-0.5 text-center text-xs font-semibold tabular-nums"
             :class="item.key === tab ? 'bg-brand-soft text-brand' : 'bg-gray-100 text-muted'"
           >
-            {{ item.count }}
+            {{ lists ? item.count : '–' }}
           </span>
         </button>
       </div>
 
       <div class="fit-table overflow-x-auto transition-opacity" style="--fit-rows: 8; --fit-min: 3.375rem" :class="{ 'opacity-60': loading && !!lists }">
-        <table class="w-full min-w-[68rem] table-fixed text-left text-sm">
+        <table data-tour="fd.inhouse.table" class="w-full min-w-[68rem] table-fixed text-left text-sm">
           <thead class="sticky top-0 z-10 bg-white text-xs text-muted">
             <tr class="h-8 border-b border-brand-line">
               <th scope="col" class="w-44 pl-6 pr-4 font-semibold">Room</th>
@@ -369,13 +389,13 @@ onMounted(load)
             <tr
               v-for="stay in pageRows"
               :key="stay.id"
-              class="fit-row border-b border-gray-100 transition-colors"
-              :class="overdueNote(stay) ? 'bg-rose-50 hover:bg-rose-100/70' : 'hover:bg-gray-200'"
+              class="fit-row border-b border-brand-line transition-colors"
+              :class="overdueNote(stay) ? 'bg-rose-50 hover:bg-rose-100/70' : 'hover:bg-gray-100'"
             >
               <td class="py-1 pl-6 pr-4">
                 <span
                   v-if="stay.room_number"
-                  class="inline-flex h-7 min-w-18 items-center gap-2.5 rounded-l-full rounded-r-xs bg-brand pl-2.5 pr-3 font-semibold tabular-nums text-white"
+                  class="inline-flex h-7 min-w-18 items-center gap-2.5 rounded-l-xl rounded-r-md bg-brand pl-2.5 pr-3 font-semibold tabular-nums text-white"
                 >
                   <!-- The hole the key ring goes through. -->
                   <span class="size-2 shrink-0 rounded-full bg-white" aria-hidden="true" />
@@ -383,7 +403,7 @@ onMounted(load)
                 </span>
                 <span
                   v-else
-                  class="inline-flex h-7 items-center gap-2.5 whitespace-nowrap rounded-l-full rounded-r-xs border border-dashed border-amber-700 pl-2.5 pr-3 text-xs font-semibold text-amber-800"
+                  class="inline-flex h-7 items-center gap-2.5 whitespace-nowrap rounded-l-xl rounded-r-md border border-dashed border-amber-700 pl-2.5 pr-3 text-xs font-semibold text-amber-800"
                 >
                   <span class="size-2 shrink-0 rounded-full border border-amber-700" aria-hidden="true" />
                   No room yet
@@ -391,7 +411,7 @@ onMounted(load)
                 <p class="mt-0.5 truncate text-xs text-muted">{{ stay.room_type }}</p>
               </td>
               <td class="px-4 py-1">
-                <RouterLink
+                <RouterLink data-tour="fd.inhouse.guest-link"
                   :to="{ name: 'front-desk-registration', params: { id: stay.id } }"
                   class="block truncate font-semibold text-ink underline-offset-4 hover:text-brand hover:underline focus-visible:-outline-offset-2"
                   :title="`Open the registration card for ${stay.guest}`"
@@ -415,14 +435,15 @@ onMounted(load)
                   <p class="font-semibold text-emerald-700">{{ money(-balanceOf(stay)) }}</p>
                   <p class="text-xs text-muted">in credit</p>
                 </template>
-                <p v-else class="text-muted">{{ stay.bill_empty ? 'No charges yet' : 'Paid' }}</p>
+                <p v-else class="text-muted">{{ !stay.bill_empty ? 'Paid' : stay.to_pay === 0 && stay.total > 0 ? 'Company or agent pays' : 'No charges yet' }}</p>
               </td>
               <td class="py-1 pl-4 pr-6 text-right">
                 <template v-if="tab === 'arrivals'">
-                  <button
+                  <button data-tour="fd.inhouse.checkin"
                     type="button"
-                    :disabled="checkingInId === stay.id"
-                    class="inline-flex h-9 w-32 items-center justify-center gap-2 rounded-xs border border-brand/30 bg-white text-sm font-semibold text-brand transition-colors hover:border-brand hover:bg-brand hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+                    :disabled="checkingInId === stay.id || arrivesLater(stay)"
+                    :title="arrivesLater(stay) ? 'Check-in opens on the arrival date' : undefined"
+                    class="inline-flex h-9 w-32 items-center justify-center gap-2 rounded-lg border border-brand/30 bg-white text-sm font-semibold text-brand transition-colors hover:border-brand hover:bg-brand hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
                     @click="checkIn(stay)"
                   >
                     <Icon name="right-to-bracket" />
@@ -431,21 +452,21 @@ onMounted(load)
                   <p v-if="checkInError?.id === stay.id" class="mt-1 text-xs text-rose-700">{{ checkInError.message }}</p>
                 </template>
                 <template v-else-if="stay.status === 'Checked In'">
-                  <button
+                  <button data-tour="fd.inhouse.charge"
                     v-if="canCharge"
                     type="button"
                     :disabled="openingBillId !== null"
                     :aria-label="`Add a charge for ${stay.guest}`"
-                    class="mr-2 inline-flex h-9 w-32 items-center justify-center gap-2 rounded-xs border border-brand/30 bg-white text-sm font-semibold text-brand transition-colors hover:border-brand hover:bg-brand hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+                    class="mr-2 inline-flex h-9 w-32 items-center justify-center gap-2 rounded-lg border border-brand/30 bg-white text-sm font-semibold text-brand transition-colors hover:border-brand hover:bg-brand hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
                     @click="addCharge(stay)"
                   >
                     <Icon name="plus" />
                     {{ openingBillId === stay.id ? 'Opening…' : 'Add charge' }}
                   </button>
-                  <button
+                  <button data-tour="fd.inhouse.checkout"
                     type="button"
                     :disabled="checkingInId === stay.id"
-                    class="inline-flex h-9 w-32 items-center justify-center gap-2 rounded-xs border border-brand/30 bg-white text-sm font-semibold text-brand transition-colors hover:border-brand hover:bg-brand hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+                    class="inline-flex h-9 w-32 items-center justify-center gap-2 rounded-lg border border-brand/30 bg-white text-sm font-semibold text-brand transition-colors hover:border-brand hover:bg-brand hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
                     @click="checkOut(stay)"
                   >
                     <Icon name="right-from-bracket" />
@@ -477,7 +498,7 @@ onMounted(load)
         </table>
       </div>
 
-      <TablePager
+      <TablePager data-tour="fd.inhouse.pager"
         v-if="lists && rows.length"
         v-model:page="page"
         class="mt-auto shrink-0 px-6 py-1.5"

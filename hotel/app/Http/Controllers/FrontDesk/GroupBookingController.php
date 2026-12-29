@@ -4,13 +4,17 @@ namespace App\Http\Controllers\FrontDesk;
 
 use App\Http\Controllers\Controller;
 use App\Models\Property;
+use App\Models\User;
 use App\Support\ArrivalQueue;
 use App\Support\Audit\AuditLogger;
+use App\Support\BulkUpdate;
 use App\Support\BusinessDate;
+use App\Support\Pricing\RateRestrictions;
 use App\Support\Reservations\IdWaiver;
-use App\Support\RoomAvailability;
+use App\Support\Reservations\RestrictionOverride;
 use App\Support\RoomOccupancy;
 use App\Support\RoomReadiness;
+use App\Support\RoomWindow;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -41,7 +45,8 @@ class GroupBookingController extends Controller
     public function __construct(
         private readonly BusinessDate $businessDate,
         private readonly AuditLogger $audit,
-        private readonly RoomAvailability $availability,
+        private readonly RateRestrictions $restrictions,
+        private readonly RestrictionOverride $restrictionOverride,
     ) {}
 
     /**
@@ -98,12 +103,41 @@ class GroupBookingController extends Controller
     }
 
     /**
+     * The rate restrictions a group on these dates would break, so the desk sees them before saving. Read only.
+     */
+    public function restrictions(Request $request, Property $property): JsonResponse
+    {
+        $validated = $request->validate([
+            'arrival' => ['required', 'date_format:Y-m-d'],
+            'departure' => ['required', 'date_format:Y-m-d', 'after:arrival'],
+            'room_type_ids' => ['required', 'array', 'max:'.self::MAX_ROOMS],
+            'room_type_ids.*' => ['integer'],
+        ]);
+
+        return response()->json(['data' => $this->restrictionMessages(
+            $property,
+            array_map(intval(...), array_values($validated['room_type_ids'])),
+            $validated['arrival'],
+            $validated['departure'],
+        )]);
+    }
+
+    /**
+     * @param  list<int>  $roomTypeIds
+     * @return list<string>
+     */
+    private function restrictionMessages(Property $property, array $roomTypeIds, string $checkIn, string $checkOut): array
+    {
+        return array_column(array_merge(...array_values($this->brokenByType($property, $roomTypeIds, $checkIn, $checkOut))), 'message');
+    }
+
+    /**
      * Creates the group, its room blocks and one confirmed reservation per room, all or nothing.
      */
     public function store(Request $request, Property $property): JsonResponse
     {
-        $validated = $this->validatedGroup($request);
-        $group = $this->createGroup($property, $validated, 'Confirmed');
+        $validated = $this->validatedGroup($request, $property);
+        $group = $this->createGroup($property, $validated, 'Confirmed', $request->user());
 
         $this->audit->record('group_booking.created', null, [
             'code' => $group->code,
@@ -120,8 +154,8 @@ class GroupBookingController extends Controller
      */
     public function storeQuotation(Request $request, Property $property): JsonResponse
     {
-        $validated = $this->validatedGroup($request);
-        $group = $this->createGroup($property, $validated, 'Quoted');
+        $validated = $this->validatedGroup($request, $property);
+        $group = $this->createGroup($property, $validated, 'Quoted', $request->user());
 
         $this->audit->record('group_booking.quoted', null, [
             'code' => $group->code,
@@ -134,18 +168,24 @@ class GroupBookingController extends Controller
     }
 
     /**
-     * Books a quotation: checks the rooms are still free, then confirms the group and its rooms.
+     * Books a quotation: checks the rooms are still free and the dates are not restricted, then confirms the group and
+     * its rooms.
      */
     public function book(Request $request, Property $property, int $group): JsonResponse
     {
         $record = $this->findGroup($property, $group);
+        $reason = $request->validate(['restriction_override_reason' => RestrictionOverride::RULES])['restriction_override_reason'] ?? null;
 
         if ((string) $record->status !== 'Quoted') {
             throw ValidationException::withMessages(['status' => 'Only a quotation can be booked.']);
         }
 
-        DB::transaction(function () use ($property, $record): void {
+        DB::transaction(function () use ($request, $property, $record, $reason): void {
             $this->businessDate->lockForClose($property);
+
+            if (Carbon::parse($record->check_in_date)->toDateString() < $this->businessDate->current($property)->toDateString()) {
+                throw ValidationException::withMessages(['arrival' => 'The arrival date has already passed. Make a new quotation with later dates.']);
+            }
 
             $counts = DB::table('reservations')
                 ->where('group_booking_id', $record->id)
@@ -167,12 +207,19 @@ class GroupBookingController extends Controller
                 Carbon::parse($record->check_out_date)->toDateString(),
             );
 
+            $broken = $this->brokenByType($property, array_keys($counts), Carbon::parse($record->check_in_date)->toDateString(), Carbon::parse($record->check_out_date)->toDateString());
+            $overridden = $this->restrictionOverride->authorise(array_merge(...array_values($broken)), $reason, $request->user());
+
             DB::table('reservations')
                 ->where('group_booking_id', $record->id)
                 ->where('status', 'Quoted')
                 ->update(['status' => 'Confirmed', 'updated_at' => now()]);
 
             DB::table('group_bookings')->where('id', $record->id)->update(['status' => 'Confirmed', 'updated_at' => now()]);
+
+            if ($overridden) {
+                $this->recordOverride($property, (int) $record->id, $broken, (string) $reason, $request->user());
+            }
         });
 
         $this->audit->record('group_booking.booked', null, ['code' => $record->code], $property);
@@ -359,6 +406,12 @@ class GroupBookingController extends Controller
                 'paid' => $paid,
                 'due' => round($charges - $paid, 2),
             ],
+            'restrictions' => (string) $record->status === 'Quoted' ? $this->restrictionMessages(
+                $property,
+                DB::table('reservations')->where('group_booking_id', $record->id)->distinct()->pluck('room_type_id')->map(fn (mixed $id): int => (int) $id)->all(),
+                Carbon::parse($record->check_in_date)->toDateString(),
+                Carbon::parse($record->check_out_date)->toDateString(),
+            ) : [],
             'movements' => $this->movements(Carbon::parse($record->check_in_date), Carbon::parse($record->check_out_date), $rows),
         ]]);
     }
@@ -394,17 +447,22 @@ class GroupBookingController extends Controller
             }
         }
 
-        DB::transaction(function () use ($validated, $stays): void {
-            foreach ($validated['rooms'] as $room) {
-                $stay = $stays->get((int) $room['reservation_id']);
-                $name = trim($room['guest_name']);
+        $stayNames = [];
+        $guestNames = [];
 
-                DB::table('reservations')->where('id', $stay->id)->update(['guest_name' => $name, 'updated_at' => now()]);
+        foreach ($validated['rooms'] as $room) {
+            $stay = $stays->get((int) $room['reservation_id']);
+            $name = trim($room['guest_name']);
+            $stayNames[(int) $stay->id] = ['guest_name' => $name];
 
-                if ($stay->guest_id !== null) {
-                    DB::table('guests')->where('id', $stay->guest_id)->update(['first_name' => $name, 'last_name' => null, 'full_name' => $name, 'updated_at' => now()]);
-                }
+            if ($stay->guest_id !== null) {
+                $guestNames[(int) $stay->guest_id] = ['first_name' => $name, 'full_name' => $name];
             }
+        }
+
+        DB::transaction(function () use ($stayNames, $guestNames): void {
+            BulkUpdate::byId('reservations', ['guest_name' => 'text'], $stayNames, ['updated_at' => now()]);
+            BulkUpdate::byId('guests', ['first_name' => 'text', 'full_name' => 'text'], $guestNames, ['last_name' => null, 'updated_at' => now()]);
         });
 
         $this->audit->record('group_booking.names_updated', null, ['code' => $record->code, 'rooms' => count($validated['rooms'])], $property);
@@ -471,17 +529,15 @@ class GroupBookingController extends Controller
 
             $idWaiver->check($property, $due, $validated['id_waiver_reason'] ?? null, $request->user()?->getKey());
 
-            foreach ($due as $stay) {
-                DB::table('reservations')->where('id', $stay->id)->update([
-                    'status' => 'Checked In',
-                    'actual_check_in' => now(),
-                    'checked_in_at' => now(),
-                    'checked_in_by_id' => $request->user()?->getKey(),
-                    'updated_at' => now(),
-                ]);
+            DB::table('reservations')->whereIn('id', $due->pluck('id'))->update([
+                'status' => 'Checked In',
+                'actual_check_in' => now(),
+                'checked_in_at' => now(),
+                'checked_in_by_id' => $request->user()?->getKey(),
+                'updated_at' => now(),
+            ]);
 
-                DB::table('rooms')->where('id', $stay->room_id)->update(['occupancy_status' => 'Occupied', 'updated_at' => now()]);
-            }
+            DB::table('rooms')->whereIn('id', $due->pluck('room_id'))->update(['occupancy_status' => 'Occupied', 'updated_at' => now()]);
 
             ArrivalQueue::end($due->pluck('id'));
 
@@ -498,18 +554,21 @@ class GroupBookingController extends Controller
      *
      * @return array<string, mixed>
      */
-    private function validatedGroup(Request $request): array
+    private function validatedGroup(Request $request, Property $property): array
     {
+        $businessDate = $this->businessDate->current($property)->toDateString();
+
         return $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'type' => ['nullable', 'string', Rule::in(self::GROUP_TYPES)],
-            'arrival' => ['required', 'date_format:Y-m-d'],
+            'arrival' => ['required', 'date_format:Y-m-d', 'after_or_equal:'.$businessDate],
             'departure' => ['required', 'date_format:Y-m-d', 'after:arrival'],
             'payer' => ['required', 'string', Rule::in(self::PAYERS)],
             'main_guest' => ['required', 'string', 'max:255'],
             'phone_code' => ['nullable', 'string', 'max:5'],
             'phone' => ['nullable', 'string', 'max:15'],
-            'valid_until' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:arrival'],
+            // The last day the organiser can accept the price, which is normally before the group arrives.
+            'valid_until' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:'.$businessDate],
             'contact_name' => ['nullable', 'string', 'max:255'],
             'rooms' => ['required', 'array', 'min:1', 'max:'.self::MAX_ROOMS],
             'rooms.*.room_type_id' => ['required', 'integer'],
@@ -518,18 +577,22 @@ class GroupBookingController extends Controller
             'rooms.*.children' => ['nullable', 'integer', 'min:0', 'max:10'],
             'rooms.*.occupants' => ['nullable', 'array', 'max:19'],
             'rooms.*.occupants.*' => ['required', 'string', 'max:255'],
+            'restriction_override_reason' => RestrictionOverride::RULES,
+        ], [
+            'arrival.after_or_equal' => 'The arrival date has already passed. Choose today or a later date.',
+            'valid_until.after_or_equal' => 'The quotation must be valid until today or a later date.',
         ]);
     }
 
     /**
      * Writes the group, its blocks and one reservation per room with the given status. A confirmed group must
-     * have its rooms free; a quotation holds nothing, so it is not checked.
+     * have its rooms free and its dates open; a quotation holds nothing, so it is not checked.
      *
      * @param  array<string, mixed>  $validated
      */
-    private function createGroup(Property $property, array $validated, string $status): object
+    private function createGroup(Property $property, array $validated, string $status, ?User $user): object
     {
-        return DB::transaction(function () use ($validated, $property, $status): object {
+        return DB::transaction(function () use ($validated, $property, $status, $user): object {
             // Serialises bookings for this property so two requests cannot both take the last rooms.
             $this->businessDate->lockForClose($property);
 
@@ -570,8 +633,14 @@ class GroupBookingController extends Controller
                 $requestedPerType[(int) $room['room_type_id']] = ($requestedPerType[(int) $room['room_type_id']] ?? 0) + 1;
             }
 
+            $broken = [];
+            $overridden = false;
+            $reason = $validated['restriction_override_reason'] ?? null;
+
             if ($status === 'Confirmed') {
                 $this->assertRoomsFree($property, $requestedPerType, $checkIn, $checkOut);
+                $broken = $this->brokenByType($property, array_keys($requestedPerType), $checkIn, $checkOut);
+                $overridden = $this->restrictionOverride->authorise(array_merge(...array_values($broken)), $reason, $user);
             }
 
             $groupId = DB::table('group_bookings')->insertGetId([
@@ -597,40 +666,40 @@ class GroupBookingController extends Controller
                 'code' => 'GRP-'.now()->format('Y').'-'.str_pad((string) $groupId, 5, '0', STR_PAD_LEFT),
             ]);
 
-            $blockOrder = 0;
+            $now = now();
+            $blocks = [];
 
             foreach ($requestedPerType as $roomTypeId => $count) {
-                $roomType = $roomTypes->get($roomTypeId);
-
-                DB::table('group_room_blocks')->insert([
+                $blocks[] = [
                     'group_booking_id' => $groupId,
-                    'idx' => $blockOrder++,
+                    'idx' => count($blocks),
                     'room_type_id' => $roomTypeId,
                     'rooms_blocked' => $count,
-                    'block_rate' => round((float) $roomType->base_price, 2),
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
+                    'block_rate' => round((float) $roomTypes->get($roomTypeId)->base_price, 2),
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
             }
 
-            foreach ($validated['rooms'] as $room) {
+            DB::table('group_room_blocks')->insert($blocks);
+
+            $rooms = array_values($validated['rooms']);
+            $guestIds = $this->insertNumbered('guests', 'G-', array_map(fn (array $room): array => [
+                'first_name' => $room['guest_name'],
+                'full_name' => $room['guest_name'],
+                'created_at' => $now,
+                'updated_at' => $now,
+            ], $rooms));
+            $stays = [];
+
+            foreach ($rooms as $index => $room) {
                 $roomType = $roomTypes->get((int) $room['room_type_id']);
                 $beforeTax = round((float) $roomType->base_price * $nights, 2);
                 $tax = round($beforeTax * ((float) ($roomType->tax_percent ?? 0)) / 100, 2);
 
-                $guestId = DB::table('guests')->insertGetId([
-                    'code' => 'pending-'.Str::uuid(),
-                    'first_name' => $room['guest_name'],
-                    'full_name' => $room['guest_name'],
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
-                DB::table('guests')->where('id', $guestId)->update(['code' => 'G-'.str_pad((string) $guestId, 5, '0', STR_PAD_LEFT)]);
-
-                $reservationId = DB::table('reservations')->insertGetId([
-                    'code' => 'pending-'.Str::uuid(),
+                $stays[] = [
                     'property_id' => $property->getKey(),
-                    'guest_id' => $guestId,
+                    'guest_id' => $guestIds[$index],
                     'guest_name' => $room['guest_name'],
                     'status' => $status,
                     'source' => 'Group',
@@ -646,26 +715,56 @@ class GroupBookingController extends Controller
                     'tax_amount' => $tax,
                     'amount_after_tax' => round($beforeTax + $tax, 2),
                     'advance_paid' => 0,
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
-                DB::table('reservations')->where('id', $reservationId)->update([
-                    'code' => 'RES-'.now()->format('Y').'-'.str_pad((string) $reservationId, 5, '0', STR_PAD_LEFT),
-                ]);
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
+            }
 
-                foreach (array_values($room['occupants'] ?? []) as $occupantIndex => $occupantName) {
-                    DB::table('stay_occupants')->insert([
+            $occupants = [];
+
+            foreach ($this->insertNumbered('reservations', 'RES-'.$now->format('Y').'-', $stays) as $index => $reservationId) {
+                foreach (array_values($rooms[$index]['occupants'] ?? []) as $occupantIndex => $occupantName) {
+                    $occupants[] = [
                         'reservation_id' => $reservationId,
                         'idx' => $occupantIndex,
                         'full_name' => trim($occupantName),
-                        'created_at' => now(),
-                        'updated_at' => now(),
-                    ]);
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ];
                 }
+            }
+
+            DB::table('stay_occupants')->insert($occupants);
+
+            if ($overridden) {
+                $this->recordOverride($property, $groupId, $broken, (string) $reason, $user);
             }
 
             return DB::table('group_bookings')->where('id', $groupId)->first();
         });
+    }
+
+    /**
+     * Inserts rows whose code is made from their id, which only exists after the insert.
+     *
+     * @param  list<array<string, mixed>>  $rows
+     * @return list<int> the new ids, in the order of the rows
+     */
+    private function insertNumbered(string $table, string $prefix, array $rows): array
+    {
+        $rows = array_map(fn (array $row): array => ['code' => 'pending-'.Str::uuid(), ...$row], $rows);
+        DB::table($table)->insert($rows);
+
+        $codes = array_column($rows, 'code');
+        $idOf = DB::table($table)->whereIn('code', $codes)->pluck('id', 'code');
+        $ids = array_map(fn (string $code): int => (int) $idOf[$code], $codes);
+
+        BulkUpdate::byId($table, ['code' => 'text'], array_combine($ids, array_map(
+            fn (int $id): array => ['code' => $prefix.str_pad((string) $id, 5, '0', STR_PAD_LEFT)],
+            $ids,
+        )));
+
+        return $ids;
     }
 
     /**
@@ -675,13 +774,60 @@ class GroupBookingController extends Controller
      */
     private function assertRoomsFree(Property $property, array $requestedPerType, string $checkIn, string $checkOut): void
     {
+        $rooms = RoomWindow::load($property, $checkIn, $checkOut);
+
         foreach ($requestedPerType as $roomTypeId => $count) {
-            $free = $this->freeRoomCount($property, $roomTypeId, $checkIn, $checkOut);
+            $free = $rooms->freeRooms($roomTypeId, $checkIn, $checkOut);
 
             if ($count > $free) {
                 throw ValidationException::withMessages(['rooms' => "Only {$free} room(s) of one type are free on those dates, but {$count} were asked for."]);
             }
         }
+    }
+
+    /**
+     * The rate restrictions the group breaks, by room type. A group has no rate plan, so only rules for every plan apply.
+     *
+     * @param  list<int>  $roomTypeIds
+     * @return array<int, list<array{rule_id: int, rule: string, type: string, date: string, message: string}>>
+     */
+    private function brokenByType(Property $property, array $roomTypeIds, string $checkIn, string $checkOut): array
+    {
+        $rules = $this->restrictions->rules($property, $checkIn, $checkOut);
+
+        if ($rules->isEmpty()) {
+            return [];
+        }
+
+        $names = DB::table('room_types')->where('property_id', $property->getKey())->whereIn('id', $roomTypeIds)->orderBy('id')->pluck('room_type_name', 'id');
+        $broken = [];
+
+        foreach ($names as $id => $name) {
+            $rows = $this->restrictions->broken($rules, (int) $id, null, $checkIn, $checkOut);
+
+            if ($rows !== []) {
+                $broken[(int) $id] = array_map(fn (array $row): array => [...$row, 'message' => "{$name}: {$row['message']}"], $rows);
+            }
+        }
+
+        return $broken;
+    }
+
+    /**
+     * Keeps the reason on each room of the group whose room type was restricted.
+     *
+     * @param  array<int, list<array{rule_id: int, rule: string, type: string, date: string, message: string}>>  $broken
+     */
+    private function recordOverride(Property $property, int $groupId, array $broken, string $reason, ?User $user): void
+    {
+        $rooms = DB::table('reservations')->where('group_booking_id', $groupId)->whereIn('room_type_id', array_keys($broken))->orderBy('id')->get(['id', 'room_type_id']);
+
+        $this->restrictionOverride->recordMany(
+            $property,
+            $rooms->mapWithKeys(fn (object $room): array => [(int) $room->id => $broken[(int) $room->room_type_id]])->all(),
+            $reason,
+            $user,
+        );
     }
 
     private function findGroup(Property $property, int $group): object
@@ -694,14 +840,6 @@ class GroupBookingController extends Controller
         abort_if($record === null, Response::HTTP_NOT_FOUND);
 
         return $record;
-    }
-
-    /**
-     * Rooms of this type that are not out of order and not taken by a stay that overlaps the dates.
-     */
-    private function freeRoomCount(Property $property, int $roomTypeId, string $checkIn, string $checkOut): int
-    {
-        return $this->availability->freeRooms($property, $roomTypeId, $checkIn, $checkOut);
     }
 
     /**

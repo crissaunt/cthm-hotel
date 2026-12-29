@@ -183,3 +183,14 @@ it('is forbidden without front desk access', function () {
 
     $this->getJson(wlUrl())->assertForbidden();
 });
+
+it('refuses to book a waitlist entry once its arrival date has passed', function () {
+    $late = wlStay(['status' => 'Waitlist', 'check_in_date' => '2026-12-09', 'check_out_date' => '2026-12-12']);
+    $today = wlStay(['status' => 'Waitlist']);
+    Sanctum::actingAs($this->desk);
+
+    $this->postJson(wlUrl("/{$late}/book"))->assertUnprocessable()->assertJsonValidationErrors('check_in_date');
+    $this->postJson(wlUrl("/{$today}/book"))->assertOk();
+
+    expect(DB::table('reservations')->where('id', $late)->value('status'))->toBe('Waitlist');
+});

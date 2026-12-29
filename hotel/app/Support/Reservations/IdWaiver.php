@@ -55,10 +55,9 @@ final class IdWaiver
             ]);
         }
 
-        foreach ($missing as $stay) {
-            $this->history->record($property, (int) $stay->id, self::ACTION, null, null, ['reason' => $reason, 'note' => $mainGuest ? null : self::OTHERS, 'user_id' => $userId]);
-            $this->audit->record('reservation.id_waived', null, ['code' => $stay->code, 'reason' => $reason], $property);
-        }
+        $details = ['reason' => $reason, 'note' => $mainGuest ? null : self::OTHERS, 'user_id' => $userId];
+        $this->history->recordMany($property, self::ACTION, $missing->mapWithKeys(fn (object $stay): array => [(int) $stay->id => $details])->all());
+        $this->audit->recordMany('reservation.id_waived', $missing->map(fn (object $stay): array => ['code' => $stay->code, 'reason' => $reason])->values()->all(), $property);
     }
 
     /**

@@ -7,6 +7,7 @@ use App\Models\Property;
 use App\Support\Audit\AuditLogger;
 use App\Support\BusinessDate;
 use App\Support\RoomOccupancy;
+use App\Support\RoomSchedule;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -42,8 +43,12 @@ class RoomTransferController extends Controller
             ->orderBy('room_number')
             ->get(['id', 'room_number', 'housekeeping_status']);
 
+        $until = (string) $record->check_out_date;
+        $businessDate = $this->businessDate->current($property)->toDateString();
+        $schedule = RoomSchedule::load($rooms->pluck('id'), $from, $until);
+
         $free = $rooms
-            ->filter(fn (object $room): bool => RoomOccupancy::isFree((int) $room->id, $from, (string) $record->check_out_date, (int) $record->id, $this->businessDate->current($property)->toDateString()))
+            ->filter(fn (object $room): bool => $schedule->isFree((int) $room->id, $from, $until, (int) $record->id, $businessDate))
             ->map(fn (object $room): array => [
                 'id' => (int) $room->id,
                 'number' => (string) $room->room_number,

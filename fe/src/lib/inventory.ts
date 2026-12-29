@@ -15,7 +15,8 @@ export interface InventoryRateRow {
   name: string
   code: string | null
   is_default: boolean
-  nights: { date: string; rate: number; season: string | null }[]
+  /** `closed` is stop-sell for this plan; `restrictions` is every rule on the date, in words. Missing from the tutorial's example answers. */
+  nights: { date: string; rate: number; season: string | null; closed?: boolean; restrictions?: string[] }[]
 }
 
 export interface InventoryRoomType {

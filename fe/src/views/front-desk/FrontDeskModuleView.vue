@@ -8,7 +8,7 @@ const label = computed(() => String(route.meta.label ?? 'Front desk'))
 </script>
 
 <template>
-  <section class="rounded-sm border border-dashed border-brand-line p-10 text-center">
+  <section class="rounded-xl border border-dashed border-brand-line p-10 text-center">
     <span class="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-brand-soft text-brand">
       <Icon name="clipboard-list" />
     </span>

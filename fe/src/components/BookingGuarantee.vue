@@ -44,11 +44,11 @@ async function save() {
 }
 
 const inputClass =
-  'mt-1 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30'
+  'mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30'
 </script>
 
 <template>
-  <section class="rounded-sm bg-white p-4 text-sm ring-1 ring-brand-line">
+  <section class="rounded-xl bg-white p-4 text-sm ring-1 ring-brand-line">
     <div class="flex items-center justify-between gap-3">
       <h3 class="font-semibold text-ink">Guarantee</h3>
       <button v-if="editable && can('reservations.amend') && !open" type="button" class="text-sm text-brand hover:underline" @click="open = true">
@@ -76,11 +76,11 @@ const inputClass =
       <p class="text-xs text-muted sm:col-span-2">Never enter a card number. Use the authorisation code or the letter's reference.</p>
       <p v-if="error" class="text-xs text-red-700 sm:col-span-2">{{ error }}</p>
       <div class="flex justify-end gap-2 sm:col-span-2">
-        <button type="button" class="rounded-xs bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line" @click="open = false">Cancel</button>
+        <button type="button" class="rounded-lg bg-white px-3 py-1.5 text-sm text-ink ring-1 ring-brand-line" @click="open = false">Cancel</button>
         <button
           type="submit"
           :disabled="saving || form.reference.trim().length < 3"
-          class="rounded-xs bg-brand px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50"
+          class="rounded-lg bg-brand px-3 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:opacity-50"
         >
           {{ saving ? 'Saving…' : 'Save' }}
         </button>

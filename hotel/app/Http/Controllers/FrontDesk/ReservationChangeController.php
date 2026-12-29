@@ -7,6 +7,7 @@ use App\Models\Property;
 use App\Support\Reservations\Amendments;
 use App\Support\Reservations\Cancellations;
 use App\Support\Reservations\NoShows;
+use App\Support\Reservations\RestrictionOverride;
 use App\Support\Reservations\Unconfirmed;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -50,6 +51,7 @@ class ReservationChangeController extends Controller
             'requested_by' => ['required', 'string', 'max:255'],
             'channel' => ['required', 'string', Rule::in(Cancellations::CHANNELS)],
             'idempotency_key' => ['nullable', 'string', 'max:100'],
+            'restriction_override_reason' => RestrictionOverride::RULES,
         ], ['note.required' => 'Say why the booking is changed.']);
 
         $outcome = $this->amendments->amend($property, $reservation, $changes, [

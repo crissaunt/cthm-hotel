@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Property;
 use App\Support\BusinessDate;
 use App\Support\Pricing\RateEngine;
+use App\Support\Pricing\RateRestrictions;
 use App\Support\RoomAvailability;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
@@ -16,7 +17,7 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * The inventory grid: for each room type and each night, how many rooms are sold, blocked, still to be given a
- * room number and left to sell, with the nightly price of each rate plan. The Booking Calendar shows it whole;
+ * room number and left to sell, with the nightly price of each rate plan and the rate restrictions on it. The Booking Calendar shows it whole;
  * the Room Plan uses its price and unassigned rows.
  *
  * It counts the way RoomAvailability does, so the grid and the booking check agree: rooms that are out of order are
@@ -38,6 +39,7 @@ class InventoryController extends Controller
     public function __construct(
         private readonly BusinessDate $businessDate,
         private readonly RateEngine $rates,
+        private readonly RateRestrictions $restrictions,
     ) {}
 
     public function show(Request $request, Property $property): JsonResponse
@@ -64,7 +66,7 @@ class InventoryController extends Controller
         $roomTypes = DB::table('room_types')
             ->where('property_id', $property->getKey())
             ->orderBy('room_type_name')
-            ->get(['id', 'room_type_name', 'base_price']);
+            ->get(['id', 'room_type_name', 'base_price', 'single_occupancy_price', 'base_occupancy', 'adults_capacity']);
 
         $rooms = DB::table('rooms')
             ->where('property_id', $property->getKey())
@@ -113,7 +115,8 @@ class InventoryController extends Controller
             ->orderBy('rate_plan_name')
             ->get(['id', 'rate_plan_name', 'code', 'is_default', 'modifier_type', 'modifier_value']);
 
-        $rates = $this->rates->nightlyRates($property, $start, $end, $plans);
+        $rates = $this->rates->nightlyRates($property, $start, $end, $roomTypes, $plans);
+        $rules = $this->restrictions->rules($property, $start, $end);
 
         $totals = array_fill_keys($dates, ['rooms' => 0, 'sold' => 0, 'blocked' => 0, 'unassigned' => 0]);
         $types = [];
@@ -153,7 +156,7 @@ class InventoryController extends Controller
                 'rooms' => $inventory,
                 'out_of_order' => $outOfOrder,
                 'nights' => $nights,
-                'rates' => $this->rateRows($plans, $rates[$typeId] ?? []),
+                'rates' => $this->rateRows($plans, $rates[$typeId] ?? [], $rules, $typeId),
             ];
         }
 
@@ -178,20 +181,27 @@ class InventoryController extends Controller
 
     /**
      * One row of nightly prices per open nightly rate plan, default first. With no plans, one row at the base price.
+     * Each night says whether that plan is closed for sale, and lists the rules on it in words.
      *
      * @param  Collection<int, object>  $plans
      * @param  array<int, list<array{date: string, rate: float, season: string|null}>>  $rates  one room type's nights, by plan id
-     * @return list<array{plan_id: int|null, name: string, code: string|null, is_default: bool, nights: list<array{date: string, rate: float, season: string|null}>}>
+     * @param  Collection<int, object>  $rules
+     * @return list<array{plan_id: int|null, name: string, code: string|null, is_default: bool, nights: list<array{date: string, rate: float, season: string|null, closed: bool, restrictions: list<string>}>}>
      */
-    private function rateRows(Collection $plans, array $rates): array
+    private function rateRows(Collection $plans, array $rates, Collection $rules, int $typeId): array
     {
+        $nights = fn (?int $planId): array => array_map(
+            fn (array $night): array => [...$night, ...$this->restrictions->onDate($rules, $typeId, $planId, $night['date'])],
+            $rates[$planId ?? 0] ?? [],
+        );
+
         if ($plans->isEmpty()) {
             return [[
                 'plan_id' => null,
                 'name' => 'Base rate',
                 'code' => null,
                 'is_default' => true,
-                'nights' => $rates[0] ?? [],
+                'nights' => $nights(null),
             ]];
         }
 
@@ -200,7 +210,7 @@ class InventoryController extends Controller
             'name' => (string) $plan->rate_plan_name,
             'code' => $plan->code,
             'is_default' => (bool) $plan->is_default,
-            'nights' => $rates[(int) $plan->id] ?? [],
+            'nights' => $nights((int) $plan->id),
         ])->values()->all();
     }
 }

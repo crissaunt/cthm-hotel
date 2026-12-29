@@ -29,13 +29,7 @@ class PropertyController extends Controller
         /** @var User $user */
         $user = $request->user();
 
-        $query = Property::query()->orderBy('property_name');
-
-        if (! $user->hasPermission('properties.access_all')) {
-            $query->whereIn('id', $user->properties()->select('properties.id'));
-        }
-
-        return PropertyResource::collection($query->paginate(15));
+        return PropertyResource::collection(Property::visibleTo($user)->paginate());
     }
 
     public function store(PropertyRequest $request): JsonResponse

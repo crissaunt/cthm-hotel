@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api, errorMessage } from '@/lib/api'
 import { clockTime, BOOKING_FILE_LABELS, dateTime, formatMoney, isUnconfirmed, shortDate, type Instruction, type ReservationDetail } from '@/lib/reservation-detail'
@@ -15,6 +15,7 @@ import CancelBookingDialog from '@/components/CancelBookingDialog.vue'
 import ReservationHistory from '@/components/ReservationHistory.vue'
 import AmendBookingDialog from '@/components/AmendBookingDialog.vue'
 import BookingGuarantee from '@/components/BookingGuarantee.vue'
+import PageTutorialButton from '@/components/PageTutorialButton.vue'
 import { can } from '@/lib/session'
 
 type Detail = ReservationDetail
@@ -30,6 +31,9 @@ const requestsReviewed = ref(false)
 const requestsGuaranteed = ref(false)
 const saving = ref(false)
 const checkInOpen = ref(false)
+// Before arrival no room night is on the bill, so the billing figures come from the booked price of the whole stay.
+const notArrived = computed(() => detail.value !== null && (detail.value.status === 'Confirmed' || isUnconfirmed(detail.value.status)))
+const leftToPay = computed(() => detail.value?.payer.expected.guest ?? 0)
 const transferOpen = ref(false)
 const checkOutOpen = ref(false)
 const registrationOpen = ref(false)
@@ -40,7 +44,14 @@ const historyKey = ref(0)
 
 // Focus stays in the panel, also after a dialog on top of it closes, so Esc keeps working.
 const panelEl = ref<HTMLElement | null>(null)
-onMounted(() => panelEl.value?.focus())
+// The panel stays mounted while closed, so it takes focus each time a booking opens. Escape needs that to close it.
+watch(
+  () => props.reservationId,
+  (id) => {
+    if (id !== null) nextTick(() => panelEl.value?.focus())
+  },
+  { immediate: true },
+)
 watch([registrationOpen, transferOpen, checkInOpen, checkOutOpen, confirmationOpen, cancelOpen, amendOpen], (open) => {
   if (!open.some(Boolean)) nextTick(() => panelEl.value?.focus())
 })
@@ -50,7 +61,7 @@ const instructionDepartment = ref(instructionDepartments[0])
 const instructionText = ref('')
 
 const disabledButton =
-  'rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50'
+  'rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line disabled:cursor-not-allowed disabled:opacity-50'
 
 function money(amount: number): string {
   return formatMoney(amount, props.currency)
@@ -207,7 +218,7 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
     <!-- A click outside does not close the panel, so a stray click cannot lose what was typed. -->
     <div class="fixed inset-0 z-30 bg-ink/40" aria-hidden="true" />
 
-    <aside
+    <aside data-tour="fd.detail"
       ref="panelEl"
       tabindex="-1"
       class="fixed inset-y-0 right-0 z-40 flex w-full max-w-5xl flex-col bg-white shadow-xl outline-none"
@@ -218,10 +229,11 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
     >
       <header class="flex items-center justify-between gap-4 border-b border-brand-line px-6 py-4">
         <h2 id="reservation-detail-title" class="text-lg font-semibold text-ink">{{ detail?.ref ?? 'Reservation' }}</h2>
-        <button
+        <PageTutorialButton lesson="fd-booking-details" label="Panel tutorial" class="ml-auto" />
+        <button data-tour="fd.detail.close"
           type="button"
           aria-label="Close"
-          class="flex h-9 w-9 items-center justify-center rounded-xs text-muted hover:bg-gray-200 hover:text-ink"
+          class="flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-gray-100 hover:text-ink"
           @click="emit('close')"
         >
           <Icon name="xmark" />
@@ -229,18 +241,25 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
       </header>
 
       <div class="flex-1 space-y-4 overflow-y-auto p-6">
-        <Alert :message="error" />
+        <Alert class="rounded-lg!" :message="error" />
         <p v-if="loading && !detail" class="text-sm text-muted">Loading reservation…</p>
 
         <template v-if="detail">
-          <div class="flex flex-wrap items-center gap-2 text-sm">
+          <div data-tour="fd.detail.chips" class="flex flex-wrap items-center gap-2 text-sm">
             <span class="rounded-full bg-brand-soft px-3 py-1 text-brand">{{ detail.guest.name }}</span>
             <span v-if="detail.folio" class="rounded-full bg-gray-100 px-3 py-1 text-ink">
-              Guest folio {{ money(detail.folio.balance) }}
+              <template v-if="notArrived">{{ leftToPay < 0 ? 'Paid too much' : 'Left to pay' }} {{ money(Math.abs(leftToPay)) }}</template>
+              <template v-else>Guest folio {{ money(detail.folio.balance) }}</template>
             </span>
             <span
               class="rounded-full px-3 py-1 ring-1"
-              :class="isUnconfirmed(detail.status) ? 'bg-amber-50 text-amber-900 ring-amber-300' : 'bg-emerald-50 text-emerald-800 ring-emerald-200'"
+              :class="isUnconfirmed(detail.status)
+                ? 'bg-amber-50 text-amber-900 ring-amber-300'
+                : detail.status === 'Checked In'
+                  ? 'bg-green-50 text-green-800 ring-green-200'
+                  : detail.status === 'Confirmed'
+                    ? 'bg-sky-50 text-sky-800 ring-sky-200'
+                    : 'bg-gray-50 text-gray-700 ring-gray-200'"
             >
               {{ detail.status }}
             </span>
@@ -250,13 +269,13 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
             <span class="rounded-full bg-gray-100 px-3 py-1 text-muted ring-1 ring-brand-line">{{ detail.source }}</span>
           </div>
 
-          <p v-if="isUnconfirmed(detail.status)" class="rounded-sm bg-amber-50 p-4 text-sm text-amber-900 ring-1 ring-amber-300">
+          <p data-tour="fd.detail.unconfirmed" v-if="isUnconfirmed(detail.status)" class="rounded-xl bg-amber-50 p-4 text-sm text-amber-900 ring-1 ring-amber-300">
             This booking holds a room but is not confirmed. Confirm it before giving it a room number or checking the guest in.
             <template v-if="detail.payment.advance <= 0"> No advance payment is recorded yet.</template>
           </p>
 
           <!-- Billing -->
-          <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+          <section data-tour="fd.detail.billing" class="rounded-xl bg-white p-4 ring-1 ring-brand-line">
             <div class="flex items-center justify-between">
               <h3 class="text-sm font-semibold text-ink">Billing</h3>
               <RouterLink
@@ -267,7 +286,24 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
                 Open folio →
               </RouterLink>
             </div>
-            <dl v-if="detail.folio" class="mt-3 grid grid-cols-3 gap-4 text-sm">
+            <template v-if="detail.folio && notArrived">
+              <dl class="mt-3 grid grid-cols-3 gap-4 text-sm">
+                <div>
+                  <dt class="text-xs text-muted">Stay total</dt>
+                  <dd class="font-semibold text-ink">{{ money(detail.payer.expected.stay) }}</dd>
+                </div>
+                <div>
+                  <dt class="text-xs text-muted">Paid</dt>
+                  <dd class="font-semibold text-emerald-700">{{ money(detail.payer.expected.paid) }}</dd>
+                </div>
+                <div>
+                  <dt class="text-xs text-muted">{{ leftToPay < 0 ? 'Paid too much' : 'Guest left to pay' }}</dt>
+                  <dd class="font-semibold" :class="leftToPay > 0 ? 'text-amber-700' : 'text-ink'">{{ money(Math.abs(leftToPay)) }}</dd>
+                </div>
+              </dl>
+              <p class="mt-2 text-xs text-muted">Room nights go on the bill at each End of Day.</p>
+            </template>
+            <dl v-else-if="detail.folio" class="mt-3 grid grid-cols-3 gap-4 text-sm">
               <div>
                 <dt class="text-xs text-muted">Total</dt>
                 <dd class="font-semibold text-ink">{{ money(detail.folio.total) }}</dd>
@@ -290,7 +326,7 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
             </p>
           </section>
 
-          <BookingGuarantee
+          <BookingGuarantee data-tour="fd.detail.guarantee"
             v-if="propertyId !== null && ['Requested', 'Held', 'Pending Payment', 'Confirmed'].includes(detail.status)"
             :property-id="propertyId"
             :reservation-id="detail.id"
@@ -299,10 +335,10 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
             :editable="true"
             @saved="historyKey++; fetchDetail()"
           />
-          <ReservationHistory v-if="propertyId !== null" :property-id="propertyId" :reservation-id="detail.id" :refresh-key="historyKey" />
+          <ReservationHistory data-tour="fd.detail.history" v-if="propertyId !== null" :property-id="propertyId" :reservation-id="detail.id" :refresh-key="historyKey" />
 
           <!-- Security deposit -->
-          <DepositPanel
+          <DepositPanel data-tour="fd.detail.deposit"
             v-if="propertyId !== null"
             :property-id="propertyId"
             :reservation-id="detail.id"
@@ -315,7 +351,7 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
 
           <div class="grid gap-4 sm:grid-cols-2">
             <!-- Stay -->
-            <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+            <section data-tour="fd.detail.stay" class="rounded-xl bg-white p-4 ring-1 ring-brand-line">
               <h3 class="text-sm font-semibold text-ink">Stay</h3>
               <dl class="mt-3 grid grid-cols-2 gap-3 text-sm">
                 <div>
@@ -342,7 +378,7 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
             </section>
 
             <!-- Room and guest -->
-            <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+            <section data-tour="fd.detail.room" class="rounded-xl bg-white p-4 ring-1 ring-brand-line">
               <h3 class="text-sm font-semibold text-ink">Room</h3>
               <p class="mt-3 text-sm text-ink">{{ detail.room.type }}</p>
               <p class="text-sm text-muted">{{ detail.room.number ? `Room ${detail.room.number}` : 'Not assigned yet' }}</p>
@@ -357,14 +393,14 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
           </div>
 
           <!-- Special requests -->
-          <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+          <section data-tour="fd.detail.requests" class="rounded-xl bg-white p-4 ring-1 ring-brand-line">
             <h3 class="text-sm font-semibold text-ink">Special requests</h3>
-            <textarea
+            <textarea data-tour="fd.detail.requests-text"
               v-model="requests"
               rows="3"
               maxlength="2000"
               placeholder="Late check-in, high floor, allergies…"
-              class="mt-3 w-full rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+              class="mt-3 w-full rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
             />
             <div class="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-sm text-ink">
               <label class="flex items-center gap-2">
@@ -378,10 +414,10 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
             </div>
             <p v-if="!requestsReviewed && detail.special_requests" class="mt-2 text-xs text-amber-700">Not reviewed yet.</p>
             <div class="mt-2 flex justify-end">
-              <button
+              <button data-tour="fd.detail.requests-save"
                 type="button"
                 :disabled="saving || !requestsChanged"
-                class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
                 @click="saveRequests"
               >
                 {{ saving ? 'Saving…' : 'Save requests' }}
@@ -390,7 +426,7 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
           </section>
 
           <!-- Identity -->
-          <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+          <section data-tour="fd.detail.identity" class="rounded-xl bg-white p-4 ring-1 ring-brand-line">
             <div class="flex items-center justify-between">
               <h3 class="text-sm font-semibold text-ink">Identity</h3>
               <span
@@ -411,7 +447,7 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
           </section>
 
           <!-- Room charges -->
-          <section v-if="['Confirmed', 'Checked In'].includes(detail.status)" class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+          <section data-tour="fd.detail.charges" v-if="['Confirmed', 'Checked In'].includes(detail.status)" class="rounded-xl bg-white p-4 ring-1 ring-brand-line">
             <div class="flex items-center justify-between gap-4">
               <div>
                 <h3 class="text-sm font-semibold text-ink">Charges to the room</h3>
@@ -426,7 +462,7 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
           </section>
 
           <!-- Instructions -->
-          <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+          <section data-tour="fd.detail.instructions" class="rounded-xl bg-white p-4 ring-1 ring-brand-line">
             <h3 class="text-sm font-semibold text-ink">Instructions</h3>
             <ul v-if="detail.instructions.length" class="mt-3 divide-y divide-brand-line text-sm">
               <li v-for="item in detail.instructions" :key="item.id" class="py-2">
@@ -443,21 +479,21 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
               <select
                 v-model="instructionDepartment"
                 aria-label="Department"
-                class="rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line"
+                class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line"
               >
                 <option v-for="department in instructionDepartments" :key="department" :value="department">{{ department }}</option>
               </select>
-              <input
+              <input data-tour="fd.detail.instruction-text"
                 v-model="instructionText"
                 type="text"
                 maxlength="500"
                 placeholder="Add an instruction…"
-                class="min-w-0 flex-1 rounded-xs bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line"
+                class="min-w-0 flex-1 rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line"
               />
               <button
                 type="submit"
                 :disabled="savingInstruction || instructionText.trim() === ''"
-                class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {{ savingInstruction ? 'Adding…' : 'Add' }}
               </button>
@@ -465,7 +501,7 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
           </section>
 
           <!-- Booking file: what is on record for this booking. An incomplete file never blocks a stay. -->
-          <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+          <section data-tour="fd.detail.file" class="rounded-xl bg-white p-4 ring-1 ring-brand-line">
             <div class="flex items-center justify-between">
               <h3 class="text-sm font-semibold text-ink">Booking file</h3>
               <span
@@ -500,7 +536,7 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
           </section>
 
           <!-- Registration card -->
-          <section class="rounded-sm bg-white p-4 ring-1 ring-brand-line">
+          <section data-tour="fd.detail.card" class="rounded-xl bg-white p-4 ring-1 ring-brand-line">
             <div class="flex items-center justify-between">
               <h3 class="text-sm font-semibold text-ink">Registration card</h3>
               <button type="button" :class="disabledButton" @click="registrationOpen = true">Print</button>
@@ -510,7 +546,7 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
       </div>
 
       <footer class="flex items-center justify-between gap-3 border-t border-brand-line px-6 py-4">
-        <button
+        <button data-tour="fd.detail.change-room"
           v-if="detail?.status === 'Checked In'"
           type="button"
           class="inline-flex items-center gap-2 text-sm text-brand hover:underline"
@@ -521,7 +557,7 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
         <span v-else />
 
         <div class="flex items-center gap-2">
-          <button
+          <button data-tour="fd.detail.amend"
             v-if="detail && can('reservations.amend') && ['Requested', 'Held', 'Pending Payment', 'Confirmed', 'Checked In'].includes(detail.status)"
             type="button"
             :class="disabledButton"
@@ -529,37 +565,39 @@ watch(() => [props.propertyId, props.reservationId] as const, load, { immediate:
           >
             Change booking
           </button>
-          <button
+          <button data-tour="fd.detail.cancel"
             v-if="detail && can('reservations.cancel') && ['Inquiry', 'Quoted', 'Requested', 'Held', 'Pending Payment', 'Confirmed'].includes(detail.status)"
             type="button"
-            class="rounded-xs bg-white px-3 py-2 text-sm text-red-700 ring-1 ring-red-200 hover:bg-red-50"
+            class="rounded-lg bg-white px-3 py-2 text-sm text-red-700 ring-1 ring-red-200 hover:bg-red-50"
             @click="cancelOpen = true"
           >
             Cancel booking
           </button>
-          <button type="button" :class="disabledButton" :disabled="!detail" @click="confirmationOpen = true">Booking confirmation</button>
+          <button data-tour="fd.detail.confirmation" type="button" :class="disabledButton" :disabled="!detail" @click="confirmationOpen = true">Booking confirmation</button>
           <button type="button" :class="disabledButton" :disabled="!detail" @click="registrationOpen = true">Registration card</button>
-          <button
+          <button data-tour="fd.detail.confirm"
             v-if="detail && isUnconfirmed(detail.status) && can('reservations.amend')"
             type="button"
             :disabled="confirming"
-            class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+            class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
             @click="confirmBooking"
           >
             {{ confirming ? 'Confirming…' : 'Confirm booking' }}
           </button>
-          <button
+          <button data-tour="fd.detail.check-in"
             v-if="detail?.status === 'Confirmed'"
             type="button"
-            class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="detail.stay.arrives_later"
+            :title="detail.stay.arrives_later ? 'Check-in opens on the arrival date' : undefined"
+            class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
             @click="checkInOpen = true"
           >
             Check in
           </button>
-          <button
+          <button data-tour="fd.detail.check-out"
             v-if="detail?.status === 'Checked In'"
             type="button"
-            class="rounded-xs bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+            class="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
             @click="checkOutOpen = true"
           >
             Check out

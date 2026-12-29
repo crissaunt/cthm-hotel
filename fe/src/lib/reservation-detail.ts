@@ -32,10 +32,19 @@ export interface ReservationDetail {
   booking_type: string
   guest: { name: string; phone: string | null; email: string | null; vip_level: string | null; stays: number }
   /** capacity counts everyone in the room, the main guest included. Null when the room type has no limit set. */
-  room: { type: string; number: string | null; housekeeping: string | null; capacity: number | null }
+  room: {
+    type: string
+    number: string | null
+    housekeeping: string | null
+    capacity: number | null
+    /** Another guest is still checked in to the assigned room. */
+    occupied?: boolean
+  }
   stay: {
     arrival: string
     departure: string
+    /** The arrival is after the hotel's business date, so check-in is not open yet. */
+    arrives_later?: boolean
     nights: number
     adults: number
     children: number
@@ -182,9 +191,9 @@ export function formatMoney(amount: number, currency: string): string {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(amount)
 }
 
-/** A server timestamp (UTC, with or without a zone) in the reader's own time. */
-export function dateTime(value: string): string {
-  return new Date(value.replace(' ', 'T') + (value.endsWith('Z') ? '' : 'Z')).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', hour12: true })
+/** A server timestamp (UTC, with or without a zone) in the reader's own time, or in the hotel's when its time zone is given. */
+export function dateTime(value: string, timeZone?: string): string {
+  return new Date(value.replace(' ', 'T') + (value.endsWith('Z') ? '' : 'Z')).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', hour12: true, timeZone })
 }
 
 /** A stored time of day such as 15:30 or 15:30:00, as staff read it: 3:30 PM. */

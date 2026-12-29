@@ -2,7 +2,6 @@
 
 namespace App\Support;
 
-use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -12,35 +11,16 @@ use Illuminate\Support\Facades\DB;
  */
 final class RoomOccupancy
 {
-    private const NOT_LIVE = ['Cancelled', 'Checked Out', 'No Show'];
+    public const NOT_LIVE = ['Cancelled', 'Checked Out', 'No Show'];
 
     /**
      * True when no live stay in the room overlaps the nights from $checkIn to $checkOut, ignoring one reservation.
      * A stay that starts on or before the business date also needs the room's current guest to have left.
+     * To check several rooms or stays, load one RoomSchedule and ask that instead.
      */
     public static function isFree(int $roomId, string $checkIn, string $checkOut, int $exceptReservationId, string $businessDate): bool
     {
-        // A block covers its first and last night, both included, so it overlaps a stay that starts on its last night.
-        $blocked = DB::table('room_blocks')
-            ->where('room_id', $roomId)
-            ->where('block_status', 'Active')
-            ->where('from_date', '<', $checkOut)
-            ->where('to_date', '>=', $checkIn)
-            ->exists();
-
-        if ($blocked) {
-            return false;
-        }
-
-        return ! DB::table('reservations')
-            ->where('room_id', $roomId)
-            ->where('id', '!=', $exceptReservationId)
-            ->whereNotIn('status', self::NOT_LIVE)
-            ->where('check_in_date', '<', $checkOut)
-            ->where(fn (Builder $overlap) => $overlap
-                ->where('check_out_date', '>', $checkIn)
-                ->when($checkIn <= $businessDate, fn (Builder $now) => $now->orWhere('status', 'Checked In')))
-            ->exists();
+        return RoomSchedule::load([$roomId], $checkIn, $checkOut)->isFree($roomId, $checkIn, $checkOut, $exceptReservationId, $businessDate);
     }
 
     /**

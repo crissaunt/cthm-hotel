@@ -205,6 +205,7 @@ onMounted(load)
             { to: 'rooms', label: 'Rooms' },
             { to: 'rate_plans', label: 'Rate plans' },
             { to: 'seasons', label: 'Rate seasons' },
+            { to: 'rate_restrictions', label: 'Rate restrictions' },
             { to: 'payment_methods', label: 'Payment methods' },
             { to: 'cancellation_tiers', label: 'Cancellation policies' },
           ]"

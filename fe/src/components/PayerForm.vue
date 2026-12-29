@@ -120,14 +120,14 @@ defineExpose({ dirty, save })
 
 <template>
   <div class="space-y-4 text-sm">
-    <Alert :message="error" />
-    <p v-if="payer.suggested && !payer.suggested.can_be_billed" class="rounded-xs bg-amber-50 p-3 text-amber-800">
+    <Alert class="rounded-lg!" :message="error" />
+    <p v-if="payer.suggested && !payer.suggested.can_be_billed" class="rounded-lg bg-amber-50 p-3 text-amber-800">
       This booking names {{ payer.suggested.name }}, but that account is not approved for billing.
     </p>
 
     <fieldset class="space-y-2" :disabled="saving || !canSave">
       <legend class="sr-only">Who pays</legend>
-      <div v-for="option in options" :key="option.kind" class="rounded-sm bg-white p-3 ring-1" :class="kind === option.kind ? 'ring-brand' : 'ring-brand-line'">
+      <div v-for="option in options" :key="option.kind" class="rounded-xl bg-white p-3 ring-1" :class="kind === option.kind ? 'ring-brand' : 'ring-brand-line'">
         <label class="flex cursor-pointer items-start gap-3">
           <input type="radio" name="payer" :value="option.kind" :checked="kind === option.kind" class="mt-1 accent-brand" @change="choose(option.kind)" />
           <span>
@@ -139,7 +139,7 @@ defineExpose({ dirty, save })
         <div v-if="kind === option.kind && option.kind !== 'guest'" class="mt-3 grid gap-3 pl-7 sm:grid-cols-2">
           <label class="block font-medium text-ink">
             {{ option.kind === 'company' ? 'Company' : 'Travel agent or OTA' }}
-            <select v-model="accountId" class="mt-1 w-full rounded-xs bg-white px-3 py-2 font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30">
+            <select v-model="accountId" class="mt-1 w-full rounded-lg bg-white px-3 py-2 font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30">
               <option :value="null">{{ loading ? 'Loading…' : 'Choose one' }}</option>
               <option v-if="currentName" :value="accountId">{{ currentName }}</option>
               <option v-for="account in choices" :key="account.id" :value="account.id" :disabled="!account.can_be_billed">
@@ -149,7 +149,7 @@ defineExpose({ dirty, save })
           </label>
           <label class="block font-medium text-ink">
             PO or voucher number (optional)
-            <input v-model="reference" maxlength="255" class="mt-1 w-full rounded-xs bg-white px-3 py-2 font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
+            <input v-model="reference" maxlength="255" class="mt-1 w-full rounded-lg bg-white px-3 py-2 font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
           </label>
           <p v-if="noneApproved" class="text-muted sm:col-span-2">
             No account here is approved for billing yet. Add or approve one on
@@ -159,7 +159,7 @@ defineExpose({ dirty, save })
       </div>
     </fieldset>
 
-    <dl v-if="!hideExpected" class="grid grid-cols-2 gap-4 rounded-sm bg-white p-4 ring-1 ring-brand-line sm:grid-cols-4">
+    <dl v-if="!hideExpected" class="grid grid-cols-2 gap-4 rounded-xl bg-white p-4 ring-1 ring-brand-line sm:grid-cols-4">
       <div>
         <dt class="text-xs text-muted">Expected stay cost</dt>
         <dd class="font-semibold text-ink">{{ money(payer.expected.stay) }}</dd>
@@ -185,7 +185,7 @@ defineExpose({ dirty, save })
       v-if="canSave"
       type="button"
       :disabled="saving || !dirty || !ready"
-      class="rounded-xs bg-brand px-4 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+      class="rounded-lg bg-brand px-4 py-2 font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
       @click="saveAndTell"
     >
       {{ saving ? (hold ? 'Checking…' : 'Saving…') : hold ? 'Add to check-out' : 'Save who pays' }}

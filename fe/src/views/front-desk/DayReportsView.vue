@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageTutorialButton from '@/components/PageTutorialButton.vue'
 import { onMounted, ref, watch } from 'vue'
 import { errorMessage } from '@/lib/api'
 import { newestLoad, readPage } from '@/lib/page-data'
@@ -78,28 +79,31 @@ onMounted(load)
   <section class="space-y-6">
     <header class="flex flex-wrap items-end justify-between gap-4">
       <div>
-        <h1 class="text-lg font-semibold text-ink">Reports</h1>
+        <div class="flex flex-wrap items-center gap-3">
+          <h1 class="text-2xl font-semibold tracking-tight text-ink">Reports</h1>
+          <PageTutorialButton lesson="fd-reports" />
+        </div>
         <p class="mt-1 text-sm text-muted">Day lists for the date you choose. The date starts at the business date.</p>
       </div>
       <label v-if="tab !== 'room-count'" class="block text-sm font-medium text-ink">
         Date
-        <input
+        <input data-tour="fd.rep.date"
           v-model="date"
           type="date"
           aria-label="Report date"
-          class="mt-1 block rounded-xs bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
+          class="mt-1 block rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
           @change="load"
         />
       </label>
     </header>
 
-    <nav aria-label="Reports" class="flex flex-wrap gap-2">
-      <button
+    <nav data-tour="fd.rep.tabs" aria-label="Reports" class="flex flex-wrap gap-2">
+      <button :data-tour="`fd.rep.tab.${item.key}`"
         v-for="item in tabs"
         :key="item.key"
         type="button"
-        class="rounded-xs px-3 py-2 text-sm ring-1 ring-brand-line"
-        :class="tab === item.key ? 'bg-brand text-white ring-brand' : 'bg-white text-ink hover:bg-gray-200'"
+        class="rounded-lg px-3 py-2 text-sm ring-1 ring-brand-line"
+        :class="tab === item.key ? 'bg-brand text-white ring-brand' : 'bg-white text-ink hover:bg-gray-100'"
         :aria-current="tab === item.key ? 'page' : undefined"
         @click="tab = item.key"
       >
@@ -107,45 +111,45 @@ onMounted(load)
       </button>
     </nav>
 
-    <Alert :message="error" />
+    <Alert class="rounded-lg!" :message="error" />
 
     <template v-if="tab === 'arrivals'">
-      <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-        <h2 class="text-sm font-semibold text-ink">Arrivals</h2>
+      <section class="rounded-xl bg-white p-5 ring-1 ring-brand-line">
+        <h2 class="text-lg font-semibold text-ink">Arrivals</h2>
         <div class="mt-4">
-          <DayReportTable :rows="arrivals" empty="No arrivals on this date." />
+          <DayReportTable data-tour="fd.rep.arrivals" :rows="arrivals" empty="No arrivals on this date." />
         </div>
       </section>
-      <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-        <h2 class="text-sm font-semibold text-ink">Departures</h2>
+      <section class="rounded-xl bg-white p-5 ring-1 ring-brand-line">
+        <h2 class="text-lg font-semibold text-ink">Departures</h2>
         <div class="mt-4">
-          <DayReportTable :rows="departures" empty="No departures on this date." />
+          <DayReportTable data-tour="fd.rep.departures" :rows="departures" empty="No departures on this date." />
         </div>
       </section>
     </template>
 
     <template v-else-if="tab === 'no-shows'">
-      <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-        <h2 class="text-sm font-semibold text-ink">No-shows</h2>
+      <section class="rounded-xl bg-white p-5 ring-1 ring-brand-line">
+        <h2 class="text-lg font-semibold text-ink">No-shows</h2>
         <p class="mt-1 text-sm text-muted">Bookings marked no-show for an arrival on this date.</p>
         <div class="mt-4">
-          <DayReportTable :rows="noShows" empty="No no-shows for this arrival date." />
+          <DayReportTable data-tour="fd.rep.noshows" :rows="noShows" empty="No no-shows for this arrival date." />
         </div>
       </section>
-      <section class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-        <h2 class="text-sm font-semibold text-ink">Cancellations</h2>
+      <section class="rounded-xl bg-white p-5 ring-1 ring-brand-line">
+        <h2 class="text-lg font-semibold text-ink">Cancellations</h2>
         <p class="mt-1 text-sm text-muted">Bookings cancelled on this date.</p>
         <div class="mt-4">
-          <DayReportTable :rows="cancellations" show-reason empty="No cancellations recorded on this date." />
+          <DayReportTable data-tour="fd.rep.cancellations" :rows="cancellations" show-reason empty="No cancellations recorded on this date." />
         </div>
       </section>
     </template>
 
-    <section v-else-if="tab === 'in-house'" class="rounded-sm bg-white p-6 ring-1 ring-brand-line">
-      <h2 class="text-sm font-semibold text-ink">Guests in the hotel</h2>
+    <section v-else-if="tab === 'in-house'" class="rounded-xl bg-white p-5 ring-1 ring-brand-line">
+      <h2 class="text-lg font-semibold text-ink">Guests in the hotel</h2>
       <p class="mt-1 text-sm text-muted">Guests who take a room on the night of this date.</p>
       <div class="mt-4">
-        <DayReportTable :rows="inHouse" empty="No guests in the hotel on this night." />
+        <DayReportTable data-tour="fd.rep.inhouse" :rows="inHouse" empty="No guests in the hotel on this night." />
       </div>
     </section>
 
