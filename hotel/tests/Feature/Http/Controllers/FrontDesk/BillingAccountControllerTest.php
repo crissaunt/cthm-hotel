@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Property;
+use App\Support\Cashbox;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Tests\Support\Access;
@@ -58,4 +59,68 @@ it('needs the folio permission to change accounts, and access to the hotel', fun
 
     $other = Property::create(Access::propertyPayload(['property_name' => 'Other', 'short_code' => 'OTH']));
     $this->getJson("/api/properties/{$other->id}/billing-accounts")->assertForbidden();
+});
+
+/** A company that owes this hotel the given amount for one stay. */
+function baCompanyOwing(float $amount): int
+{
+    $company = DB::table('corporate_accounts')->insertGetId(['company_name' => 'Acme Corp', 'credit_allowed' => true, 'created_at' => now(), 'updated_at' => now()]);
+    $account = DB::table('city_ledger_accounts')->insertGetId(['property_id' => test()->hotel->id, 'company_id' => $company, 'balance' => $amount, 'created_at' => now(), 'updated_at' => now()]);
+    DB::table('city_ledger_entries')->insert(['account_id' => $account, 'property_id' => test()->hotel->id, 'posting_date' => '2026-12-11', 'kind' => 'Invoice', 'debit' => $amount, 'credit' => 0, 'created_at' => now(), 'updated_at' => now()]);
+
+    return $company;
+}
+
+it('records what an account pays, up to what it owes, once per request', function () {
+    $url = "{$this->base}/company/".baCompanyOwing(8000).'/payments';
+    Sanctum::actingAs($this->desk);
+
+    $this->postJson($url, ['mode' => 'Cheque', 'amount' => 100])->assertJsonValidationErrors('reference');
+    $this->postJson($url, ['mode' => 'Cash', 'amount' => 8000.01])->assertJsonValidationErrors(['amount' => 'This account owes ₱8,000.00.']);
+
+    $body = ['mode' => 'Cheque', 'amount' => 5000, 'reference' => 'CH-1'];
+    $this->postJson($url, $body, ['Idempotency-Key' => 'pay-1'])->assertCreated()
+        ->assertJsonPath('data.owed', 3000)
+        ->assertJsonPath('data.entries.0.kind', 'Payment')
+        ->assertJsonPath('data.entries.0.mode', 'Cheque')
+        ->assertJsonPath('data.entries.0.amount', -5000);
+    $this->postJson($url, $body, ['Idempotency-Key' => 'pay-1'])->assertOk()->assertJsonPath('data.owed', 3000);
+
+    $this->postJson($url, ['mode' => 'Cash', 'amount' => 3000])->assertCreated()->assertJsonPath('data.owed', 0);
+    $this->postJson($url, ['mode' => 'Cash', 'amount' => 1])->assertJsonValidationErrors(['amount' => 'This account owes nothing']);
+
+    expect((float) DB::table('city_ledger_accounts')->value('balance'))->toBe(0.0)
+        ->and(DB::table('audit_logs')->where('event', 'billing_account.payment_recorded')->count())->toBe(2);
+});
+
+it('puts cash from an account in the open cashbox, and takes it out when the payment is undone', function () {
+    $url = "{$this->base}/company/".baCompanyOwing(8000).'/payments';
+    $manager = Access::userWith(['front_desk.view', 'folio.post', 'folio.adjust']);
+    $manager->properties()->attach($this->hotel);
+    Sanctum::actingAs($manager);
+    app(Cashbox::class)->open($this->hotel, 0, $manager);
+
+    $payment = $this->postJson($url, ['mode' => 'Cash', 'amount' => 2000])->assertCreated()->json('data.entries.0.id');
+    expect((float) DB::table('cashier_transactions')->sum('amount'))->toBe(2000.0);
+
+    $this->postJson("{$url}/{$payment}/reverse", [])->assertJsonValidationErrors('reason');
+    $this->postJson("{$url}/{$payment}/reverse", ['reason' => 'Wrong company'])->assertOk()
+        ->assertJsonPath('data.owed', 8000)
+        ->assertJsonPath('data.entries.0.kind', 'Adjustment')
+        ->assertJsonPath('data.entries.1.undone', true);
+    $this->postJson("{$url}/{$payment}/reverse", ['reason' => 'Again'])->assertJsonValidationErrors('payment');
+
+    expect((float) DB::table('cashier_transactions')->sum('amount'))->toBe(0.0);
+
+    Sanctum::actingAs($this->desk);
+    $this->postJson("{$url}/{$payment}/reverse", ['reason' => 'No right'])->assertForbidden();
+});
+
+it('refuses a payment to an account of another hotel that owes nothing here', function () {
+    $company = baCompanyOwing(8000);
+    $other = Property::create(Access::propertyPayload(['property_name' => 'Other', 'short_code' => 'OTH']));
+    $this->desk->properties()->attach($other);
+    Sanctum::actingAs($this->desk);
+
+    $this->postJson("/api/properties/{$other->id}/billing-accounts/company/{$company}/payments", ['mode' => 'Cash', 'amount' => 100])->assertJsonValidationErrors('amount');
 });

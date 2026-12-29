@@ -75,12 +75,13 @@ function print() {
 </template>
 
 <style>
+/* Only while a docket is open: this style stays loaded, and other pages must still print. */
 @media print {
-  body * {
+  body:has(.laundry-docket) * {
     visibility: hidden !important;
   }
-  .laundry-docket,
-  .laundry-docket * {
+  body .laundry-docket,
+  body .laundry-docket * {
     visibility: visible !important;
   }
   .laundry-docket {

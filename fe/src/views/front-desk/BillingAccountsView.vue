@@ -5,8 +5,9 @@ import { api, errorMessage } from '@/lib/api'
 import { newestLoad, readPage } from '@/lib/page-data'
 import { can } from '@/lib/session'
 import { workingProperty } from '@/lib/properties'
-import { formatMoney, shortDate } from '@/lib/reservation-detail'
-import { ACCOUNT_KIND_LABELS, AGENT_TYPES, type AccountKind, type BillingAccount, type BillingAccountEntry } from '@/lib/billing-accounts'
+import { formatMoney, MODES_NEEDING_REFERENCE, requestKey, shortDate } from '@/lib/reservation-detail'
+import { ACCOUNT_KIND_LABELS, ACCOUNT_PAYMENT_MODES, AGENT_TYPES, type AccountKind, type BillingAccount, type BillingAccountEntry } from '@/lib/billing-accounts'
+import CashboxNotice from '@/components/CashboxNotice.vue'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 
@@ -75,6 +76,10 @@ async function load() {
 function openPanel(account: BillingAccount | null) {
   editing.value = account
   entries.value = []
+  payment.value = blankPayment()
+  undoing.value = null
+  paymentError.value = ''
+  paymentNotice.value = ''
   entriesError.value = ''
   formError.value = ''
   form.value = account
@@ -111,6 +116,66 @@ async function loadEntries(account: BillingAccount) {
   } finally {
     if (isNewest()) entriesLoading.value = false
   }
+}
+
+// Money the account pays toward what it owes. Saved on its own, apart from the details in the form.
+const blankPayment = () => ({ amount: '' as number | '', mode: ACCOUNT_PAYMENT_MODES[0] ?? 'Cash', reference: '', key: requestKey() })
+const payment = ref(blankPayment())
+const paymentError = ref('')
+const paymentNotice = ref('')
+const paying = ref(false)
+const paymentNeedsReference = computed(() => MODES_NEEDING_REFERENCE.includes(payment.value.mode))
+const canPay = computed(() => {
+  const amount = Number(payment.value.amount)
+  return !paying.value && amount > 0 && amount <= (editing.value?.owed ?? 0) && (!paymentNeedsReference.value || payment.value.reference.trim() !== '')
+})
+const canUndo = computed(() => can('folio.adjust'))
+const undoing = ref<{ id: number; reason: string } | null>(null)
+
+// The answer to a payment is the account as it is now, so the panel and the list both show the new amount.
+async function changeLedger(path: string, body: object, headers: Record<string, string>, done: string) {
+  const account = editing.value
+  if (!account || paying.value) return
+  paying.value = true
+  paymentError.value = ''
+  paymentNotice.value = ''
+  try {
+    const res = await api.post<{ data: BillingAccount & { entries: BillingAccountEntry[] } }>(
+      `/properties/${workingProperty.id}/billing-accounts/${account.kind}/${account.id}/payments${path}`,
+      body,
+      { headers },
+    )
+    if (editing.value?.id === account.id && editing.value.kind === account.kind) {
+      const { entries: lines, ...saved } = res.data.data
+      editing.value = saved
+      entries.value = lines
+      payment.value = blankPayment()
+      undoing.value = null
+      paymentNotice.value = done
+    }
+    await load()
+  } catch (e) {
+    paymentError.value = errorMessage(e)
+  } finally {
+    paying.value = false
+  }
+}
+
+function recordPayment() {
+  if (!canPay.value) return
+  const { amount, mode, reference, key } = payment.value
+  void changeLedger('', { amount: Number(amount), mode, reference: reference.trim() || null }, { 'Idempotency-Key': key }, `${money(Number(amount))} recorded.`)
+}
+
+function undoPayment() {
+  if (undoing.value === null || undoing.value.reason.trim() === '') return
+  void changeLedger(`/${undoing.value.id}/reverse`, { reason: undoing.value.reason.trim() }, {}, 'Payment undone. The account owes it again.')
+}
+
+function entryTitle(entry: BillingAccountEntry): string {
+  if (entry.kind === 'Payment') return `Payment${entry.mode ? `, ${entry.mode}` : ''}${entry.undone ? ' (undone)' : ''}`
+  if (entry.kind === 'Adjustment') return 'Payment undone'
+  return entry.guest ?? 'Guest'
 }
 
 async function save() {
@@ -291,17 +356,63 @@ watch(
             </label>
           </fieldset>
 
+          <section v-if="editing && canEdit && editing.owed > 0" data-tour="fd.acct.pay" class="rounded-xl bg-canvas p-4 ring-1 ring-brand-line">
+            <h3 class="text-sm font-semibold text-ink">Record a payment from this account</h3>
+            <div class="mt-3 grid gap-3 sm:grid-cols-3" @keydown.enter.prevent="recordPayment">
+              <label class="block text-sm font-medium text-ink">
+                Amount
+                <input v-model="payment.amount" type="number" min="0.01" step="0.01" :max="editing.owed" placeholder="0.00" :class="inputClass" />
+                <button type="button" class="mt-1 text-xs font-normal text-brand underline underline-offset-2 hover:no-underline" @click="payment.amount = editing.owed">Use the full {{ money(editing.owed) }}</button>
+              </label>
+              <label class="block text-sm font-medium text-ink">
+                Paid by
+                <select v-model="payment.mode" :class="inputClass">
+                  <option v-for="mode in ACCOUNT_PAYMENT_MODES" :key="mode">{{ mode }}</option>
+                </select>
+              </label>
+              <label class="block text-sm font-medium text-ink">
+                Reference {{ paymentNeedsReference ? '' : '(optional)' }}<span v-if="paymentNeedsReference" class="text-rose-600">*</span>
+                <input v-model="payment.reference" maxlength="255" :class="inputClass" />
+              </label>
+            </div>
+            <CashboxNotice v-if="payment.mode === 'Cash' && workingProperty.id !== null" class="mt-3" :property-id="workingProperty.id" />
+            <p v-if="Number(payment.amount) > editing.owed" class="mt-3 text-sm text-amber-800">That is more than the {{ money(editing.owed) }} this account owes.</p>
+            <button type="button" :disabled="!canPay" class="mt-3 rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50" @click="recordPayment">
+              {{ paying ? 'Recording…' : 'Record payment' }}
+            </button>
+          </section>
+          <p v-if="paymentError" role="alert" class="rounded-lg bg-rose-50 p-3 text-sm text-rose-800">{{ paymentError }}</p>
+          <p v-if="paymentNotice" role="status" class="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{{ paymentNotice }}</p>
+
           <section data-tour="fd.acct.stays" v-if="editing">
-            <h3 class="text-sm font-semibold text-ink">Stays billed to this account</h3>
+            <h3 class="text-sm font-semibold text-ink">Stays billed and payments</h3>
             <ul v-if="entries.length" class="mt-2 divide-y divide-brand-line text-sm">
-              <li v-for="entry in entries" :key="entry.id" class="flex items-start justify-between gap-4 py-3">
-                <span>
-                  <span class="block text-ink">{{ entry.guest ?? 'Guest' }}<span v-if="entry.booking" class="text-muted"> · {{ entry.booking }}</span></span>
-                  <span class="block text-xs text-muted">
-                    Billed {{ shortDate(entry.date) }}<template v-if="entry.arrival && entry.departure"> · stayed {{ shortDate(entry.arrival) }} to {{ shortDate(entry.departure) }}</template><template v-if="entry.reference"> · ref {{ entry.reference }}</template>
+              <li v-for="entry in entries" :key="entry.id" class="py-3">
+                <div class="flex items-start justify-between gap-4">
+                  <span>
+                    <span class="block text-ink">{{ entryTitle(entry) }}<span v-if="entry.booking" class="text-muted"> · {{ entry.booking }}</span></span>
+                    <span class="block text-xs text-muted">
+                      {{ !entry.kind || entry.kind === 'Invoice' ? 'Billed ' : '' }}{{ shortDate(entry.date) }}<template v-if="entry.arrival && entry.departure"> · stayed {{ shortDate(entry.arrival) }} to {{ shortDate(entry.departure) }}</template><template v-if="entry.reference"> · ref {{ entry.reference }}</template>
+                    </span>
+                    <button
+                      v-if="canUndo && entry.kind === 'Payment' && !entry.undone && undoing?.id !== entry.id"
+                      type="button"
+                      class="mt-1 text-xs text-brand underline underline-offset-2 hover:no-underline"
+                      @click="undoing = { id: entry.id, reason: '' }"
+                    >
+                      Undo this payment
+                    </button>
                   </span>
-                </span>
-                <span class="font-semibold text-ink">{{ money(entry.amount) }}</span>
+                  <span class="font-semibold" :class="entry.amount < 0 ? 'text-emerald-700' : 'text-ink'">{{ money(entry.amount) }}</span>
+                </div>
+                <div v-if="undoing && undoing.id === entry.id" class="mt-2 flex flex-wrap items-end gap-2">
+                  <label class="min-w-48 flex-1 text-sm font-medium text-ink">
+                    Reason
+                    <input v-model="undoing.reason" maxlength="500" :class="inputClass" @keydown.enter.prevent="undoPayment" />
+                  </label>
+                  <button type="button" class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="undoing = null">Keep it</button>
+                  <button type="button" :disabled="paying || undoing.reason.trim() === ''" class="rounded-lg bg-red-700 px-3 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50" @click="undoPayment">Undo payment</button>
+                </div>
               </li>
             </ul>
             <div v-else-if="entriesError" class="mt-2 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-800" role="alert">

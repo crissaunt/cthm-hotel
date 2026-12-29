@@ -61,6 +61,13 @@ class ReservationCancellationController extends Controller
             ->orderBy('reservation_changes.id')
             ->get(['reservation_changes.*', 'users.name as user_name']);
 
+        $roomTypes = DB::table('room_types')->where('property_id', $property->getKey())->pluck('room_type_name', 'id');
+        $snapshot = function (?string $json) use ($roomTypes): ?array {
+            $values = $json === null ? null : json_decode($json, true);
+
+            return isset($values['room_type_id']) ? $values + ['room_type' => $roomTypes->get($values['room_type_id'])] : $values;
+        };
+
         return response()->json(['data' => $rows->map(fn (object $row): array => [
             'id' => (int) $row->id,
             'action' => (string) $row->action,
@@ -70,8 +77,8 @@ class ReservationCancellationController extends Controller
             'channel' => $row->channel,
             'reason' => $row->reason,
             'note' => $row->note,
-            'before' => $row->before === null ? null : json_decode($row->before, true),
-            'after' => $row->after === null ? null : json_decode($row->after, true),
+            'before' => $snapshot($row->before),
+            'after' => $snapshot($row->after),
             'related' => $row->related === null ? null : json_decode($row->related, true),
         ])->values()->all()]);
     }

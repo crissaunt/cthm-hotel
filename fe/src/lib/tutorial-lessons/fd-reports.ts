@@ -32,7 +32,7 @@ export const fdReportsLesson: TutorialLesson = {
     maybe('noshows', 'fd.rep.noshows', 'No-shows', 'Bookings due on this date that were marked as no-shows: the guest never came.'),
     maybe('cancellations', 'fd.rep.cancellations', 'Cancellations', 'Bookings cancelled on this date, with the reason given. The extra Reason column says why.'),
     act('tab-inhouse', 'fd.rep.tab.in-house', 'Try it: In house', 'Press In house.', current('in-house')),
-    maybe('inhouse', 'fd.rep.inhouse', 'Guests in the hotel', 'Everyone who has a room on the night of this date. Useful for an emergency list or for the restaurant.'),
+    maybe('inhouse', 'fd.rep.inhouse', 'Guests in the hotel', 'Everyone who has a room on the night of this date. Checked In means the guest is in the hotel; Confirmed means the guest has not arrived yet.'),
     act('tab-room-count', 'fd.rep.tab.room-count', 'Try it: Room count & sales', 'Press Room count & sales.', current('room-count')),
     maybe('rc-date', 'fd.rc.date', 'Business date', 'The day of the report. It cannot be after the hotel’s open business date.'),
     maybe('rc-print', 'fd.rc.print', 'Print', 'Prints the report for the manager’s morning meeting.'),

@@ -9,6 +9,8 @@ use App\Support\ArrivalQueue;
 use App\Support\Audit\AuditLogger;
 use App\Support\BulkUpdate;
 use App\Support\BusinessDate;
+use App\Support\Folio\Folios;
+use App\Support\Folio\Payers;
 use App\Support\Pricing\RateRestrictions;
 use App\Support\Reservations\IdWaiver;
 use App\Support\Reservations\RestrictionOverride;
@@ -47,6 +49,8 @@ class GroupBookingController extends Controller
         private readonly AuditLogger $audit,
         private readonly RateRestrictions $restrictions,
         private readonly RestrictionOverride $restrictionOverride,
+        private readonly Folios $folios,
+        private readonly Payers $payers,
     ) {}
 
     /**
@@ -392,6 +396,8 @@ class GroupBookingController extends Controller
             'valid_until' => $record->cutoff_date !== null ? Carbon::parse($record->cutoff_date)->toDateString() : null,
             'payer' => $record->payer,
             'payer_name' => $record->payer_name,
+            // The company has an account, so its rooms can be billed to it.
+            'payer_linked' => $record->company_id !== null,
             'main_guest' => $record->main_guest_name,
             'main_guest_phone' => $record->main_guest_phone,
             'blocks' => $blocks->map(fn (object $block): array => [
@@ -540,6 +546,7 @@ class GroupBookingController extends Controller
             DB::table('rooms')->whereIn('id', $due->pluck('room_id'))->update(['occupancy_status' => 'Occupied', 'updated_at' => now()]);
 
             ArrivalQueue::end($due->pluck('id'));
+            $this->billCompany($property, $record, $due->pluck('id')->map(fn (mixed $id): int => (int) $id)->all());
 
             return $due->count();
         });
@@ -547,6 +554,28 @@ class GroupBookingController extends Controller
         $this->audit->record('group_booking.checked_in', null, ['code' => $record->code, 'rooms' => $checkedIn], $property);
 
         return response()->json(['data' => ['id' => (int) $record->id, 'checked_in' => $checkedIn]]);
+    }
+
+    /**
+     * Rooms checked in from the group page skip the "Who pays" step, so a group its company pays for is billed to that
+     * company here. A bill whose payer staff already chose is left alone, and so is a company not approved for billing.
+     *
+     * @param  list<int>  $reservationIds
+     */
+    private function billCompany(Property $property, object $group, array $reservationIds): void
+    {
+        $approved = $group->company_id !== null && DB::table('corporate_accounts')
+            ->where('id', $group->company_id)->where('credit_allowed', true)->where('disabled', false)->exists();
+
+        if (! $approved) {
+            return;
+        }
+
+        $this->folios->openMissing($property, $reservationIds);
+
+        foreach (DB::table('folios')->whereIn('reservation_id', $reservationIds)->where('status', 'Open')->whereNull('payer_set_at')->lockForUpdate()->get() as $folio) {
+            $this->payers->set($folio, 'company', (int) $group->company_id, (string) $group->code);
+        }
     }
 
     /**
@@ -565,6 +594,8 @@ class GroupBookingController extends Controller
             'departure' => ['required', 'date_format:Y-m-d', 'after:arrival'],
             'payer' => ['required', 'string', Rule::in(self::PAYERS)],
             'main_guest' => ['required', 'string', 'max:255'],
+            // The company's account on Companies & Agents, when it has one.
+            'company_id' => ['nullable', 'integer', Rule::exists('corporate_accounts', 'id')->where('disabled', false)],
             'phone_code' => ['nullable', 'string', 'max:5'],
             'phone' => ['nullable', 'string', 'max:15'],
             // The last day the organiser can accept the price, which is normally before the group arrives.
@@ -579,6 +610,7 @@ class GroupBookingController extends Controller
             'rooms.*.occupants.*' => ['required', 'string', 'max:255'],
             'restriction_override_reason' => RestrictionOverride::RULES,
         ], [
+            'company_id.exists' => 'Choose a company that is turned on in Companies & Agents.',
             'arrival.after_or_equal' => 'The arrival date has already passed. Choose today or a later date.',
             'valid_until.after_or_equal' => 'The quotation must be valid until today or a later date.',
         ]);
@@ -598,6 +630,7 @@ class GroupBookingController extends Controller
 
             $checkIn = $validated['arrival'];
             $checkOut = $validated['departure'];
+            $companyId = $validated['payer'] === 'company' ? ($validated['company_id'] ?? null) : null;
             $nights = Carbon::parse($checkIn)->diffInDays(Carbon::parse($checkOut));
 
             $roomTypes = DB::table('room_types')
@@ -647,6 +680,7 @@ class GroupBookingController extends Controller
                 'code' => 'pending-'.Str::uuid(),
                 'property_id' => $property->getKey(),
                 'group_name' => $validated['name'],
+                'company_id' => $companyId,
                 'group_type' => $validated['type'] ?? null,
                 // For a company, the company is the payer and the contact person is the main guest.
                 'main_guest_name' => $validated['payer'] === 'company' && filled($validated['contact_name'] ?? null)
@@ -705,6 +739,8 @@ class GroupBookingController extends Controller
                     'source' => 'Group',
                     'booking_type' => 'Group',
                     'group_booking_id' => $groupId,
+                    // Check-in offers this company under "Who pays".
+                    'company_id' => $companyId,
                     'room_type_id' => $roomType->id,
                     'check_in_date' => $checkIn,
                     'check_out_date' => $checkOut,

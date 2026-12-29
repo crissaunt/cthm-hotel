@@ -449,9 +449,18 @@ class ReservationController extends Controller
             'check_in_from' => ['nullable', 'date_format:Y-m-d'],
             'check_in_to' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:check_in_from'],
             'file' => ['nullable', 'string', 'in:incomplete'],
+            'limit' => ['nullable', 'integer', 'min:1', 'max:20'],
         ]);
 
         $query = $this->reservations($property);
+
+        // The first few matches for the search at the top of the page: guests in the hotel, then arrivals, then past stays.
+        if (isset($validated['limit'])) {
+            $query->limit((int) $validated['limit'])
+                ->orderByRaw("case when reservations.status = 'Checked In' then 0 when reservations.status in ('Confirmed', 'Pending Payment', 'Held', 'Requested') then 1 else 2 end")
+                ->orderByRaw("case when reservations.status in ('Checked Out', 'Cancelled', 'No Show') then null else reservations.check_in_date end")
+                ->orderByDesc('reservations.check_in_date');
+        }
 
         if (filled($validated['search'] ?? null)) {
             $term = '%'.mb_strtolower(trim($validated['search'])).'%';

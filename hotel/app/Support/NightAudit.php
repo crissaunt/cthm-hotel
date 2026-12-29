@@ -69,6 +69,50 @@ final class NightAudit
     }
 
     /**
+     * The closed days between two business dates, newest first. No-shows are counted from the bookings due that day,
+     * as the no-show report does, because the run itself does not record them.
+     *
+     * @return list<array{business_date: string, status: string, trigger: string, room_nights: int, amount_posted: float, no_shows: int, exceptions: int, closed_by: string|null, closed_at: string}>
+     */
+    public function history(Property $property, string $from, string $to): array
+    {
+        $noShows = DB::table('reservations')
+            ->where('property_id', $property->getKey())
+            ->where('status', 'No Show')
+            ->whereBetween('check_in_date', [$from, $to])
+            ->groupBy('check_in_date')
+            ->selectRaw('check_in_date, COUNT(*) as total')
+            ->get()
+            ->mapWithKeys(fn (object $day): array => [substr((string) $day->check_in_date, 0, 10) => (int) $day->total]);
+
+        return DB::table('night_audit_runs')
+            ->leftJoin('users', 'users.id', '=', 'night_audit_runs.run_by_id')
+            ->where('night_audit_runs.property_id', $property->getKey())
+            ->whereIn('night_audit_runs.status', ['Completed', 'Completed with Warnings'])
+            ->whereBetween('night_audit_runs.business_date', [$from, $to])
+            ->orderByDesc('night_audit_runs.business_date')
+            ->get(['night_audit_runs.*', 'users.name as closed_by'])
+            ->map(function (object $run) use ($noShows, $property): array {
+                $date = substr((string) $run->business_date, 0, 10);
+
+                return [
+                    'business_date' => $date,
+                    'status' => (string) $run->status,
+                    'trigger' => (string) $run->run_trigger,
+                    'room_nights' => (int) $run->room_charges_posted,
+                    'amount_posted' => round((float) $run->amount_posted, 2),
+                    'no_shows' => $noShows[$date] ?? 0,
+                    'exceptions' => (int) $run->exceptions,
+                    'closed_by' => $run->closed_by,
+                    // Stored in UTC, shown by the hotel's clock.
+                    'closed_at' => CarbonImmutable::parse((string) $run->created_at, 'UTC')->setTimezone($property->timezone ?: 'UTC')->toIso8601String(),
+                ];
+            })
+            ->values()
+            ->all();
+    }
+
+    /**
      * Closes the business day. $expectedDate is the date the caller saw; if the day has moved, nothing changes.
      *
      * @return array{closed_date: string, next_business_date: string, room_nights: int, room_nights_total: float, exceptions: int, journal: list<array<string, mixed>>, totals: array{debit: float, credit: float}}

@@ -268,7 +268,7 @@ watch([busy, step, changingPayer, closeWarning, showReceipt, () => actions.value
             <p v-else class="text-sm text-amber-800">If there should be no charge, a supervisor has to check this guest out.</p>
           </section>
           <p v-if="owedToGuest > 0" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
-            Owed to guest {{ money(owedToGuest) }}. Refunds are not recorded here yet.
+            Owed to guest {{ money(owedToGuest) }}. After check-out, the bill stays open: give the money back, then record the refund on Bills &amp; Payments.
           </p>
           <p v-else-if="guestOwes > 0" class="rounded-lg bg-red-50 p-3 text-sm text-red-700">
             Guest owes {{ money(guestOwes) }}. Collect it before check-out.

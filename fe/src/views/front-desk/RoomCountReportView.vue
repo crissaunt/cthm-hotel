@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { errorMessage } from '@/lib/api'
 import { readPage } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
-import { formatMoney, shortDate } from '@/lib/reservation-detail'
+import { formatMoney, readableText, shortDate } from '@/lib/reservation-detail'
 import Icon from '@/components/Icon.vue'
-import Alert from '@/components/Alert.vue'
 
 type RoomStatus = 'posted' | 'projected' | 'missing' | 'none'
 type Settlement = 'paid' | 'partial' | 'unpaid' | 'none'
@@ -153,10 +152,21 @@ watch(
 )
 
 onMounted(load)
+
+// The page size cannot be scoped to one page, so it is there only while this report is open. Other pages print upright.
+const pageStyle = document.createElement('style')
+pageStyle.textContent = '@page { size: landscape; margin: 12mm; }'
+onMounted(() => document.head.append(pageStyle))
+onUnmounted(() => pageStyle.remove())
+
+const propertyName = computed(() => workingProperty.list.find((p) => p.id === workingProperty.id)?.property_name ?? '')
 </script>
 
 <template>
-  <Alert class="rounded-lg!" :message="error" />
+  <div v-if="error" class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-800 print:hidden" role="alert">
+    <p><span class="font-semibold">The room count did not load.</span> {{ error }}</p>
+    <button type="button" class="rounded-lg bg-white px-3 py-2 font-medium text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="load">Try again</button>
+  </div>
 
   <section class="flex flex-wrap items-start justify-between gap-6 print:hidden">
     <div>
@@ -170,7 +180,7 @@ onMounted(load)
           v-model="date"
           type="date"
           :max="report?.open_business_date"
-          class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-brand"
+          class="rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30"
           @change="load"
         />
       </label>
@@ -185,6 +195,7 @@ onMounted(load)
     </div>
   </section>
 
+  <p v-if="report" class="hidden text-lg font-semibold text-ink print:block">{{ propertyName }} · Room Count &amp; Sales</p>
   <div data-tour="fd.rc.status" v-if="report" class="mt-4 flex flex-wrap items-center gap-3 text-sm">
     <span class="font-semibold text-ink">{{ shortDate(report.business_date) }}</span>
     <span
@@ -254,11 +265,11 @@ onMounted(load)
     </section>
 
     <section class="mt-6 rounded-xl bg-white ring-1 ring-brand-line">
-      <div class="overflow-x-auto">
-        <table data-tour="fd.rc.table" class="print-table min-w-full text-sm">
-          <thead class="table-header-group bg-brand-soft/40 text-left text-xs font-semibold text-muted">
+      <div class="relative overflow-x-auto print:overflow-visible">
+        <table data-tour="fd.rc.table" class="print-table min-w-full text-sm print:text-xs">
+          <thead class="table-header-group bg-canvas text-left text-xs font-semibold text-muted">
             <tr>
-              <th class="px-3 py-2">Room</th>
+              <th class="sticky left-0 bg-canvas px-3 py-2">Room</th>
               <th class="px-3 py-2">Type</th>
               <th class="px-3 py-2">Guest</th>
               <th class="px-3 py-2 text-right">PAX</th>
@@ -275,7 +286,7 @@ onMounted(load)
               <td colspan="10" class="px-3 py-6 text-center text-muted">No rooms were occupied on this date.</td>
             </tr>
             <tr v-for="row in report.rows" :key="row.reservation" class="align-top">
-              <td class="px-3 py-2 font-medium text-ink">{{ row.room ?? '—' }}</td>
+              <td class="sticky left-0 bg-white px-3 py-2 font-medium text-ink">{{ row.room ?? '—' }}</td>
               <td class="px-3 py-2 text-muted">{{ row.room_type }}</td>
               <td class="px-3 py-2">
                 <div class="text-ink">{{ row.guest }}</div>
@@ -347,7 +358,7 @@ onMounted(load)
         <Icon name="triangle-exclamation" /> Discrepancies to review
       </h2>
       <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-rose-800">
-        <li v-for="(item, index) in report.discrepancies" :key="index">{{ item.message }}</li>
+        <li v-for="(item, index) in report.discrepancies" :key="index">{{ readableText(item.message) }}</li>
       </ul>
     </section>
 
@@ -373,11 +384,6 @@ onMounted(load)
 
 <style scoped>
 @media print {
-  @page {
-    size: landscape;
-    margin: 12mm;
-  }
-
   .print-table thead {
     display: table-header-group;
   }

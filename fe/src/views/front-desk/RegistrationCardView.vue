@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, RouterLink, useRoute } from 'vue-router'
 import { api, errorMessage } from '@/lib/api'
 import { workingProperty } from '@/lib/properties'
 import { clockTime, formatMoney, GENDERS, ID_TYPES, shortDate, type ReservationDetail, type SignatureDraft } from '@/lib/reservation-detail'
-import type { HotelSummary } from '@/types'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 import Spinner from '@/components/Spinner.vue'
@@ -29,7 +28,7 @@ const route = useRoute()
 const reservationId = computed(() => Number(route.params.id))
 
 const detail = ref<ReservationDetail | null>(null)
-const currency = ref('PHP')
+const currency = computed(() => workingProperty.list.find((item) => item.id === workingProperty.id)?.currency ?? 'PHP')
 const loadError = ref('')
 const error = ref('')
 const notice = ref('')
@@ -69,7 +68,7 @@ const idLabel = computed(() => {
 /** Everyone in the room apart from the main guest. */
 const expectedOccupants = computed(() => (detail.value ? Math.max(detail.value.stay.adults + detail.value.stay.children - 1, 0) : 0))
 const savedOccupants = computed(() => detail.value?.occupants ?? [])
-const cardBlankLines = computed(() => Math.max(CARD_OCCUPANT_LINES, expectedOccupants.value) - savedOccupants.value.length)
+const cardBlankLines = computed(() => Math.max(Math.max(CARD_OCCUPANT_LINES, expectedOccupants.value) - savedOccupants.value.length, 0))
 
 /** A stay that can still change: the room can be moved and the card signed. */
 const canMoveRoom = computed(() => ['Confirmed', 'Checked In'].includes(detail.value?.status ?? ''))
@@ -88,7 +87,7 @@ const checklist = computed(() => {
     {
       label: 'Guest signature',
       done: value.card_signature !== null,
-      note: value.card_signature !== null ? '' : 'Sign on this page, or print the card and have the guest sign it',
+      note: value.card_signature !== null ? '' : canMoveRoom.value ? 'Sign on this page, or print the card and have the guest sign it' : 'No signature was recorded for this stay',
     },
   ]
 })
@@ -149,22 +148,14 @@ async function load(keepTyped = false) {
   }
 }
 
-async function loadCurrency() {
-  if (workingProperty.id === null) return
-  try {
-    const res = await api.get<{ data: HotelSummary }>(`/properties/${workingProperty.id}/summary`)
-    currency.value = res.data.data.property.currency
-  } catch {
-    // The card still works in the default currency; the money lines are the only thing affected.
-  }
-}
-
 watch(
   [() => workingProperty.id, reservationId],
   () => {
     detail.value = null
+    signature.value = null
+    error.value = ''
+    notice.value = ''
     void load()
-    void loadCurrency()
   },
   { immediate: true },
 )
@@ -178,19 +169,49 @@ function removeOccupant(index: number) {
   rows.value.splice(index, 1)
 }
 
-// One save for the page: the main guest's details and the guest register. The forms reload only when both are in,
-// so a refused save leaves everything as typed.
-async function saveGuests() {
+// "Saved" would be wrong once something else is typed.
+watch(changed, (value) => {
+  if (value) notice.value = ''
+})
+
+const validAge = (age: unknown) => age === null || age === '' || (Number.isInteger(age) && Number(age) >= 0 && Number(age) <= 120)
+
+let saveRunning: Promise<void> = Promise.resolve()
+
+function saveGuests() {
   if (!changed.value || saving.value) return
+  saveRunning = sendGuests()
+}
+
+// Leaving waits for a save that is on its way. If something is still not saved after that, ask first.
+async function mayLeave(): Promise<boolean> {
+  if (saving.value) await saveRunning
+  return !changed.value || window.confirm('This card has changes that are not saved. Leave without saving them?')
+}
+onBeforeRouteLeave(mayLeave)
+onBeforeRouteUpdate(async (to, from) => (to.params.id === from.params.id ? true : mayLeave()))
+
+// One save for the page: the main guest's details, the guest register and the signature. The forms count as saved only
+// when all of them are in, so a refused save leaves everything as typed.
+async function sendGuests() {
   error.value = ''
   notice.value = ''
   if (rows.value.some((row) => row.full_name.trim() === '')) {
     error.value = 'Enter a name for every guest you added, or remove the empty row.'
     return
   }
+  if (rows.value.some((row) => !validAge(row.age))) {
+    error.value = 'Enter each age as a whole number from 0 to 120, or leave it empty.'
+    return
+  }
   saving.value = true
+  // The booking and the typing as they are now: both can change before the last answer arrives.
+  const url = base()
+  const sent = JSON.stringify([identity.value, rows.value])
+  const signed = signature.value
+  const contact = { ...identity.value }
   try {
-    await api.put(`${base()}/occupants`, {
+    await api.put(`${url}/occupants`, {
       occupants: rows.value.map((row) => ({
         full_name: row.full_name.trim(),
         age: typeof row.age === 'number' && Number.isFinite(row.age) ? row.age : null,
@@ -200,15 +221,18 @@ async function saveGuests() {
         id_number: row.id_number || null,
       })),
     })
-    await api.patch(`${base()}/identity`, {
-      phone: identity.value.phone || null,
-      email: identity.value.email || null,
-      nationality: identity.value.nationality || null,
-      id_type: identity.value.id_type || null,
-      id_number: identity.value.id_number || null,
+    await api.patch(`${url}/identity`, {
+      phone: contact.phone || null,
+      email: contact.email || null,
+      nationality: contact.nationality || null,
+      id_type: contact.id_type || null,
+      id_number: contact.id_number || null,
     })
-    if (signature.value !== null) await api.put(`${base()}/card-signature`, { signature: signature.value })
-    await load()
+    if (signed !== null) await api.put(`${url}/card-signature`, { signature: signed })
+    savedForms.value = sent
+    if (JSON.stringify(signature.value) === JSON.stringify(signed)) signature.value = null
+    // Anything typed while it was saving stays.
+    await load(changed.value)
     notice.value = 'Saved.'
   } catch (e) {
     error.value = errorMessage(e)
@@ -238,6 +262,10 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
     <p v-if="notice" role="status" class="mb-4 rounded-lg bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800 ring-1 ring-emerald-200">
       {{ notice }}
     </p>
+    <div v-if="loadError && detail" class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-800" role="alert">
+      <p><span class="font-semibold">The card was not refreshed, so it may show old details.</span> {{ loadError }}</p>
+      <button type="button" class="rounded-lg bg-white px-3 py-2 font-medium text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="load(changed)">Try again</button>
+    </div>
 
     <header class="flex flex-wrap items-center justify-between gap-4">
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -280,20 +308,22 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
         </button>
       </div>
     </header>
+    <p v-if="changed" class="mt-3 text-sm text-amber-800">Changes are not saved yet. The printed card shows saved details only.</p>
   </div>
 
-  <div v-if="loadError && !detail" class="mt-6 rounded-xl bg-white px-6 py-12 text-center text-sm text-rose-800 ring-1 ring-brand-line">
-    {{ loadError }}
+  <div v-if="loadError && !detail" class="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-800" role="alert">
+    <p><span class="font-semibold">The registration card did not load.</span> {{ loadError }}</p>
+    <button type="button" class="rounded-lg bg-white px-3 py-2 font-medium text-ink ring-1 ring-brand-line hover:bg-gray-100" @click="load()">Try again</button>
   </div>
   <div v-else-if="!detail" class="mt-6 flex justify-center rounded-xl bg-white py-24 ring-1 ring-brand-line" aria-busy="true">
     <Spinner />
     <span class="sr-only" role="status">Loading the registration card</span>
   </div>
 
-  <div v-else class="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+  <div v-else class="mt-6 grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
     <div class="space-y-6">
       <!-- The card itself: this is what prints. -->
-      <article class="grc-print rounded-xl bg-white p-8 ring-1 ring-brand-line print:p-0 print:ring-0">
+      <article class="grc-print rounded-xl bg-white p-5 sm:p-8 ring-1 ring-brand-line print:p-0 print:ring-0">
         <div class="flex flex-wrap items-start justify-between gap-6 border-b border-gray-300 pb-5">
           <div class="flex items-center gap-4">
             <span class="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-brand text-base font-semibold text-white" aria-hidden="true">
@@ -393,7 +423,8 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
 
         <section class="mt-6" aria-labelledby="grc-occupants">
           <h2 id="grc-occupants" class="text-xs font-semibold text-brand">Other guests in the room</h2>
-          <table class="mt-2 w-full table-fixed text-left text-sm">
+          <div class="relative mt-2 overflow-x-auto print:overflow-visible">
+          <table class="w-full min-w-160 table-fixed text-left text-sm print:min-w-0">
             <thead class="text-xs text-muted">
               <tr class="border-b border-gray-300">
                 <th scope="col" class="py-2 pr-3 font-semibold">Name</th>
@@ -416,6 +447,7 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
               </tr>
             </tbody>
           </table>
+          </div>
         </section>
 
         <p class="mt-8 text-xs text-muted">
@@ -572,12 +604,13 @@ const labelClass = 'block text-xs font-semibold text-ink/70'
 </template>
 
 <style>
+/* Only while a card is on screen: this style stays loaded, and other pages must still print. */
 @media print {
-  body * {
+  body:has(.grc-print) * {
     visibility: hidden;
   }
-  .grc-print,
-  .grc-print * {
+  body .grc-print,
+  body .grc-print * {
     visibility: visible;
   }
   .grc-print {

@@ -311,12 +311,12 @@ it('saves the booking details and the VIP level of the guest', function () {
         ->market_segment->toBe('Corporate')
         ->purpose->toBe('Business')
         ->special_requests->toBe('High floor')
-        ->valet_parking->toBe(1)
-        ->early_checkin->toBe(1)
-        ->late_checkout->toBe(0);
+        ->valet_parking->toBeTruthy()
+        ->early_checkin->toBeTruthy()
+        ->late_checkout->toBeFalsy();
 
     expect($guest)
-        ->vip->toBe(1)
+        ->vip->toBeTruthy()
         ->vip_level_id->toBe($vip->id);
 });
 

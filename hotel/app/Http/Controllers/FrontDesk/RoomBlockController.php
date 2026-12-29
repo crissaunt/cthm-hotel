@@ -60,8 +60,11 @@ class RoomBlockController extends Controller
             'room_id' => ['required', 'integer'],
             'reason' => ['required', 'string', Rule::in(self::REASONS)],
             'from_date' => ['required', 'date_format:Y-m-d'],
-            'to_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:from_date'],
+            // A block may have started already, but one that is over would hold nothing.
+            'to_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:from_date', 'after_or_equal:'.$this->businessDate->current($property)->toDateString()],
             'note' => ['nullable', 'string', 'max:500'],
+        ], [
+            'to_date.after_or_equal' => 'The last night must not be before the first night, or already past.',
         ]);
 
         $blockId = DB::transaction(function () use ($validated, $property): int {

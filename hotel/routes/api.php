@@ -142,6 +142,7 @@ Route::middleware(['auth:sanctum', 'permission:front_desk.view', 'property.acces
     ->name('night-audit.')
     ->group(function () {
         Route::get('/checks', [NightAuditController::class, 'checks'])->name('checks');
+        Route::get('/history', [NightAuditController::class, 'history'])->name('history');
     });
 
 Route::middleware(['auth:sanctum', 'permission:night_audit.close', 'property.access'])
@@ -225,6 +226,8 @@ Route::middleware(['auth:sanctum', 'property.access'])->prefix('properties/{prop
         Route::post('/billing-accounts', [BillingAccountController::class, 'store'])->middleware('permission:folio.post')->name('front-desk.billing-accounts.store');
         Route::get('/billing-accounts/{kind}/{account}', [BillingAccountController::class, 'show'])->whereIn('kind', ['company', 'travel_agent'])->whereNumber('account')->name('front-desk.billing-accounts.show');
         Route::patch('/billing-accounts/{kind}/{account}', [BillingAccountController::class, 'update'])->whereIn('kind', ['company', 'travel_agent'])->whereNumber('account')->middleware('permission:folio.post')->name('front-desk.billing-accounts.update');
+        Route::post('/billing-accounts/{kind}/{account}/payments', [BillingAccountController::class, 'recordPayment'])->whereIn('kind', ['company', 'travel_agent'])->whereNumber('account')->middleware('permission:folio.post')->name('front-desk.billing-accounts.payments.store');
+        Route::post('/billing-accounts/{kind}/{account}/payments/{entry}/reverse', [BillingAccountController::class, 'reversePayment'])->whereIn('kind', ['company', 'travel_agent'])->whereNumber(['account', 'entry'])->middleware('permission:folio.adjust')->name('front-desk.billing-accounts.payments.reverse');
         Route::get('/folios', [FolioController::class, 'index'])->name('front-desk.folios.index');
         Route::get('/folios/{folio}', [FolioController::class, 'show'])->whereNumber('folio')->name('front-desk.folios.show');
         Route::post('/folios/{folio}/charges', [FolioController::class, 'postCharge'])->whereNumber('folio')->middleware('permission:folio.post')->name('front-desk.folios.charges');

@@ -642,7 +642,7 @@ onMounted(load)
 
         <DashboardCard data-tour="fd.today.rooms" title="Room clean" :state="stateOf('rooms')" :error="errors.rooms">
           <template #action>
-            <RouterLink v-if="can('config.view')" to="/hotel/config/rooms" data-tour="fd.today.manage-rooms" class="shrink-0 text-sm font-medium text-brand hover:underline">Manage rooms</RouterLink>
+            <RouterLink v-if="can('config.manage') && can('hotel_portal.view')" to="/hotel/config/rooms" data-tour="fd.today.manage-rooms" class="shrink-0 text-sm font-medium text-brand hover:underline">Manage rooms</RouterLink>
           </template>
           <p v-if="!can('config.view')" class="mt-6 text-center text-sm text-muted">You need room access to see the room list.</p>
           <p v-else-if="!sortedRooms.length" class="mt-6 text-center text-sm text-muted">No rooms yet.</p>

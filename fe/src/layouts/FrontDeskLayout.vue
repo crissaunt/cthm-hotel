@@ -4,10 +4,11 @@ import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import type { IconName } from '@fortawesome/fontawesome-svg-core'
 import { can, logout, session } from '@/lib/session'
 import { loadProperties, selectProperty, workingProperty } from '@/lib/properties'
-import { errorMessage } from '@/lib/api'
+import { api, errorMessage } from '@/lib/api'
 import { frontDeskModules } from '@/lib/front-desk'
 import Icon from '@/components/Icon.vue'
 import NewBookingPanel from '@/components/NewBookingPanel.vue'
+import ReservationDetailPanel from '@/components/ReservationDetailPanel.vue'
 import NotificationsBell from '@/components/NotificationsBell.vue'
 import BusinessDateCalendar from '@/components/BusinessDateCalendar.vue'
 import { bookingForm, closeNewBooking, notifyBookingCreated, openNewBooking } from '@/lib/booking-form'
@@ -15,6 +16,7 @@ import { isCompleted, railOpen, startLesson } from '@/lib/tutorial'
 import { lessonList } from '@/lib/tutorial-lessons'
 import { demoActive } from '@/lib/tutorial-demo'
 import { forgetPages } from '@/lib/page-data'
+import { shortDate } from '@/lib/reservation-detail'
 
 interface NavEntry {
   to: string
@@ -36,10 +38,13 @@ watch(
   () => {
     forgetPages()
     closeNewBooking()
+    openStayId.value = null
   },
   { flush: 'sync' },
 )
 const menuOpen = ref(false)
+// The stay opened from the search. Its panel opens over whatever page is showing.
+const openStayId = ref<number | null>(null)
 const calendarOpen = ref(false)
 const lessonsOpen = ref(false)
 
@@ -167,17 +172,69 @@ function goTo(to: string) {
   router.push(to)
 }
 
-// There is no global search yet, so this opens the reservations list with the same text.
+interface StayMatch {
+  id: number
+  ref: string
+  guest: string
+  room_number: string | null
+  status: string
+  arrival: string
+  departure: string
+}
+
+// Guests and bookings that match the text, whatever their status: in the hotel first, then arrivals, then past stays.
+const stayMatches = ref<StayMatch[]>([])
+const staysState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+let stayTimer: ReturnType<typeof setTimeout> | undefined
+let staySearchId = 0
+
+watch(headerSearch, (text) => {
+  clearTimeout(stayTimer)
+  const id = ++staySearchId
+  const term = text.trim()
+  stayMatches.value = []
+  // The tutorial's example hotel has no answer for this search, and real guests must not show in it.
+  if (term.length < 2 || demoActive.value || workingProperty.id === null) {
+    staysState.value = 'idle'
+    return
+  }
+  staysState.value = 'loading'
+  stayTimer = setTimeout(async () => {
+    try {
+      const res = await api.get<{ data: StayMatch[] }>(`/properties/${workingProperty.id}/reservations`, { params: { search: term, limit: 6 } })
+      if (id !== staySearchId) return
+      stayMatches.value = res.data.data
+      staysState.value = 'ready'
+    } catch {
+      if (id === staySearchId) staysState.value = 'error'
+    }
+  }, 250)
+})
+
+function stayLine(stay: StayMatch): string {
+  const place = stay.status === 'Checked In' ? `In the hotel, room ${stay.room_number ?? '–'}` : stay.status
+  return `${place} · ${shortDate(stay.arrival)} to ${shortDate(stay.departure)} · ${stay.ref}`
+}
+
+function openStay(stay: StayMatch) {
+  headerSearch.value = ''
+  searchOpen.value = false
+  openStayId.value = stay.id
+}
+
+// Opens the Bookings list, which holds the stays still to arrive, with the same text.
 function searchReservations() {
   const term = headerSearch.value.trim()
   searchOpen.value = false
   router.push({ path: '/front-desk/reservations', query: term ? { search: term } : {} })
 }
 
-// Enter opens the first matching page, or searches reservations when no page matches.
+// Enter opens the first matching page, then the first matching guest, and otherwise searches the Bookings list.
 function submitSearch() {
   const first = navMatches.value[0]
+  const stay = stayMatches.value[0]
   if (first) goTo(first.to)
+  else if (stay) openStay(stay)
   else searchReservations()
 }
 
@@ -190,7 +247,7 @@ async function signOut() {
 <template>
   <div class="flex min-h-screen flex-col accent-brand md:flex-row">
     <aside
-      class="flex flex-col border-b border-brand-line bg-white text-ink transition-[width] duration-200 ease-out motion-reduce:transition-none md:sticky md:top-0 md:z-40 md:h-screen md:shrink-0 md:border-r md:border-b-0"
+      class="flex flex-col border-b border-brand-line bg-white text-ink print:hidden transition-[width] duration-200 ease-out motion-reduce:transition-none md:sticky md:top-0 md:z-40 md:h-screen md:shrink-0 md:border-r md:border-b-0"
       :class="collapsed ? 'md:w-18' : 'md:w-60'"
     >
       <!-- Same height as the page header, so the two line up. -->
@@ -241,7 +298,7 @@ async function signOut() {
     </aside>
 
     <div class="flex min-w-0 flex-1 flex-col">
-      <header class="sticky top-0 z-30 flex h-16 shrink-0 items-center gap-3 border-b border-brand-line bg-white px-4 text-ink">
+      <header class="sticky top-0 z-30 flex h-16 shrink-0 items-center gap-3 border-b border-brand-line bg-white px-4 text-ink print:hidden">
         <button
           type="button"
           data-tour="fd.sidebar-toggle"
@@ -260,8 +317,8 @@ async function signOut() {
           <input
             v-model="headerSearch"
             type="search"
-            placeholder="Search pages and reservations…"
-            aria-label="Search pages and reservations"
+            placeholder="Search pages and guests…"
+            aria-label="Search pages and guests"
             aria-autocomplete="list"
             class="h-9 w-full rounded-lg bg-canvas pr-3 pl-9 text-sm text-ink ring-1 ring-brand-line placeholder:text-muted focus:bg-white focus:ring-2 focus:ring-brand/40 focus:outline-none"
             @focus="searchOpen = true"
@@ -286,7 +343,22 @@ async function signOut() {
                 {{ item.label }}
               </button>
             </li>
-            <li v-if="!navMatches.length" class="px-4 py-2 text-sm text-muted">No pages match.</li>
+            <li v-for="stay in stayMatches" :key="stay.id" role="option" :aria-selected="false">
+              <button
+                type="button"
+                class="flex w-full items-start gap-2 px-4 py-2 text-left text-sm hover:bg-gray-200"
+                @mousedown.prevent="openStay(stay)"
+              >
+                <Icon name="users" class="mt-0.5 w-5 text-center text-brand" />
+                <span class="min-w-0">
+                  <span class="block font-medium">{{ stay.guest || 'No name' }}</span>
+                  <span class="block text-xs text-muted">{{ stayLine(stay) }}</span>
+                </span>
+              </button>
+            </li>
+            <li v-if="staysState === 'loading'" class="px-4 py-2 text-sm text-muted">Searching guests…</li>
+            <li v-else-if="staysState === 'error'" class="px-4 py-2 text-sm text-muted">Guests could not be searched. Try again.</li>
+            <li v-else-if="!navMatches.length && !stayMatches.length" class="px-4 py-2 text-sm text-muted">{{ staysState === 'ready' ? 'No pages or guests match.' : 'No pages match.' }}</li>
             <li>
               <button
                 type="button"
@@ -294,7 +366,7 @@ async function signOut() {
                 @mousedown.prevent="searchReservations"
               >
                 <Icon name="magnifying-glass" class="w-5 text-center" />
-                Search reservations for "{{ headerSearch.trim() }}"
+                Search bookings still to arrive for "{{ headerSearch.trim() }}"
               </button>
             </li>
           </ul>
@@ -401,7 +473,7 @@ async function signOut() {
             <span class="hidden sm:inline">New booking</span>
           </button>
 
-          <div class="relative">
+          <div class="relative" @keydown.esc="menuOpen = false">
             <button
               type="button"
               data-tour="fd.user"
@@ -416,10 +488,11 @@ async function signOut() {
               <span class="hidden text-sm font-medium 2xl:block">{{ session.user?.name }}</span>
               <Icon name="chevron-down" class="text-xs text-muted transition-transform" :class="{ 'rotate-180': menuOpen }" />
             </button>
+            <div v-if="menuOpen" class="fixed inset-0 z-40" aria-hidden="true" @click="menuOpen = false" />
             <div
               v-if="menuOpen"
               data-tour="fd.user.menu"
-              class="absolute right-0 z-40 bg-white mt-2 w-60 overflow-hidden rounded-xl text-ink shadow-lg ring-1 ring-brand-line"
+              class="absolute right-0 z-50 bg-white mt-2 w-60 overflow-hidden rounded-xl text-ink shadow-lg ring-1 ring-brand-line"
             >
               <div class="border-b border-brand-line px-4 py-3">
                 <p class="text-sm font-medium">{{ session.user?.name }}</p>
@@ -437,7 +510,7 @@ async function signOut() {
         </div>
       </header>
 
-      <main class="flex-1 bg-canvas p-4">
+      <main class="flex-1 bg-canvas p-4 print:bg-white print:p-0">
         <div class="mx-auto">
           <p v-if="error" class="mb-4 rounded-xs  p-3 text-sm text-red-700">{{ error }}</p>
           <p
@@ -472,6 +545,14 @@ async function signOut() {
       :prefill="bookingForm.prefill"
       @close="closeNewBooking"
       @created="onBookingCreated"
+    />
+
+    <ReservationDetailPanel
+      :property-id="workingProperty.id"
+      :reservation-id="openStayId"
+      :currency="bookingCurrency"
+      @close="openStayId = null"
+      @changed="notifyBookingCreated"
     />
   </div>
 </template>

@@ -5,6 +5,7 @@ import {
   CONFIRMATION_METHODS,
   formatMoney,
   clockTime,
+  dateTime,
   shortDate,
   type BookingFileState,
   type ReservationDetail,
@@ -199,7 +200,7 @@ onMounted(() => dialogEl.value?.focus())
                   <Icon name="circle-check" class="mt-0.5 shrink-0 text-green-700" />
                   <span class="min-w-0">
                     <span class="block font-medium text-ink">{{ item.method }}</span>
-                    <span class="block text-xs text-muted">{{ item.confirmed_at.slice(0, 16) }}<template v-if="item.by"> · {{ item.by }}</template></span>
+                    <span class="block text-xs text-muted">{{ dateTime(item.confirmed_at) }}<template v-if="item.by"> · {{ item.by }}</template></span>
                     <span v-if="item.note" class="block text-xs break-words text-muted">{{ item.note }}</span>
                   </span>
                 </li>

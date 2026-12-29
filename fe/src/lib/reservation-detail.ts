@@ -203,6 +203,11 @@ export function clockTime(time: string | null | undefined): string {
   return `${hour % 12 || 12}:${String(minute).padStart(2, '0')} ${hour < 12 ? 'AM' : 'PM'}`
 }
 
+/** Text from the server with its dates written as staff read them: 2026-12-29 becomes 29 Dec 2026. */
+export function readableText(text: string): string {
+  return text.replace(/\d{4}-\d{2}-\d{2}/g, (date) => shortDate(date))
+}
+
 export function shortDate(iso: string): string {
   return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 }

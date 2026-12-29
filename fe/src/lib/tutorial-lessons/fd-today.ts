@@ -184,7 +184,7 @@ export const fdTodayLesson: TutorialLesson = {
       body: 'Opens the room settings in the hotel portal, where rooms are added and changed. Only managers see this link, so leave it for now.',
       advance: 'next',
       optional: true,
-      when: () => can('config.view'),
+      when: () => can('config.manage') && can('hotel_portal.view'),
     },
     {
       id: 'done',

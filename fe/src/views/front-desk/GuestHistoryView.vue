@@ -22,6 +22,8 @@ interface Reservation {
   room_number: string | null
   arrival: string
   departure: string
+  /** The day the guest really left, once checked out. */
+  left_on?: string | null
   status: string
   total: number
   advance: number
@@ -118,7 +120,7 @@ function nextStay(guest: Guest): Reservation | null {
 }
 
 function lastDeparture(guest: Guest): string | null {
-  const departures = guest.reservations.filter((reservation) => kindOf(reservation) === 'stayed').map((reservation) => reservation.departure)
+  const departures = guest.reservations.filter((reservation) => kindOf(reservation) === 'stayed').map((reservation) => reservation.left_on ?? reservation.departure)
   return departures.sort().at(-1) ?? null
 }
 

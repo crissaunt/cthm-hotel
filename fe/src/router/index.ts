@@ -184,8 +184,8 @@ router.beforeEach(async (to) => {
     return homePath()
   }
 
-  const permission = to.meta.permission as string | undefined
-  if (permission && !can(permission)) {
+  // Every level counts: a page inside a portal needs the portal's own permission as well as the page's.
+  if (to.matched.some((record) => typeof record.meta.permission === 'string' && !can(record.meta.permission))) {
     return homePath()
   }
 

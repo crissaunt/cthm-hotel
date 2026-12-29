@@ -40,6 +40,7 @@ class GuestController extends Controller
                 'reservations.status',
                 'reservations.check_in_date',
                 'reservations.check_out_date',
+                'reservations.check_out_business_date',
                 'reservations.amount_after_tax',
                 'reservations.advance_paid',
                 'guests.code as guest_code',
@@ -163,7 +164,7 @@ class GuestController extends Controller
             ->whereIn('guest_id', $ids)
             ->orderByDesc('check_in_date')
             ->orderByDesc('id')
-            ->get(['guest_id', 'code', 'status', 'check_in_date', 'check_out_date'])
+            ->get(['guest_id', 'code', 'status', 'check_in_date', 'check_out_date', 'check_out_business_date'])
             ->groupBy('guest_id');
 
         $data = $guests->map(function ($guest) use ($stays) {
@@ -187,7 +188,8 @@ class GuestController extends Controller
                     'ref' => (string) $latest->code,
                     'status' => (string) $latest->status,
                     'arrival' => (string) $latest->check_in_date,
-                    'departure' => (string) $latest->check_out_date,
+                    // The day the guest really left, which can be before the booked departure.
+                    'departure' => (string) ($latest->check_out_business_date ?? $latest->check_out_date),
                 ],
             ];
         });
@@ -284,6 +286,8 @@ class GuestController extends Controller
             'room_number' => $row->room_number !== null ? (string) $row->room_number : null,
             'arrival' => (string) $row->check_in_date,
             'departure' => (string) $row->check_out_date,
+            // The day the guest really left, which can be before the booked departure.
+            'left_on' => $row->check_out_business_date ?? null,
             'status' => (string) $row->status,
             'total' => (float) ($row->amount_after_tax ?? 0),
             'advance' => (float) ($row->advance_paid ?? 0),

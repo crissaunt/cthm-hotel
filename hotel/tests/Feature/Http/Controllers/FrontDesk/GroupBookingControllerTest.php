@@ -405,3 +405,31 @@ it('refuses to book a quotation once its arrival date has passed', function () {
 
     expect(DB::table('group_bookings')->where('id', $id)->value('status'))->toBe('Quoted');
 });
+
+it('links a group to its company account and bills the rooms to it at group check-in', function (bool $approved) {
+    $company = DB::table('corporate_accounts')->insertGetId(['company_name' => 'Acme Corp', 'credit_allowed' => $approved, 'created_at' => now(), 'updated_at' => now()]);
+    Sanctum::actingAs($this->desk);
+    $url = "/api/properties/{$this->hotel->id}/group-bookings";
+
+    $groupId = $this->postJson($url, ['company_id' => $company] + groupPayload($this->type->id, ['Ananya Das', 'Ravi Das']))->assertCreated()->json('data.id');
+    $ids = DB::table('reservations')->where('group_booking_id', $groupId)->orderBy('id')->pluck('id');
+
+    expect(DB::table('reservations')->whereIn('id', $ids)->where('company_id', $company)->count())->toBe(2);
+    $this->getJson("{$url}/{$groupId}")->assertJsonPath('data.payer_linked', true);
+
+    foreach ($ids as $index => $id) {
+        DB::table('reservations')->where('id', $id)->update(['room_id' => $this->roomIds[$index]]);
+    }
+    groupIdsOnFile();
+    $this->postJson("{$url}/{$groupId}/check-in")->assertOk()->assertJsonPath('data.checked_in', 2);
+
+    expect(DB::table('folios')->whereIn('reservation_id', $ids)->where('billed_company_id', $company)->count())->toBe($approved ? 2 : 0);
+})->with(['approved' => true, 'not approved' => false]);
+
+it('refuses a company account that is turned off', function () {
+    $company = DB::table('corporate_accounts')->insertGetId(['company_name' => 'Acme Corp', 'disabled' => true, 'created_at' => now(), 'updated_at' => now()]);
+    Sanctum::actingAs($this->desk);
+
+    $this->postJson("/api/properties/{$this->hotel->id}/group-bookings", ['company_id' => $company] + groupPayload($this->type->id, ['Ananya Das']))
+        ->assertJsonValidationErrors('company_id');
+});

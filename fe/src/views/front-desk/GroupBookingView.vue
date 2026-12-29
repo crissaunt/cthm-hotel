@@ -4,6 +4,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 import RestrictionNotice from '@/components/RestrictionNotice.vue'
+import type { BillingAccount } from '@/lib/billing-accounts'
 import { api, errorMessage, fieldErrors } from '@/lib/api'
 import { newestLoad, readPage } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
@@ -59,6 +60,8 @@ interface GroupDetail {
   valid_until: string | null
   payer: string | null
   payer_name: string | null
+  /** The paying company has an account on Companies & Agents. */
+  payer_linked?: boolean
   main_guest: string | null
   main_guest_phone: string | null
   blocks: { room_type: string; rooms: number; rate: number }[]
@@ -200,6 +203,30 @@ function blankGroup() {
 
 const form = ref(blankGroup())
 
+// Companies already on Companies & Agents. Picking or typing one of these names links the group to that account.
+const companies = ref<BillingAccount[]>([])
+const linkedCompany = computed(() => {
+  const name = form.value.mainGuest.trim().toLowerCase()
+  if (form.value.payer !== 'company' || !name) return null
+  return companies.value.find((account) => account.name.toLowerCase() === name) ?? null
+})
+const companyNote = computed(() => {
+  if (form.value.payer !== 'company' || !form.value.mainGuest.trim()) return ''
+  if (!linkedCompany.value) return 'Not on Companies & Agents, so the rooms cannot be billed to it. Add the company there first to bill it.'
+  if (!linkedCompany.value.can_be_billed) return 'This company is not approved for billing yet. Until it is, each guest pays for their own room.'
+  return 'The rooms will be billed to this company’s account.'
+})
+
+async function loadCompanies() {
+  try {
+    const res = await api.get<{ data: BillingAccount[] }>(`${base()}/billing-accounts`)
+    companies.value = res.data.data.filter((account) => account.kind === 'company' && account.active)
+  } catch {
+    // The name can still be typed; the group is then saved without an account.
+    companies.value = []
+  }
+}
+
 const nights = computed(() => {
   if (!form.value.arrival || !form.value.departure) return 0
   const diff = new Date(`${form.value.departure}T00:00:00Z`).getTime() - new Date(`${form.value.arrival}T00:00:00Z`).getTime()
@@ -220,6 +247,7 @@ async function openForm() {
   showForm.value = true
   void focusOn(wizardEl)
   void loadBusinessDate()
+  void loadCompanies()
   try {
     const res = await api.get<{ data: RoomType[] }>(`${base()}/room-types`)
     roomTypes.value = res.data.data
@@ -404,6 +432,7 @@ function payloadFromForm() {
     departure: form.value.departure,
     payer: form.value.payer,
     main_guest: form.value.mainGuest.trim(),
+    company_id: linkedCompany.value?.id ?? null,
     phone_code: form.value.phoneCode,
     phone: form.value.phone.trim(),
     valid_until: form.value.validUntil || null,
@@ -854,7 +883,11 @@ watch(
           <div class="grid gap-6 sm:grid-cols-2">
             <label class="block text-sm font-medium text-ink">
               {{ form.payer === 'company' ? 'Company' : 'Main guest' }} <span class="text-rose-600">*</span>
-              <input data-tour="fd.group.main" v-model="form.mainGuest" maxlength="255" class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
+              <input data-tour="fd.group.main" v-model="form.mainGuest" :list="form.payer === 'company' ? 'group-companies' : undefined" maxlength="255" class="mt-1 w-full rounded-lg bg-white px-3 py-2 text-sm font-normal text-ink ring-1 ring-brand-line focus:outline-none focus:ring-2 focus:ring-brand/30" />
+              <datalist id="group-companies">
+                <option v-for="account in companies" :key="account.id" :value="account.name" />
+              </datalist>
+              <span v-if="companyNote" class="mt-1 block text-xs font-normal text-muted">{{ companyNote }}</span>
             </label>
             <label v-if="form.payer === 'company'" class="block text-sm font-medium text-ink">
               Contact name
@@ -1186,6 +1219,7 @@ watch(
           Main guest: <span class="text-ink">{{ detail.main_guest ?? '—' }}</span>
           <span v-if="detail.main_guest_phone"> · {{ detail.main_guest_phone }}</span>
           · Who pays: <span class="text-ink">{{ detail.payer === 'company' ? detail.payer_name : 'Main guest' }}</span>
+          <span v-if="detail.payer === 'company' && detail.payer_linked === false"> (not on Companies &amp; Agents)</span>
         </p>
 
         <div data-tour="fd.group.tabs" class="flex gap-1 border-b border-brand-line text-sm">
@@ -1364,7 +1398,7 @@ watch(
               </tfoot>
             </table>
           </div>
-          <p class="mt-2 text-xs text-muted">Extras and company billing are not built yet. Paid is the deposit taken on each room.</p>
+          <p class="mt-2 text-xs text-muted">Extras are not counted here. Paid is the deposit taken on each room. A company’s rooms move to its account at check-out.</p>
         </section>
       </template>
     </div>

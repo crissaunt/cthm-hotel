@@ -200,13 +200,14 @@ onMounted(() => {
 </template>
 
 <style>
+/* Only while a receipt is open: this style stays loaded, and other pages must still print. */
 @media print {
-  body * {
+  body:has(#folio-receipt) * {
     visibility: hidden;
   }
 
-  #folio-receipt,
-  #folio-receipt * {
+  body #folio-receipt,
+  body #folio-receipt * {
     visibility: visible;
   }
 

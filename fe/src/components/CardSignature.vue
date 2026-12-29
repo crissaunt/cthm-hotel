@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { dateTime, type SavedSignature, type SignatureDraft } from '@/lib/reservation-detail'
+import { workingProperty } from '@/lib/properties'
 import SignaturePad from '@/components/SignaturePad.vue'
 
 /** The guest's signature on the registration card: drawn here, or given on the printed card. The page that holds it saves it. */
@@ -8,6 +9,7 @@ const props = defineProps<{ saved: SavedSignature | null }>()
 const draft = defineModel<SignatureDraft | null>({ required: true })
 
 const signingAgain = ref(false)
+const timeZone = computed(() => workingProperty.list.find((item) => item.id === workingProperty.id)?.timezone || undefined)
 const showForm = computed(() => props.saved === null || signingAgain.value || draft.value !== null)
 
 const image = computed({
@@ -23,6 +25,9 @@ const onPaper = computed({
   },
 })
 
+// A new signature is on record: show it, not the empty box.
+watch(() => props.saved?.at, () => (signingAgain.value = false))
+
 function keepSaved() {
   draft.value = null
   signingAgain.value = false
@@ -35,7 +40,7 @@ function keepSaved() {
       <img v-if="saved.image" :src="saved.image" alt="The guest's signature" class="h-24 max-w-full rounded-lg bg-white object-contain ring-1 ring-brand-line" />
       <p class="text-sm text-ink">
         {{ saved.method === 'screen' ? 'Signed on screen' : 'Signed on the printed card' }}
-        <span class="block text-xs text-muted">Recorded by {{ saved.by ?? 'staff' }}, {{ dateTime(saved.at) }}</span>
+        <span class="block text-xs text-muted">Recorded by {{ saved.by ?? 'staff' }}, {{ dateTime(saved.at, timeZone) }}</span>
       </p>
       <button type="button" class="text-sm font-semibold text-brand hover:underline" @click="signingAgain = true">Sign again</button>
     </template>

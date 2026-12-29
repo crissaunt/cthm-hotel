@@ -5,7 +5,9 @@ namespace App\Http\Controllers\FrontDesk;
 use App\Http\Controllers\Controller;
 use App\Models\Property;
 use App\Support\Audit\AuditLogger;
+use App\Support\Folio\AccountPayments;
 use App\Support\Folio\Payers;
+use App\Support\Folio\PaymentModes;
 use App\Support\Money;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -21,7 +23,7 @@ class BillingAccountController extends Controller
     /** Allowed values, as documented on the travel_agents table. */
     private const AGENT_TYPES = ['Travel Agent', 'OTA', 'Tour Operator', 'Corporate Desk'];
 
-    public function __construct(private readonly AuditLogger $audit) {}
+    public function __construct(private readonly AuditLogger $audit, private readonly AccountPayments $payments) {}
 
     public function index(Property $property): JsonResponse
     {
@@ -54,13 +56,19 @@ class BillingAccountController extends Controller
             ->orderByDesc('city_ledger_entries.id')
             ->get([
                 'city_ledger_entries.id', 'city_ledger_entries.posting_date', 'city_ledger_entries.reference',
-                'city_ledger_entries.debit', 'city_ledger_entries.credit', 'folios.code as folio', 'folios.guest_name',
+                'city_ledger_entries.debit', 'city_ledger_entries.credit', 'city_ledger_entries.kind', 'city_ledger_entries.notes', 'city_ledger_entries.reverses_id', 'folios.code as folio', 'folios.guest_name',
                 'reservations.code as booking', 'reservations.check_in_date', 'reservations.check_out_date',
             ]);
+
+        $undone = $entries->pluck('reverses_id')->filter()->flip();
 
         return response()->json(['data' => $this->row($kind, $row, $this->owed($property, $kind)[$account] ?? 0) + [
             'entries' => $entries->map(fn (object $entry): array => [
                 'id' => (int) $entry->id,
+                // Invoice: a stay billed to the account. Payment: money received from it. Adjustment: a payment undone.
+                'kind' => (string) $entry->kind,
+                'mode' => $entry->kind === 'Invoice' ? null : $entry->notes,
+                'undone' => $undone->has($entry->id),
                 'date' => (string) $entry->posting_date,
                 'guest' => $entry->guest_name,
                 'booking' => $entry->booking,
@@ -98,6 +106,68 @@ class BillingAccountController extends Controller
         ], $property);
 
         return response()->json(['data' => $this->row($kind, $this->find($kind, $account), $this->owed($property, $kind)[$account] ?? 0)]);
+    }
+
+    /**
+     * Records money received from the account toward what it owes this hotel.
+     */
+    public function recordPayment(Request $request, Property $property, string $kind, int $account): JsonResponse
+    {
+        $row = $this->find($kind, $account);
+
+        $validated = $request->validate([
+            'mode' => ['required', 'string', Rule::in(AccountPayments::MODES)],
+            'amount' => ['required', 'numeric', 'min:0.01', 'max:10000000', 'decimal:0,2'],
+            'reference' => ['nullable', 'string', 'max:255', Rule::requiredIf(fn (): bool => in_array($request->input('mode'), PaymentModes::NEEDS_REFERENCE, true))],
+        ], [
+            'reference.required' => 'Enter the reference number for this payment.',
+        ]);
+
+        $payment = $this->payments->record(
+            $property,
+            $kind,
+            $account,
+            (string) $row->{Payers::ACCOUNTS[$kind]['name']},
+            $validated['mode'],
+            Money::cents($validated['amount']),
+            $validated['reference'] ?? null,
+            $request->header('Idempotency-Key'),
+            $request->user()?->getKey(),
+        );
+
+        if ($payment['created']) {
+            $this->audit->record('billing_account.payment_recorded', null, [
+                'kind' => $kind,
+                'id' => $account,
+                'entry_id' => $payment['id'],
+                'mode' => $validated['mode'],
+                'amount' => Money::decimal(Money::cents($validated['amount'])),
+            ], $property);
+        }
+
+        return $this->show($property, $kind, $account)->setStatusCode($payment['created'] ? Response::HTTP_CREATED : Response::HTTP_OK);
+    }
+
+    /**
+     * Undoes a payment entered in error.
+     */
+    public function reversePayment(Request $request, Property $property, string $kind, int $account, int $entry): JsonResponse
+    {
+        $row = $this->find($kind, $account);
+        $validated = $request->validate(['reason' => ['required', 'string', 'max:500']]);
+
+        $undone = $this->payments->reverse($property, $kind, $account, (string) $row->{Payers::ACCOUNTS[$kind]['name']}, $entry, $request->user()?->getKey());
+
+        $this->audit->record('billing_account.payment_reversed', null, [
+            'kind' => $kind,
+            'id' => $account,
+            'entry_id' => $entry,
+            'correction_id' => $undone['id'],
+            'amount' => $undone['amount'],
+            'reason' => $validated['reason'],
+        ], $property);
+
+        return $this->show($property, $kind, $account);
     }
 
     /**

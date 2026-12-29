@@ -14,9 +14,14 @@ export interface BillingAccount {
   owed: number
 }
 
-/** One stay billed to an account. */
+/** One line on an account: a stay billed to it, a payment from it, or a payment undone. */
 export interface BillingAccountEntry {
   id: number
+  kind?: 'Invoice' | 'Payment' | 'Adjustment'
+  /** How a payment was made. */
+  mode?: string | null
+  /** A payment that was undone later. */
+  undone?: boolean
   date: string
   guest: string | null
   booking: string | null
@@ -49,3 +54,6 @@ export const ACCOUNT_KIND_LABELS: Record<AccountKind, string> = { company: 'Comp
 
 /** Keep in step with BillingAccountController::AGENT_TYPES. */
 export const AGENT_TYPES = ['Travel Agent', 'OTA', 'Tour Operator', 'Corporate Desk']
+
+/** Keep in step with App\Support\Folio\AccountPayments::MODES. */
+export const ACCOUNT_PAYMENT_MODES = ['Bank Transfer', 'Cheque', 'Cash', 'Card', 'GCash', 'Maya', 'Other']

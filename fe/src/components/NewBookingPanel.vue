@@ -847,6 +847,11 @@ async function submit() {
     saving.value = false
   }
 }
+
+/** Esc closes an empty form or a saved booking. Once something is typed only the Close and Cancel buttons do. */
+function closeOnEscape() {
+  if (createdId.value !== null || (!guestName.value && !booking.value.phone && !booking.value.email)) emit('close')
+}
 </script>
 
 <template>
@@ -861,7 +866,7 @@ async function submit() {
     role="dialog"
     aria-modal="true"
     aria-labelledby="new-booking-title"
-    @keydown.esc="emit('close')"
+    @keydown.esc="closeOnEscape"
   >
     <form class="flex h-full w-full flex-col overflow-hidden bg-white shadow-2xl ring-1 ring-brand-line" @submit.prevent="submit">
       <header class="flex items-center justify-between gap-4 border-b border-brand-line px-6 py-4">

@@ -184,12 +184,13 @@ onMounted(() => dialogEl.value?.focus())
 </template>
 
 <style>
+/* Only while a card is on screen: this style stays loaded, and other pages must still print. */
 @media print {
-  body * {
+  body:has(.grc-print) * {
     visibility: hidden;
   }
-  .grc-print,
-  .grc-print * {
+  body .grc-print,
+  body .grc-print * {
     visibility: visible;
   }
   .grc-print {

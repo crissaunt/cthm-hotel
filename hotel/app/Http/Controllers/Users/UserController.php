@@ -28,9 +28,10 @@ class UserController extends Controller
         $users = User::query()
             ->with('roles.permissions', 'properties')
             ->when($request->filled('search'), function (Builder $query) use ($request): void {
-                $term = '%'.$request->string('search')->trim()->toString().'%';
+                // PostgreSQL tells capitals apart in "like", so both sides are compared in lower case.
+                $term = '%'.$request->string('search')->trim()->lower()->toString().'%';
 
-                $query->where(fn (Builder $q) => $q->where('name', 'like', $term)->orWhere('email', 'like', $term));
+                $query->where(fn (Builder $q) => $q->whereRaw('lower(name) like ?', [$term])->orWhereRaw('lower(email) like ?', [$term]));
             })
             ->orderBy('name')
             ->paginate(15);

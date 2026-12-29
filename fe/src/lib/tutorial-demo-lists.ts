@@ -3,7 +3,7 @@ import type { CashboxState, OpenCashbox } from './cashbox'
 import type { Practised } from './tutorial-demo-check-out'
 
 /**
- * Examples for the pages the recorded hotel had nothing on: companies and agents, the waitlist and the cashbox.
+ * Examples for the pages the recorded hotel had nothing on: companies and agents, the waitlist, the cashbox and past audits.
  * Dates are for the recorded business date, 29 December 2026.
  */
 
@@ -27,6 +27,15 @@ const WAITLIST = [
   { id: 2, code: 'WL-0002', guest_name: 'Carlo Mendoza', phone: null, email: 'carlo@example.com', room_type: 'Suite', check_in_date: '2026-12-31', check_out_date: '2027-01-01', nights: 1, adults: 2, children: 1, estimated_total: 5000, rooms_free_now: 0, created_at: '2026-12-27 06:40:00' },
   { id: 3, code: 'WL-0003', guest_name: 'Bianca Uy', phone: '0917 555 0113', email: null, room_type: 'Standard', check_in_date: '2026-12-31', check_out_date: '2027-01-02', nights: 2, adults: 1, children: 0, estimated_total: 4000, rooms_free_now: 1, restrictions: ['Guests cannot arrive on 31 Dec 2026.'], created_at: '2026-12-28 01:25:00' },
 ]
+
+const PAST_AUDITS = {
+  from: '2026-11-29',
+  to: '2026-12-29',
+  audits: [
+    { business_date: '2026-12-28', status: 'Completed with Warnings', trigger: 'Manual', room_nights: 12, amount_posted: 47040, no_shows: 1, exceptions: 2, closed_by: 'Ana Reyes', closed_at: '2026-12-29T02:10:00+08:00' },
+    { business_date: '2026-12-27', status: 'Completed', trigger: 'Manual', room_nights: 10, amount_posted: 39200, no_shows: 0, exceptions: 0, closed_by: 'Maria Reyes', closed_at: '2026-12-28T02:05:00+08:00' },
+  ],
+}
 
 const openBox = (openingCash: number): OpenCashbox => ({
   id: 3,
@@ -59,6 +68,7 @@ export function resetLists(lessonId: string | null) {
 export function listAnswer(path: string): { data: unknown } | null {
   if (path === '/billing-accounts') return { data: structuredClone(ACCOUNTS) }
   if (path === '/waitlist') return { data: structuredClone(WAITLIST) }
+  if (path === '/night-audit/history') return { data: structuredClone(PAST_AUDITS) }
   if (path === '/cashbox') return { data: structuredClone(box) }
   const [, kind, id] = /^\/billing-accounts\/(company|travel_agent)\/(\d+)$/.exec(path) ?? []
   if (!kind) return null

@@ -6,7 +6,7 @@ import { api, errorMessage, fieldErrors } from '@/lib/api'
 import { readPage } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
 import { can } from '@/lib/session'
-import { MODES_NEEDING_REFERENCE, PAYMENT_MODES, requestKey, type DepositSummary } from '@/lib/reservation-detail'
+import { MODES_NEEDING_REFERENCE, PAYMENT_MODES, readableText, requestKey, type DepositSummary } from '@/lib/reservation-detail'
 import type { StayPayer } from '@/lib/billing-accounts'
 import Icon from '@/components/Icon.vue'
 import Spinner from '@/components/Spinner.vue'
@@ -352,11 +352,6 @@ function money(amount: number): string {
 
 function shortDate(iso: string): string {
   return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
-}
-
-// The night audit writes the date into a room night's description as 2026-11-27.
-function readableText(text: string): string {
-  return text.replace(/\d{4}-\d{2}-\d{2}/g, (date) => shortDate(date))
 }
 
 function plural(count: number, word: string): string {
@@ -717,7 +712,7 @@ onMounted(load)
                         </span>
                       </p>
                       <label v-if="correction.kind === 'adjust'" class="block text-sm font-medium text-ink">
-                        Amount to take off
+                        Amount to take off, before VAT
                         <input id="correction-amount" v-model="correction.amount" type="number" min="0.01" step="0.01" :class="inputClass" />
                         <span v-if="errors.amount" class="mt-1 block text-xs text-red-700">{{ errors.amount }}</span>
                       </label>
@@ -988,8 +983,8 @@ onMounted(load)
         <table data-tour="fd.bill.table" class="w-full min-w-[64rem] table-fixed text-left text-sm">
           <thead class="sticky top-0 z-10 bg-white text-xs text-muted">
             <tr class="h-8 border-b border-brand-line">
-              <th scope="col" class="sticky left-0 z-10 w-32 bg-white pl-4 pr-2 font-semibold sm:w-52 sm:pl-6 sm:pr-4">Room</th>
-              <th scope="col" class="px-4 font-semibold">Guest</th>
+              <th scope="col" class="w-32 pl-4 pr-2 font-semibold sm:w-52 sm:pl-6 sm:pr-4">Room</th>
+              <th scope="col" class="sticky left-0 z-10 w-44 bg-white px-4 font-semibold sm:w-auto">Guest</th>
               <th scope="col" class="px-4 font-semibold">Stay</th>
               <th scope="col" class="w-32 px-4 text-right font-semibold">Charges</th>
               <th scope="col" class="w-32 px-4 text-right font-semibold">Paid</th>
@@ -1003,7 +998,7 @@ onMounted(load)
               class="group fit-row cursor-pointer border-b border-brand-line transition-colors hover:bg-gray-100"
               @click="openFolio(folio)"
             >
-              <td class="sticky left-0 bg-white py-1 pl-4 pr-2 transition-colors group-hover:bg-gray-100 sm:pl-6 sm:pr-4">
+              <td class="py-1 pl-4 pr-2 sm:pl-6 sm:pr-4">
                 <div class="flex items-center gap-3">
                 <span
                   v-if="folio.room_number"
@@ -1016,7 +1011,7 @@ onMounted(load)
                 <span v-if="folio.room_type" class="hidden truncate text-xs text-muted sm:block" :title="folio.room_type">{{ folio.room_type }}</span>
                 </div>
               </td>
-              <td class="px-4 py-1">
+              <td class="sticky left-0 bg-white px-4 py-1 transition-colors group-hover:bg-gray-100">
                 <button data-tour="fd.bill.open"
                   type="button"
                   class="block max-w-full truncate text-left font-semibold text-ink underline-offset-4 hover:text-brand hover:underline focus-visible:-outline-offset-2"

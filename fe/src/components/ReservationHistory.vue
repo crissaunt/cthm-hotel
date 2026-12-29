@@ -37,12 +37,17 @@ async function load() {
 const label: Record<string, string> = { cancelled: 'Cancelled', confirmed: 'Booking confirmed', amended: 'Changed', no_show: 'Marked no-show', guaranteed: 'Guarantee recorded', id_waived: 'Checked in without ID', card_signed: 'Registration card signed', room_charge_waived: 'Checked out with no room charge', restriction_overridden: 'Rate restriction overridden' }
 
 // What an amendment changed, in words: only the fields that differ.
-const FIELDS: Record<string, string> = { check_in_date: 'arrival', check_out_date: 'departure', adults: 'adults', children: 'children', room_type_id: 'room type', amount_after_tax: 'total' }
+const FIELDS: Record<string, string> = { check_in_date: 'arrival', check_out_date: 'departure', adults: 'adults', children: 'children', room_type: 'room type', amount_after_tax: 'total' }
+// Dates are stored with a time; names are shown whole.
+function shown(field: string, values: Record<string, unknown> | null): string {
+  const value = String(values?.[field] ?? '–')
+  return field.endsWith('_date') ? value.slice(0, 10) : value
+}
 function summary(change: Change): string {
   if (change.action !== 'amended' || !change.before || !change.after) return ''
   return Object.entries(FIELDS)
     .filter(([field]) => String(change.before?.[field] ?? '') !== String(change.after?.[field] ?? ''))
-    .map(([field, name]) => `${name} ${String(change.before?.[field] ?? '–').slice(0, 10)} → ${String(change.after?.[field] ?? '–').slice(0, 10)}`)
+    .map(([field, name]) => `${name} ${shown(field, change.before)} → ${shown(field, change.after)}`)
     .join(', ')
 }
 
