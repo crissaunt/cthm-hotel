@@ -143,6 +143,7 @@ Route::middleware(['auth:sanctum', 'permission:front_desk.view', 'property.acces
     ->group(function () {
         Route::get('/checks', [NightAuditController::class, 'checks'])->name('checks');
         Route::get('/history', [NightAuditController::class, 'history'])->name('history');
+        Route::get('/packs/{date}', [NightAuditController::class, 'pack'])->where('date', '\d{4}-\d{2}-\d{2}')->name('pack');
     });
 
 Route::middleware(['auth:sanctum', 'permission:night_audit.close', 'property.access'])
@@ -150,6 +151,7 @@ Route::middleware(['auth:sanctum', 'permission:night_audit.close', 'property.acc
     ->name('night-audit.')
     ->group(function () {
         Route::post('/close', [NightAuditController::class, 'close'])->name('close');
+        Route::put('/notes', [NightAuditController::class, 'saveNotes'])->name('notes');
     });
 
 // Marking a booking no-show changes what the night audit sees, so it needs the same right as closing the day.

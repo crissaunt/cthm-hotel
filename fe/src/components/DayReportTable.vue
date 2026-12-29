@@ -12,7 +12,7 @@ defineProps<{ rows: DayReportRow[]; empty: string; showReason?: boolean }>()
       <thead class="text-xs text-muted">
         <tr class="border-b border-brand-line">
           <th scope="col" class="px-3 py-3 font-medium">Booking</th>
-          <th scope="col" class="sticky left-0 bg-white px-3 py-3 font-medium">Guest</th>
+          <th scope="col" class="sticky left-0 bg-white print:static print:bg-transparent px-3 py-3 font-medium">Guest</th>
           <th scope="col" class="px-3 py-3 font-medium">Room</th>
           <th scope="col" class="px-3 py-3 font-medium">Stay</th>
           <th scope="col" class="px-3 py-3 font-medium">Status</th>
@@ -22,7 +22,7 @@ defineProps<{ rows: DayReportRow[]; empty: string; showReason?: boolean }>()
       <tbody>
         <tr v-for="row in rows" :key="row.id" class="border-b border-brand-line last:border-0">
           <td class="px-3 py-3 font-semibold text-ink">{{ row.ref }}</td>
-          <td class="sticky left-0 bg-white px-3 py-3 text-ink">{{ row.guest }}</td>
+          <td class="sticky left-0 bg-white print:static print:bg-transparent px-3 py-3 text-ink">{{ row.guest }}</td>
           <td class="px-3 py-3 text-ink/80">{{ row.room ? `Room ${row.room}` : `Unassigned · ${row.room_type}` }}</td>
           <td class="px-3 py-3 text-ink/80">
             {{ shortDate(row.arrival) }} to {{ shortDate(row.departure) }}

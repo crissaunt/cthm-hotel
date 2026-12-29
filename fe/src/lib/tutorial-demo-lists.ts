@@ -32,9 +32,37 @@ const PAST_AUDITS = {
   from: '2026-11-29',
   to: '2026-12-29',
   audits: [
-    { business_date: '2026-12-28', status: 'Completed with Warnings', trigger: 'Manual', room_nights: 12, amount_posted: 47040, no_shows: 1, exceptions: 2, closed_by: 'Ana Reyes', closed_at: '2026-12-29T02:10:00+08:00' },
-    { business_date: '2026-12-27', status: 'Completed', trigger: 'Manual', room_nights: 10, amount_posted: 39200, no_shows: 0, exceptions: 0, closed_by: 'Maria Reyes', closed_at: '2026-12-28T02:05:00+08:00' },
+    { business_date: '2026-12-28', status: 'Completed with Warnings', trigger: 'Manual', room_nights: 2, amount_posted: 7840, no_shows: 1, exceptions: 2, closed_by: 'Ana Reyes', closed_at: '2026-12-29T02:10:00+08:00' },
+    { business_date: '2026-12-27', status: 'Completed', trigger: 'Manual', room_nights: 0, amount_posted: 0, no_shows: 0, exceptions: 0, closed_by: 'Maria Reyes', closed_at: '2026-12-28T02:05:00+08:00' },
   ],
+}
+
+const packStay = (id: number, guest: string, room: string, status: string, arrival: string, departure: string, nights: number) =>
+  ({ id, ref: `RES-2026-0090${id}`, guest, room, room_type: 'Deluxe', status, arrival, departure, nights, adults: 2, cancellation_reason: null, cancelled_on: null })
+const roomNight = (room: string, guest: string) => ({ time: '02:10', room, guest, code: 'Room', description: 'Room night 2026-12-28', debit: 3920, credit: 0 })
+
+/** The pack of an example closed day. Its figures match the row in the list. */
+function auditPack(date: string) {
+  const audit = PAST_AUDITS.audits.find((item) => item.business_date === date) ?? PAST_AUDITS.audits[0]
+  if (audit?.business_date !== '2026-12-28') {
+    return { audit, notes: '', journal: { rows: [], totals: { debit: 0, credit: 0 } }, payments: [], arrivals: [], departures: [], in_house: [], no_shows: [], cancellations: [] }
+  }
+  const staying = [packStay(4, 'Marco Fernandez', '204', 'Checked In', '2026-12-28', '2026-12-30', 2), packStay(5, 'Vanessa Chen', '206', 'Checked In', '2026-12-27', '2026-12-30', 3)]
+  const noShow = packStay(6, 'Paolo Santos', '208', 'No Show', '2026-12-28', '2026-12-29', 1)
+  return {
+    audit,
+    notes: 'Heavy rain from 9 PM. The lift stopped for ten minutes; maintenance has checked it.',
+    journal: {
+      rows: [roomNight('204', 'Marco Fernandez'), roomNight('206', 'Vanessa Chen'), { time: '15:20', room: '', guest: 'Marco Fernandez', code: 'Payment', description: 'Cash', debit: 0, credit: 4000 }],
+      totals: { debit: 7840, credit: 4000 },
+    },
+    payments: [{ kind: 'Payment', mode: 'Cash', count: 1, amount: 4000 }],
+    arrivals: [staying[0], noShow],
+    departures: [],
+    in_house: staying,
+    no_shows: [noShow],
+    cancellations: [],
+  }
 }
 
 const openBox = (openingCash: number): OpenCashbox => ({
@@ -68,6 +96,8 @@ export function resetLists(lessonId: string | null) {
 export function listAnswer(path: string): { data: unknown } | null {
   if (path === '/billing-accounts') return { data: structuredClone(ACCOUNTS) }
   if (path === '/waitlist') return { data: structuredClone(WAITLIST) }
+  const packDate = /^\/night-audit\/packs\/([\d-]+)$/.exec(path)?.[1]
+  if (packDate) return { data: auditPack(packDate) }
   if (path === '/night-audit/history') return { data: structuredClone(PAST_AUDITS) }
   if (path === '/cashbox') return { data: structuredClone(box) }
   const [, kind, id] = /^\/billing-accounts\/(company|travel_agent)\/(\d+)$/.exec(path) ?? []

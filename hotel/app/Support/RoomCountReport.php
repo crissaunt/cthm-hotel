@@ -565,6 +565,7 @@ final class RoomCountReport
         $run = DB::table('night_audit_runs')
             ->where('property_id', $property->getKey())
             ->where('business_date', $date)
+            ->where('status', '!=', 'Draft')
             ->first(['amount_posted']);
 
         $autoPostedCents = self::cents(

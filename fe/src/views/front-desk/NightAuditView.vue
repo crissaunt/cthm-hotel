@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import PageTutorialButton from '@/components/PageTutorialButton.vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, RouterLink, useRoute, useRouter } from 'vue-router'
+import { isAxiosError } from 'axios'
 import { api, errorMessage } from '@/lib/api'
+import type { AuditJournalRow } from '@/lib/night-audit'
 import { newestLoad } from '@/lib/page-data'
 import { loadProperties, workingProperty } from '@/lib/properties'
 import { can } from '@/lib/session'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 import AuditHistory from '@/components/AuditHistory.vue'
+import AuditPackDialog from '@/components/AuditPackDialog.vue'
 import type { Property } from '@/types'
 import CheckInSidebar from '@/components/CheckInSidebar.vue'
 import { clockTime, formatMoney, readableText, requestKey, type ReservationDetail } from '@/lib/reservation-detail'
@@ -52,6 +55,8 @@ interface AuditChecks {
   can_close: boolean
   summary: { blocking_categories: number; blocking_records: number; warnings: number }
   timing: AuditTiming
+  /** The notes for the manager saved so far on the open day. */
+  notes?: string
   checks: AuditCheck[]
 }
 
@@ -63,22 +68,12 @@ interface PropertyAudit {
   error: string | null
 }
 
-interface JournalRow {
-  time: string
-  room: string
-  guest: string
-  code: string
-  description: string
-  debit: number
-  credit: number
-}
-
 interface CloseResult {
   closed_date: string
   next_business_date: string
   room_nights: number
   room_nights_total: number
-  journal: JournalRow[]
+  journal: AuditJournalRow[]
   totals: { debit: number; credit: number }
 }
 
@@ -96,6 +91,50 @@ const loadingDetail = ref(false)
 const closing = ref(false)
 const busyAction = ref<string | null>(null)
 const closeResult = ref<CloseResult | null>(null)
+
+// Notes for the manager. What is typed stays when the checks are read again; closing the day sends it along.
+const notes = ref('')
+const savedNotes = ref('')
+const savingNotes = ref(false)
+const notesError = ref('')
+const notesNotice = ref('')
+const notesChanged = computed(() => notes.value !== savedNotes.value)
+const packOpen = ref(false)
+
+function showNotes(saved: string) {
+  if (!notesChanged.value) notes.value = saved
+  savedNotes.value = saved
+}
+
+function clearNotes() {
+  notes.value = ''
+  savedNotes.value = ''
+  notesError.value = ''
+  notesNotice.value = ''
+}
+
+async function saveNotes() {
+  if (!detail.value || savingNotes.value || closing.value) return
+  const propertyId = selectedId.value
+  const text = notes.value
+  savingNotes.value = true
+  notesError.value = ''
+  notesNotice.value = ''
+  try {
+    await api.put(`/properties/${propertyId}/night-audit/notes`, { business_date: detail.value.business_date, notes: text })
+    if (selectedId.value !== propertyId) return
+    savedNotes.value = text
+    notesNotice.value = 'Notes saved.'
+  } catch (e) {
+    if (selectedId.value === propertyId) notesError.value = errorMessage(e)
+  } finally {
+    savingNotes.value = false
+  }
+}
+
+const mayLeave = () => !notesChanged.value || window.confirm('Your notes for the manager are not saved. Leave without saving them?')
+onBeforeRouteLeave(mayLeave)
+onBeforeRouteUpdate((to, from) => to.query.property === from.query.property || mayLeave())
 
 // Closing before the recommended audit time needs an explicit acknowledgement in a dialog first.
 const earlyConfirmOpen = ref(false)
@@ -120,6 +159,7 @@ const canCloseNow = computed(() =>
   && !loadingDetail.value
   && !detailError.value
   && !closing.value
+  && !savingNotes.value
   && busyAction.value === null
   && closeResult.value === null,
 )
@@ -228,7 +268,9 @@ async function loadDetail() {
   detailError.value = ''
   try {
     const checks = await fetchChecks(selectedId.value)
-    if (isNewest()) detail.value = checks
+    if (!isNewest()) return
+    detail.value = checks
+    showNotes(checks.notes ?? '')
   } catch (e) {
     if (!isNewest()) return
     detail.value = null
@@ -259,22 +301,30 @@ async function closeDay() {
   if (!detail.value || !canCloseNow.value) return
   const propertyId = selectedId.value
   const date = detail.value.business_date
+  // Unchanged notes are left out, so the API keeps the saved ones, also when a colleague saved newer ones.
+  const typedNotes = notesChanged.value ? { notes: notes.value } : {}
   const stillHere = () => selectedId.value === propertyId
   earlyConfirmOpen.value = false
   closing.value = true
   error.value = ''
   try {
-    const res = await api.post<{ data: CloseResult }>(`/properties/${propertyId}/night-audit/close`, { business_date: date })
-    if (stillHere()) closeResult.value = res.data.data
+    const res = await api.post<{ data: CloseResult }>(`/properties/${propertyId}/night-audit/close`, { business_date: date, ...typedNotes })
+    if (stillHere()) {
+      closeResult.value = res.data.data
+      savedNotes.value = notes.value
+    }
     // The header shows the business date. The day is closed even when this refresh fails.
     loadProperties().catch(() => undefined)
   } catch (e) {
     if (!stillHere()) return
     error.value = errorMessage(e)
+    const noAnswer = isAxiosError(e) && !e.response
     await loadDetail()
     // The answer can be lost after the day has closed. Without this, a second press would close the next day too.
     if (stillHere() && detail.value && detail.value.business_date > date) {
       error.value = `${formatDate(date)} is already closed. The business date is now ${formatDate(detail.value.business_date)}. Check this before you close another day.`
+      // The notes went with the close, so they must not carry over to the next day.
+      if (noAnswer) notes.value = savedNotes.value
       loadProperties().catch(() => undefined)
     }
   } finally {
@@ -384,6 +434,8 @@ watch(earlyConfirmOpen, async (open) => {
 
 watch(selectedId, () => {
   closeResult.value = null
+  packOpen.value = false
+  clearNotes()
   earlyConfirmOpen.value = false
   detail.value = null
   detailError.value = ''
@@ -471,6 +523,13 @@ onMounted(refresh)
     <section v-if="closeResult" class="mt-6 rounded-xl bg-emerald-50 p-4 text-sm text-emerald-800 ring-1 ring-emerald-200">
       Posted {{ closeResult.room_nights }} room {{ closeResult.room_nights === 1 ? 'night' : 'nights' }}
       ({{ money(closeResult.room_nights_total) }}). The business date is now {{ formatDate(closeResult.next_business_date) }}.
+      <button
+        type="button"
+        class="mt-3 flex cursor-pointer items-center gap-2 rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100"
+        @click="packOpen = true"
+      >
+        <Icon name="print" /> Open audit pack
+      </button>
     </section>
 
     <section v-if="closeResult" class="mt-4 rounded-xl bg-white p-5 ring-1 ring-brand-line">
@@ -676,9 +735,31 @@ onMounted(refresh)
 
       <section class="mt-8 rounded-xl bg-white p-5 ring-1 ring-brand-line">
         <h2 data-tour="fd.audit.notes" class="text-lg font-semibold text-ink">Notes for the manager</h2>
-        <p class="mt-1 text-xs text-muted">Weather, incidents, hand-over. They print on the audit pack.</p>
-        <textarea disabled rows="4" class="mt-4 w-full rounded-lg bg-gray-50 px-3 py-2 text-sm text-ink ring-1 ring-brand-line" />
-        <p class="mt-2 text-xs text-muted">Saving notes is not built yet.</p>
+        <p class="mt-1 text-xs text-muted">Weather, incidents, hand-over. They print on the audit pack and cannot be changed after the day is closed.</p>
+        <textarea
+          v-model="notes"
+          rows="4"
+          maxlength="5000"
+          aria-label="Notes for the manager"
+          :disabled="!canClose || closing"
+          class="mt-4 w-full rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line disabled:bg-gray-50"
+          @input="notesNotice = ''"
+        />
+        <p v-if="notesError" role="alert" class="mt-2 rounded-lg bg-rose-50 p-3 text-sm text-rose-800">The notes were not saved. {{ notesError }}</p>
+        <div class="mt-2 flex flex-wrap items-center justify-between gap-3">
+          <p role="status" class="text-xs text-muted">
+            {{ !canClose ? 'Only staff with the night audit permission can write notes.' : notesChanged ? 'Not saved yet. Closing the day saves them too.' : notesNotice }}
+          </p>
+          <button
+            v-if="canClose"
+            type="button"
+            :disabled="!notesChanged || savingNotes || closing"
+            class="cursor-pointer rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
+            @click="saveNotes"
+          >
+            {{ savingNotes ? 'Saving…' : 'Save notes' }}
+          </button>
+        </div>
       </section>
     </template>
   </template>
@@ -773,6 +854,15 @@ onMounted(refresh)
 
     <AuditHistory />
   </template>
+
+  <AuditPackDialog
+    v-if="packOpen && closeResult && selectedId !== null"
+    :property-id="selectedId"
+    :property-name="selectedProperty?.property_name ?? ''"
+    :date="closeResult.closed_date"
+    :currency="selectedProperty?.currency ?? 'PHP'"
+    @close="packOpen = false"
+  />
 
   <CheckInSidebar
     v-if="checkInDetail && selectedId !== null"

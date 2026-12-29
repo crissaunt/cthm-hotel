@@ -41,6 +41,9 @@ final class NightAudit
      */
     private const OVERDUE_AFTER_HOURS = 24;
 
+    /** A run row that only holds the notes of the open day. The close replaces it with the finished run. */
+    private const DRAFT = 'Draft';
+
     public function __construct(
         private readonly BusinessDate $businessDate,
         private readonly AuditLogger $audit,
@@ -61,7 +64,7 @@ final class NightAudit
     /**
      * The pre-close checks for the open business date. Read only: nothing is opened, posted or recorded.
      *
-     * @return array{business_date: string, next_business_date: string, can_close: bool, summary: array{blocking_categories: int, blocking_records: int, warnings: int}, timing: array{timezone: string, current_time: string, recommended_at: string, overdue_at: string, is_early: bool, is_overdue: bool, warnings: list<string>}, checks: list<array<string, mixed>>}
+     * @return array{business_date: string, next_business_date: string, can_close: bool, summary: array{blocking_categories: int, blocking_records: int, warnings: int}, timing: array{timezone: string, current_time: string, recommended_at: string, overdue_at: string, is_early: bool, is_overdue: bool, warnings: list<string>}, notes: string, checks: list<array<string, mixed>>}
      */
     public function checks(Property $property): array
     {
@@ -113,16 +116,104 @@ final class NightAudit
     }
 
     /**
+     * Everything printed for one closed day: the audit's figures, the notes, the journal, what was taken by type,
+     * and the guest lists. Read from the records, so a booking changed later shows as it is now.
+     *
+     * @return array<string, mixed>
+     */
+    public function pack(Property $property, string $date): array
+    {
+        $audit = $this->history($property, $date, $date)[0] ?? null;
+        abort_if($audit === null, Response::HTTP_NOT_FOUND, 'This day has not been closed, so it has no audit pack.');
+
+        $notes = DB::table('night_audit_runs')->where('property_id', $property->getKey())->where('business_date', $date)->value('auditor_notes');
+        $journal = $this->journal($property, $date);
+
+        $payments = DB::table('folio_payments')
+            ->join('folios', 'folios.id', '=', 'folio_payments.folio_id')
+            ->where('folios.property_id', $property->getKey())
+            ->where('folio_payments.posting_date', $date)
+            ->groupBy('folio_payments.payment_kind', 'folio_payments.mode')
+            ->orderBy('folio_payments.payment_kind')
+            ->orderBy('folio_payments.mode')
+            ->selectRaw('folio_payments.payment_kind, folio_payments.mode, COUNT(*) as entries, SUM(folio_payments.amount) as amount')
+            ->get()
+            ->map(fn (object $row): array => [
+                'kind' => (string) $row->payment_kind,
+                'mode' => (string) $row->mode,
+                'count' => (int) $row->entries,
+                'amount' => round((float) $row->amount, 2),
+            ])
+            ->all();
+
+        return [
+            'audit' => $audit,
+            'notes' => (string) $notes,
+            'journal' => $journal,
+            'payments' => $payments,
+            'arrivals' => DayReports::arrivals($property, $date)->values()->all(),
+            'departures' => DayReports::departures($property, $date)->values()->all(),
+            'in_house' => DayReports::inHouse($property, $date, $date)->values()->all(),
+            'no_shows' => DayReports::noShows($property, $date)->values()->all(),
+            'cancellations' => DayReports::cancellations($property, $date)->values()->all(),
+        ];
+    }
+
+    /**
+     * Saves the notes for the manager on the open day. $expectedDate is the date the caller saw, as in close().
+     */
+    public function saveNotes(Property $property, User $user, string $expectedDate, string $notes): string
+    {
+        return DB::transaction(function () use ($property, $user, $expectedDate, $notes): string {
+            $date = $this->businessDate->lockForClose($property)->toDateString();
+            abort_unless($date === $expectedDate, Response::HTTP_CONFLICT, 'The business date has changed. Reload the night audit.');
+
+            $before = $this->draftNotes($property, $date);
+            $saved = $this->draftQuery($property, $date)->update(['auditor_notes' => $notes, 'run_by_id' => $user->getKey(), 'updated_at' => now()]);
+
+            if ($saved === 0) {
+                DB::table('night_audit_runs')->insert([
+                    'property_id' => $property->getKey(),
+                    'business_date' => $date,
+                    'status' => self::DRAFT,
+                    'auditor_notes' => $notes,
+                    'run_by_id' => $user->getKey(),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+
+            $this->audit->record('night_audit.notes_saved', null, ['business_date' => $date, 'from' => $before, 'to' => $notes], $property, $user);
+
+            return $notes;
+        });
+    }
+
+    private function draftQuery(Property $property, string $date): Builder
+    {
+        return DB::table('night_audit_runs')
+            ->where('property_id', $property->getKey())
+            ->where('business_date', $date)
+            ->where('status', self::DRAFT);
+    }
+
+    private function draftNotes(Property $property, string $date): string
+    {
+        return (string) $this->draftQuery($property, $date)->value('auditor_notes');
+    }
+
+    /**
      * Closes the business day. $expectedDate is the date the caller saw; if the day has moved, nothing changes.
+     * $notes are the notes for the manager; null keeps the ones already saved.
      *
      * @return array{closed_date: string, next_business_date: string, room_nights: int, room_nights_total: float, exceptions: int, journal: list<array<string, mixed>>, totals: array{debit: float, credit: float}}
      */
-    public function close(Property $property, User $user, string $expectedDate): array
+    public function close(Property $property, User $user, string $expectedDate, ?string $notes = null): array
     {
         $startedAt = now();
 
         try {
-            return DB::transaction(fn (): array => $this->closeLocked($property, $user, $expectedDate, $startedAt));
+            return DB::transaction(fn (): array => $this->closeLocked($property, $user, $expectedDate, $startedAt, $notes));
         } catch (HttpException $exception) {
             // A stale date changes nothing and is not an audit attempt.
             throw $exception;
@@ -140,7 +231,7 @@ final class NightAudit
     /**
      * @return array{closed_date: string, next_business_date: string, room_nights: int, room_nights_total: float, exceptions: int, journal: list<array<string, mixed>>, totals: array{debit: float, credit: float}}
      */
-    private function closeLocked(Property $property, User $user, string $expectedDate, \DateTimeInterface $startedAt): array
+    private function closeLocked(Property $property, User $user, string $expectedDate, \DateTimeInterface $startedAt, ?string $notes): array
     {
         $date = $this->businessDate->lockForClose($property)->toDateString();
 
@@ -211,6 +302,9 @@ final class NightAudit
         $next = $this->businessDate->advance($property, $user);
         $journal = $this->journal($property, $date);
 
+        $notes ??= $this->draftNotes($property, $date);
+        $this->draftQuery($property, $date)->delete();
+
         $runId = DB::table('night_audit_runs')->insertGetId([
             'property_id' => $property->getKey(),
             'business_date' => $date,
@@ -222,6 +316,7 @@ final class NightAudit
             'run_trigger' => 'Manual',
             'run_by_id' => $user->getKey(),
             'exceptions' => $exceptions,
+            'auditor_notes' => $notes === '' ? null : $notes,
             'log' => "Closed {$date}: {$postedNights} room night(s), {$exceptions} warning(s).",
             'created_at' => now(),
             'updated_at' => now(),
@@ -262,7 +357,7 @@ final class NightAudit
     }
 
     /**
-     * @return array{business_date: string, next_business_date: string, can_close: bool, summary: array{blocking_categories: int, blocking_records: int, warnings: int}, timing: array{timezone: string, current_time: string, recommended_at: string, overdue_at: string, is_early: bool, is_overdue: bool, warnings: list<string>}, checks: list<array<string, mixed>>}
+     * @return array{business_date: string, next_business_date: string, can_close: bool, summary: array{blocking_categories: int, blocking_records: int, warnings: int}, timing: array{timezone: string, current_time: string, recommended_at: string, overdue_at: string, is_early: bool, is_overdue: bool, warnings: list<string>}, notes: string, checks: list<array<string, mixed>>}
      */
     private function report(Property $property, string $date): array
     {
@@ -280,6 +375,7 @@ final class NightAudit
                 'warnings' => $this->countOf($checks, 'warnings'),
             ],
             'timing' => $this->timing($property, $date),
+            'notes' => $this->draftNotes($property, $date),
             'checks' => $checks,
         ];
     }

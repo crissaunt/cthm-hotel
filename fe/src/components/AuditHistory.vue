@@ -3,23 +3,12 @@ import { computed, ref, watch } from 'vue'
 import { api, errorMessage } from '@/lib/api'
 import { newestLoad } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
-import { clockTime, formatMoney, shortDate } from '@/lib/reservation-detail'
+import { auditClosedAt, auditStatus, type PastAudit } from '@/lib/night-audit'
+import { formatMoney, shortDate } from '@/lib/reservation-detail'
+import AuditPackDialog from '@/components/AuditPackDialog.vue'
 import Icon from '@/components/Icon.vue'
 
 // The days already closed at one hotel, read from the record each close leaves. Read only.
-interface PastAudit {
-  business_date: string
-  status: string
-  trigger: string
-  room_nights: number
-  amount_posted: number
-  no_shows: number
-  exceptions: number
-  closed_by: string | null
-  /** The hotel's own clock, with its offset. */
-  closed_at: string
-}
-
 const propertyId = ref<number | null>(null)
 const from = ref('')
 const to = ref('')
@@ -39,8 +28,8 @@ const emptyText = computed(() => {
   return `No day was closed from ${shortDate(from.value)} to ${shortDate(to.value)}.`
 })
 
-const statusLabel = (audit: PastAudit) => (audit.status === 'Completed with Warnings' ? 'Closed with warnings' : 'Closed')
-const closedAt = (audit: PastAudit) => `${shortDate(audit.closed_at.slice(0, 10))}, ${clockTime(audit.closed_at.slice(11, 16))}`
+/** The closed day whose pack is open. */
+const packDate = ref<string | null>(null)
 
 const start = newestLoad()
 
@@ -72,7 +61,7 @@ function exportCsv() {
   const header = ['Business date', 'Status', 'Closed by', 'Closed at', 'Trigger', 'Room nights', `Posted (${currency.value})`, 'No-shows', 'Exceptions']
   const rows = audits.value.map((audit) => [
     audit.business_date,
-    statusLabel(audit),
+    auditStatus(audit),
     // A name that starts like a formula must stay text when a spreadsheet opens the file.
     (audit.closed_by ?? '').replace(/^(?=[=+\-@\t\r])/, "'"),
     audit.closed_at.slice(0, 16).replace('T', ' '),
@@ -163,19 +152,28 @@ watch(
               <span
                 :class="['whitespace-nowrap rounded-full px-2 py-1 text-xs font-medium ring-1', audit.status === 'Completed with Warnings' ? 'bg-amber-50 text-amber-800 ring-amber-200' : 'bg-emerald-50 text-emerald-700 ring-emerald-200']"
               >
-                {{ statusLabel(audit) }}
+                {{ auditStatus(audit) }}
               </span>
             </td>
             <td class="px-3 py-3 text-ink">
               {{ audit.closed_by ?? 'Not recorded' }}
-              <span class="block whitespace-nowrap text-xs text-muted">{{ closedAt(audit) }}</span>
+              <span class="block whitespace-nowrap text-xs text-muted">{{ auditClosedAt(audit) }}</span>
             </td>
             <td class="px-3 py-3 text-ink">{{ audit.trigger }}</td>
             <td class="px-3 py-3 text-right text-ink">{{ audit.room_nights }}</td>
             <td class="whitespace-nowrap px-3 py-3 text-right text-ink">{{ formatMoney(audit.amount_posted, currency) }}</td>
             <td class="px-3 py-3 text-right text-ink">{{ audit.no_shows }}</td>
             <td class="px-3 py-3 text-right text-ink">{{ audit.exceptions }}</td>
-            <td class="whitespace-nowrap px-3 py-3 text-right text-xs text-muted">Not built yet</td>
+            <td class="px-3 py-3 text-right">
+              <button
+                type="button"
+                :aria-label="`Open the audit pack for ${shortDate(audit.business_date)}`"
+                class="inline-flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg bg-white px-3 py-2 text-sm text-ink ring-1 ring-brand-line hover:bg-gray-100"
+                @click="packDate = audit.business_date"
+              >
+                <Icon name="print" /> Open pack
+              </button>
+            </td>
           </tr>
           <tr v-if="!audits.length">
             <td colspan="9" class="px-3 py-12 text-center text-sm text-muted">{{ emptyText }}</td>
@@ -183,5 +181,14 @@ watch(
         </tbody>
       </table>
     </div>
+
+    <AuditPackDialog
+      v-if="packDate && property"
+      :property-id="property.id"
+      :property-name="property.property_name"
+      :date="packDate"
+      :currency="currency"
+      @close="packDate = null"
+    />
   </section>
 </template>
