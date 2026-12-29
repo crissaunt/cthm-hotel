@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { api, errorMessage } from '@/lib/api'
+import { errorMessage } from '@/lib/api'
+import { readPage } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
 import type { HotelSummary } from '@/types'
 import Icon from '@/components/Icon.vue'
@@ -218,10 +219,12 @@ async function loadReservations() {
   if (checkInTo.value) params.check_in_to = checkInTo.value
 
   try {
-    const res = await api.get<{ data: Reservation[] }>(`/properties/${workingProperty.id}/reservations`, { params })
-    if (id !== requestId) return
-    reservations.value = res.data.data
-    listState.value = 'ready'
+    await readPage<{ data: Reservation[] }>(`/properties/${workingProperty.id}/reservations`, (body) => {
+      if (id !== requestId) return
+      reservations.value = body.data
+      listState.value = 'ready'
+      loading.value = false
+    }, params)
   } catch (e) {
     if (id !== requestId) return
     error.value = errorMessage(e)
@@ -235,10 +238,11 @@ async function loadReservations() {
 async function loadCurrency() {
   if (workingProperty.id === null) return
   try {
-    const res = await api.get<{ data: HotelSummary }>(`/properties/${workingProperty.id}/summary`)
-    currency.value = res.data.data.property.currency
-    businessDate.value = res.data.data.business_date
-    currencyReady.value = true
+    await readPage<{ data: HotelSummary }>(`/properties/${workingProperty.id}/summary`, ({ data }) => {
+      currency.value = data.property.currency
+      businessDate.value = data.business_date
+      currencyReady.value = true
+    })
   } catch (e) {
     error.value = errorMessage(e)
   }

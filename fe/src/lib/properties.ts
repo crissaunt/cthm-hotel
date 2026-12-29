@@ -1,5 +1,5 @@
 import { reactive } from 'vue'
-import { api } from './api'
+import { readPage } from './page-data'
 import type { Property } from '@/types'
 
 const KEY = 'cthm_property'
@@ -12,8 +12,12 @@ export const workingProperty = reactive<{ list: Property[]; id: number | null; l
 })
 
 export async function loadProperties(): Promise<void> {
-  const { data } = await api.get<{ data: Property[] }>('/properties')
-  workingProperty.list = data.data
+  // A reload shows the page at once with the hotels of the last visit, and corrects them when the answer arrives.
+  await readPage<{ data: Property[] }>('/properties', (body) => useProperties(body.data))
+}
+
+function useProperties(list: Property[]): void {
+  workingProperty.list = list
   let saved: number | null = null
   try {
     saved = Number(localStorage.getItem(KEY)) || null

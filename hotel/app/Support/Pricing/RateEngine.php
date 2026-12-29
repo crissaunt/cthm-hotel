@@ -96,61 +96,63 @@ final class RateEngine
     }
 
     /**
-     * The named plan, or the default plan when none is named. A named plan must be this hotel's, enabled and nightly.
-     */
-
-    /**
-     * The price of each night from $from up to (not including) $until, before tax, as a one-night stay for the room
-     * type's base occupancy: the figure an inventory grid shows. It applies the same base price, season and rate plan
-     * rules as quote(), so a one-night booking on that date costs what the grid says. Seasons that need a longer stay
-     * do not apply to a one-night price. A null plan means the hotel's default plan, or the base price when it has none.
+     * The price of each night from $from up to (not including) $until, before tax, for every room type of the hotel
+     * under each of the given rate plans, as a one-night stay for the room type's base occupancy: the figure an
+     * inventory grid shows. It applies the same base price, season and rate plan rules as quote(), so a one-night
+     * booking on that date costs what the grid says. Seasons that need a longer stay do not apply to a one-night
+     * price. With no plans, each room type has one entry, under key 0, at the base price.
      *
-     * @return list<array{date: string, rate: float, season: string|null}>
+     * The whole grid takes two queries, however many room types and plans the hotel has.
+     *
+     * @param  Collection<int, object>  $plans  rows of rate_plans with id, modifier_type and modifier_value
+     * @return array<int, array<int, list<array{date: string, rate: float, season: string|null}>>> by room type id, then plan id
      */
-    public function nightlyRates(Property $property, int $roomTypeId, string $from, string $until, ?int $ratePlanId): array
+    public function nightlyRates(Property $property, string $from, string $until, Collection $plans): array
     {
-        $roomType = DB::table('room_types')
+        $roomTypes = DB::table('room_types')
             ->where('property_id', $property->getKey())
-            ->where('id', $roomTypeId)
-            ->first(['id', 'base_price', 'single_occupancy_price', 'extra_adult_price', 'base_occupancy', 'adults_capacity']);
-
-        if ($roomType === null) {
-            throw ValidationException::withMessages(['room_type_id' => 'Choose a room type of this hotel.']);
-        }
-
-        $plan = $this->planFor($property, $ratePlanId);
-        $adults = max(1, min((int) ($roomType->base_occupancy ?? 2), (int) ($roomType->adults_capacity ?? PHP_INT_MAX)));
+            ->get(['id', 'base_price', 'single_occupancy_price', 'base_occupancy', 'adults_capacity']);
 
         $seasons = DB::table('seasons')
             ->where('property_id', $property->getKey())
             ->where('disabled', false)
-            ->where(fn ($query) => $query->whereNull('room_type_id')->orWhere('room_type_id', $roomTypeId))
             ->where('start_date', '<', $until)
             ->where('end_date', '>=', $from)
             ->get();
 
-        $nights = [];
+        $rates = [];
 
-        for ($date = Carbon::parse($from); $date->lt(Carbon::parse($until)); $date = $date->copy()->addDay()) {
-            $day = $date->toDateString();
+        foreach ($roomTypes as $roomType) {
+            $typeId = (int) $roomType->id;
+            $adults = max(1, min((int) ($roomType->base_occupancy ?? 2), (int) ($roomType->adults_capacity ?? PHP_INT_MAX)));
             $base = $adults === 1 && $roomType->single_occupancy_price !== null
                 ? (float) $roomType->single_occupancy_price
                 : (float) $roomType->base_price;
+            $typeSeasons = $seasons->filter(fn (object $season): bool => $season->room_type_id === null || (int) $season->room_type_id === $typeId);
 
-            $season = $this->seasonFor($seasons, $day, 1, $roomTypeId);
-            $rate = $season !== null ? $this->adjust($base, $season->adjustment_type, $season->adjustment_value) : $base;
-            $rate = $plan !== null ? $this->adjust($rate, $plan->modifier_type, $plan->modifier_value) : $rate;
+            for ($date = Carbon::parse($from); $date->lt(Carbon::parse($until)); $date = $date->copy()->addDay()) {
+                $day = $date->toDateString();
+                $season = $this->seasonFor($typeSeasons, $day, 1, $typeId);
+                $seasonal = $season !== null ? $this->adjust($base, $season->adjustment_type, $season->adjustment_value) : $base;
 
-            $nights[] = [
-                'date' => $day,
-                'rate' => round(max($rate, 0), 2),
-                'season' => $season?->season_name,
-            ];
+                foreach ($plans->isEmpty() ? [null] : $plans as $plan) {
+                    $rate = $plan !== null ? $this->adjust($seasonal, $plan->modifier_type, $plan->modifier_value) : $seasonal;
+
+                    $rates[$typeId][(int) ($plan->id ?? 0)][] = [
+                        'date' => $day,
+                        'rate' => round(max($rate, 0), 2),
+                        'season' => $season?->season_name,
+                    ];
+                }
+            }
         }
 
-        return $nights;
+        return $rates;
     }
 
+    /**
+     * The named plan, or the default plan when none is named. A named plan must be this hotel's, enabled and nightly.
+     */
     private function planFor(Property $property, ?int $ratePlanId): ?object
     {
         $nightly = fn ($query) => $query->whereNull('billing_basis')->orWhere('billing_basis', 'Nightly');

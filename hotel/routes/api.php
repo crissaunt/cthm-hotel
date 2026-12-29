@@ -171,7 +171,7 @@ Route::middleware(['auth:sanctum', 'permission:config.view'])->group(function ()
         ->prefix('properties/{property}/config/{resource}')
         ->name('config.')
         ->group(function () {
-            Route::get('/', [ConfigController::class, 'index'])->name('index');
+            Route::get('/', [ConfigController::class, 'index'])->middleware('read.cache')->name('index');
             Route::get('/{record}', [ConfigController::class, 'show'])->whereNumber('record')->name('show');
         });
 });
@@ -187,16 +187,16 @@ Route::middleware(['auth:sanctum', 'permission:config.manage', 'property.access'
 
 // Hotel portal (per property)
 Route::middleware(['auth:sanctum', 'property.access'])->prefix('properties/{property}')->group(function () {
-    Route::get('/summary', HotelSummaryController::class)->name('hotel.summary');
+    Route::get('/summary', HotelSummaryController::class)->middleware('read.cache')->name('hotel.summary');
 
     Route::middleware('permission:front_desk.view')->group(function () {
-        Route::get('/reservations', [ReservationController::class, 'index'])->name('front-desk.reservations.index');
-        Route::get('/in-house', [ReservationController::class, 'inHouse'])->name('front-desk.in-house');
-        Route::get('/room-types', [ReservationController::class, 'roomTypes'])->name('front-desk.room-types');
-        Route::get('/booking-options', [ReservationController::class, 'bookingOptions'])->name('front-desk.booking-options');
+        Route::get('/reservations', [ReservationController::class, 'index'])->middleware('read.cache')->name('front-desk.reservations.index');
+        Route::get('/in-house', [ReservationController::class, 'inHouse'])->middleware('read.cache')->name('front-desk.in-house');
+        Route::get('/room-types', [ReservationController::class, 'roomTypes'])->middleware('read.cache')->name('front-desk.room-types');
+        Route::get('/booking-options', [ReservationController::class, 'bookingOptions'])->middleware('read.cache')->name('front-desk.booking-options');
         Route::get('/rate-quote', [RateQuoteController::class, 'show'])->name('front-desk.rate-quote');
         Route::get('/availability', [AvailabilityController::class, 'show'])->name('front-desk.availability');
-        Route::get('/inventory', [InventoryController::class, 'show'])->name('front-desk.inventory');
+        Route::get('/inventory', [InventoryController::class, 'show'])->middleware('read.cache')->name('front-desk.inventory');
         Route::get('/waitlist', [WaitlistController::class, 'index'])->name('front-desk.waitlist.index');
         Route::post('/waitlist', [WaitlistController::class, 'store'])->name('front-desk.waitlist.store');
         Route::post('/waitlist/{reservation}/book', [WaitlistController::class, 'book'])->whereNumber('reservation')->name('front-desk.waitlist.book');
@@ -277,7 +277,7 @@ Route::middleware(['auth:sanctum', 'property.access'])->prefix('properties/{prop
 
     // Housekeeping portal. Supervisor-only actions also check housekeeping.supervise in the controller.
     Route::middleware('permission:housekeeping.view')->prefix('housekeeping')->name('housekeeping.')->group(function () {
-        Route::get('/board', [HousekeepingBoardController::class, 'board'])->name('board');
+        Route::get('/board', [HousekeepingBoardController::class, 'board'])->middleware('read.cache')->name('board');
         Route::get('/summary', [HousekeepingBoardController::class, 'summary'])->name('summary');
         Route::get('/housekeepers', [HousekeepingBoardController::class, 'housekeepers'])->name('housekeepers');
         Route::get('/tasks', [HousekeepingTaskController::class, 'index'])->name('tasks.index');

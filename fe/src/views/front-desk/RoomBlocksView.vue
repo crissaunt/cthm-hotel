@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { api, errorMessage } from '@/lib/api'
+import { readPage } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
@@ -60,8 +61,9 @@ async function loadBlocks() {
   if (workingProperty.id === null) return
   loadError.value = ''
   try {
-    const res = await api.get<{ data: RoomBlock[] }>(`/properties/${workingProperty.id}/room-blocks`)
-    blocks.value = res.data.data
+    await readPage<{ data: RoomBlock[] }>(`/properties/${workingProperty.id}/room-blocks`, (body) => {
+      blocks.value = body.data
+    })
   } catch (e) {
     loadError.value = errorMessage(e)
   }

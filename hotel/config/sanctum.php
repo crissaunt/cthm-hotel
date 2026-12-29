@@ -52,6 +52,9 @@ return [
 
     'expiration' => null,
 
+    // Writing the time a token was last used costs a database write on every request, and nothing reads it.
+    'last_used_at' => false,
+
     /*
     |--------------------------------------------------------------------------
     | Token Prefix

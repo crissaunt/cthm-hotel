@@ -4,7 +4,7 @@ import { RouterLink } from 'vue-router'
 import { errorMessage } from '@/lib/api'
 import { bookingsChanged, openNewBooking } from '@/lib/booking-form'
 import { workingProperty } from '@/lib/properties'
-import { addDays, fetchInventory, isWeekend, type InventoryGrid, type InventoryNight } from '@/lib/inventory'
+import { addDays, isWeekend, readInventory, type InventoryGrid, type InventoryNight } from '@/lib/inventory'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 import Spinner from '@/components/Spinner.vue'
@@ -94,10 +94,12 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const next = await fetchInventory(workingProperty.id, start.value || null, days.value)
-    if (id !== requestId) return
-    grid.value = next
-    start.value = next.from
+    await readInventory(workingProperty.id, start.value || null, days.value, (next) => {
+      if (id !== requestId) return
+      grid.value = next
+      start.value = next.from
+      loading.value = false
+    })
   } catch (e) {
     if (id !== requestId) return
     error.value = errorMessage(e)

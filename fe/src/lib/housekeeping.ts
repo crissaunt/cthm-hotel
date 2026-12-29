@@ -1,5 +1,6 @@
 import type { IconName } from '@fortawesome/fontawesome-svg-core'
 import { api } from './api'
+import { readPage } from './page-data'
 import { workingProperty } from './properties'
 import { can } from './session'
 
@@ -151,6 +152,13 @@ export function hkUrl(path: string): string {
 export async function loadBoard(): Promise<{ rooms: BoardRoom[]; businessDate: string }> {
   const { data } = await api.get<{ data: BoardRoom[]; meta: { business_date: string } }>(hkUrl('board'))
   return { rooms: data.data, businessDate: data.meta.business_date }
+}
+
+/** The room board for the page that shows it: the board of the last visit at once, then the fresh one when it differs. */
+export function readBoard(show: (board: { rooms: BoardRoom[]; businessDate: string }) => void): Promise<void> {
+  return readPage<{ data: BoardRoom[]; meta: { business_date: string } }>(hkUrl('board'), ({ data, meta }) =>
+    show({ rooms: data, businessDate: meta.business_date }),
+  )
 }
 
 export async function loadHousekeepers(): Promise<Housekeeper[]> {

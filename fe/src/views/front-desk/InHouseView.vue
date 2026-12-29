@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import type { IconName } from '@fortawesome/fontawesome-svg-core'
 import { api, errorMessage } from '@/lib/api'
+import { readPage } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
 import { can } from '@/lib/session'
 import Icon from '@/components/Icon.vue'
@@ -235,10 +236,12 @@ async function load() {
   if (until.value) params.until = until.value
 
   try {
-    const res = await api.get<{ data: InHouseLists }>(`/properties/${workingProperty.id}/in-house`, { params })
-    if (id !== requestId) return
-    lists.value = res.data.data
-    date.value = res.data.data.date
+    await readPage<{ data: InHouseLists }>(`/properties/${workingProperty.id}/in-house`, (body) => {
+      if (id !== requestId) return
+      lists.value = body.data
+      date.value = body.data.date
+      loading.value = false
+    }, params)
   } catch (e) {
     if (id !== requestId) return
     error.value = errorMessage(e)

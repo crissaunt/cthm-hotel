@@ -13,6 +13,8 @@ use App\Models\User;
 use App\Support\BusinessDate;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 /**
  * The hotel portal's dashboard: one property at a glance.
@@ -26,7 +28,16 @@ class HotelSummaryController extends Controller
         /** @var User $user */
         $user = $request->user();
 
-        $rooms = Room::query()->where('property_id', $property->getKey());
+        // One query for the rooms and one for the other counts: each query is a trip to the database.
+        $rooms = Room::query()->toBase()
+            ->where('property_id', $property->getKey())
+            ->groupBy('housekeeping_status', 'occupancy_status')
+            ->get(['housekeeping_status', 'occupancy_status', DB::raw('count(*) as total')]);
+
+        $counts = DB::query()
+            ->selectSub(RoomType::query()->where('property_id', $property->getKey())->selectRaw('count(*)'), 'room_types')
+            ->selectSub($property->users()->selectRaw('count(*)'), 'staff')
+            ->first();
 
         $recent = $user->hasPermission('audit.view')
             ? AuditLogResource::collection(
@@ -38,15 +49,25 @@ class HotelSummaryController extends Controller
             'property' => new PropertyResource($property),
             'business_date' => $this->businessDate->current($property)->toDateString(),
             'counts' => [
-                'rooms' => (clone $rooms)->count(),
-                'room_types' => RoomType::query()->where('property_id', $property->getKey())->count(),
-                'staff' => $property->users()->count(),
+                'rooms' => (int) $rooms->sum('total'),
+                'room_types' => (int) $counts->room_types,
+                'staff' => (int) $counts->staff,
             ],
-            'housekeeping' => (clone $rooms)->selectRaw('housekeeping_status as status, count(*) as total')
-                ->groupBy('housekeeping_status')->pluck('total', 'status'),
-            'occupancy' => (clone $rooms)->selectRaw('occupancy_status as status, count(*) as total')
-                ->groupBy('occupancy_status')->pluck('total', 'status'),
+            'housekeeping' => $this->totals($rooms, 'housekeeping_status'),
+            'occupancy' => $this->totals($rooms, 'occupancy_status'),
             'recent_activity' => $recent,
         ]]);
+    }
+
+    /**
+     * How many rooms are in each state of one status column.
+     *
+     * @param  Collection<int, object>  $rooms
+     * @return Collection<string, int>
+     */
+    private function totals(Collection $rooms, string $column): Collection
+    {
+        return $rooms->groupBy(fn (object $row): string => (string) $row->{$column})
+            ->map(fn (Collection $rows): int => (int) $rows->sum('total'));
     }
 }

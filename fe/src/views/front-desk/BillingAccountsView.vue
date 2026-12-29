@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api, errorMessage } from '@/lib/api'
+import { readPage } from '@/lib/page-data'
 import { can } from '@/lib/session'
 import { workingProperty } from '@/lib/properties'
 import { formatMoney, shortDate } from '@/lib/reservation-detail'
@@ -56,8 +57,10 @@ async function load() {
   loadError.value = ''
   loading.value = true
   try {
-    const res = await api.get<{ data: BillingAccount[] }>(`/properties/${workingProperty.id}/billing-accounts`)
-    accounts.value = res.data.data
+    await readPage<{ data: BillingAccount[] }>(`/properties/${workingProperty.id}/billing-accounts`, (body) => {
+      accounts.value = body.data
+      loading.value = false
+    })
   } catch (e) {
     loadError.value = errorMessage(e)
   } finally {

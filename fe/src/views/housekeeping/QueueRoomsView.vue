@@ -3,7 +3,8 @@ import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
-import { api, errorMessage } from '@/lib/api'
+import { errorMessage } from '@/lib/api'
+import { readPage } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
 import { hkUrl } from '@/lib/housekeeping'
 
@@ -48,9 +49,10 @@ async function load() {
   loading.value = true
   loadError.value = ''
   try {
-    const res = await api.get<{ data: { rooms: QueueRoom[]; without_room: number } }>(hkUrl('queue-rooms'))
-    rooms.value = res.data.data.rooms
-    withoutRoom.value = res.data.data.without_room
+    await readPage<{ data: { rooms: QueueRoom[]; without_room: number } }>(hkUrl('queue-rooms'), (body) => {
+      rooms.value = body.data.rooms
+      withoutRoom.value = body.data.without_room
+    })
   } catch (e) {
     loadError.value = errorMessage(e)
   } finally {

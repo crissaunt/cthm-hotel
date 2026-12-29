@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/lib/api'
+import { readPage } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
 import { formatMoney, shortDate } from '@/lib/reservation-detail'
 import Icon from '@/components/Icon.vue'
@@ -41,8 +42,10 @@ async function load(): Promise<void> {
   error.value = ''
 
   try {
-    const response = await api.get<{ data: WaitlistEntry[] }>(base())
-    entries.value = response.data.data
+    await readPage<{ data: WaitlistEntry[] }>(base(), (body) => {
+      entries.value = body.data
+      loading.value = false
+    })
   } catch (e) {
     error.value = errorMessage(e)
   } finally {

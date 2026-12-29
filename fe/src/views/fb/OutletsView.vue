@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { api, errorMessage } from '@/lib/api'
+import { errorMessage } from '@/lib/api'
+import { readPage } from '@/lib/page-data'
 import { outletsUrl, type Outlet, type OutletList } from '@/lib/outlets'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
@@ -15,8 +16,9 @@ const editing = ref<Outlet | null>(null)
 async function load() {
   error.value = ''
   try {
-    const { data } = await api.get<{ data: OutletList }>(outletsUrl())
-    list.value = data.data
+    await readPage<{ data: OutletList }>(outletsUrl(), (body) => {
+      list.value = body.data
+    })
   } catch (e) {
     error.value = errorMessage(e)
   }

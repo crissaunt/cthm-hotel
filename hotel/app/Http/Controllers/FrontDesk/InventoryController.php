@@ -11,6 +11,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -110,7 +111,9 @@ class InventoryController extends Controller
             ->where(fn (Builder $nightly) => $nightly->whereNull('billing_basis')->orWhere('billing_basis', 'Nightly'))
             ->orderByDesc('is_default')
             ->orderBy('rate_plan_name')
-            ->get(['id', 'rate_plan_name', 'code', 'is_default']);
+            ->get(['id', 'rate_plan_name', 'code', 'is_default', 'modifier_type', 'modifier_value']);
+
+        $rates = $this->rates->nightlyRates($property, $start, $end, $plans);
 
         $totals = array_fill_keys($dates, ['rooms' => 0, 'sold' => 0, 'blocked' => 0, 'unassigned' => 0]);
         $types = [];
@@ -150,7 +153,7 @@ class InventoryController extends Controller
                 'rooms' => $inventory,
                 'out_of_order' => $outOfOrder,
                 'nights' => $nights,
-                'rates' => $this->rateRows($property, $typeId, $plans, $start, $end),
+                'rates' => $this->rateRows($plans, $rates[$typeId] ?? []),
             ];
         }
 
@@ -176,9 +179,11 @@ class InventoryController extends Controller
     /**
      * One row of nightly prices per open nightly rate plan, default first. With no plans, one row at the base price.
      *
-     * @return list<array{plan_id: int|null, name: string, code: string|null, is_default: bool, nights: list<array{date: string, rate: float}>}>
+     * @param  Collection<int, object>  $plans
+     * @param  array<int, list<array{date: string, rate: float, season: string|null}>>  $rates  one room type's nights, by plan id
+     * @return list<array{plan_id: int|null, name: string, code: string|null, is_default: bool, nights: list<array{date: string, rate: float, season: string|null}>}>
      */
-    private function rateRows(Property $property, int $roomTypeId, $plans, string $start, string $end): array
+    private function rateRows(Collection $plans, array $rates): array
     {
         if ($plans->isEmpty()) {
             return [[
@@ -186,7 +191,7 @@ class InventoryController extends Controller
                 'name' => 'Base rate',
                 'code' => null,
                 'is_default' => true,
-                'nights' => $this->rates->nightlyRates($property, $roomTypeId, $start, $end, null),
+                'nights' => $rates[0] ?? [],
             ]];
         }
 
@@ -195,7 +200,7 @@ class InventoryController extends Controller
             'name' => (string) $plan->rate_plan_name,
             'code' => $plan->code,
             'is_default' => (bool) $plan->is_default,
-            'nights' => $this->rates->nightlyRates($property, $roomTypeId, $start, $end, (int) $plan->id),
+            'nights' => $rates[(int) $plan->id] ?? [],
         ])->values()->all();
     }
 }

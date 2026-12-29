@@ -2,7 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import type { IconName } from '@fortawesome/fontawesome-svg-core'
-import { api, errorMessage } from '@/lib/api'
+import { errorMessage } from '@/lib/api'
+import { readPage } from '@/lib/page-data'
 import { can, session } from '@/lib/session'
 import { workingProperty } from '@/lib/properties'
 import { shortDate } from '@/lib/reservation-detail'
@@ -174,9 +175,10 @@ async function loadSummary() {
   states.value.summary = 'loading'
   errors.value.summary = ''
   try {
-    const res = await api.get<{ data: HotelSummary }>(`/properties/${workingProperty.id}/summary`)
-    summary.value = res.data.data
-    states.value.summary = 'ready'
+    await readPage<{ data: HotelSummary }>(`/properties/${workingProperty.id}/summary`, (body) => {
+      summary.value = body.data
+      states.value.summary = 'ready'
+    })
   } catch (e) {
     errors.value.summary = errorMessage(e)
     states.value.summary = 'error'
@@ -189,9 +191,10 @@ async function loadDay() {
   errors.value.day = ''
   try {
     // With no date, the list is for the hotel's business date.
-    const res = await api.get<{ data: DayLists }>(`/properties/${workingProperty.id}/in-house`)
-    day.value = res.data.data
-    states.value.day = 'ready'
+    await readPage<{ data: DayLists }>(`/properties/${workingProperty.id}/in-house`, (body) => {
+      day.value = body.data
+      states.value.day = 'ready'
+    })
   } catch (e) {
     errors.value.day = errorMessage(e)
     states.value.day = 'error'
@@ -208,9 +211,10 @@ async function loadRooms() {
   states.value.rooms = 'loading'
   errors.value.rooms = ''
   try {
-    const res = await api.get<{ data: RoomRow[] }>(`/properties/${workingProperty.id}/config/rooms`)
-    rooms.value = res.data.data
-    states.value.rooms = 'ready'
+    await readPage<{ data: RoomRow[] }>(`/properties/${workingProperty.id}/config/rooms`, (body) => {
+      rooms.value = body.data
+      states.value.rooms = 'ready'
+    })
   } catch (e) {
     errors.value.rooms = errorMessage(e)
     states.value.rooms = 'error'

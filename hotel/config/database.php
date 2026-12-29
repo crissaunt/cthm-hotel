@@ -2,6 +2,7 @@
 
 use Illuminate\Support\Str;
 use Pdo\Mysql;
+use Pdo\Pgsql;
 
 return [
 
@@ -95,8 +96,18 @@ return [
             'charset' => env('DB_CHARSET', 'utf8'),
             'prefix' => '',
             'prefix_indexes' => true,
-            'search_path' => 'public',
+            // Setting the search path is one more trip to the server on every request. A kept-open connection
+            // leaves it out and relies on the server's own default, which already includes public.
+            'search_path' => env('DB_PERSISTENT', false) ? null : 'public',
             'sslmode' => env('DB_SSLMODE', 'prefer'),
+            'options' => extension_loaded('pdo_pgsql') ? [
+                // Keep the connection open between requests. Opening one to a database in another region takes
+                // about half a second. Each web server process holds one connection, so the number of processes
+                // (hotel/docker/apache.conf) must stay below the database's connection limit.
+                PDO::ATTR_PERSISTENT => (bool) env('DB_PERSISTENT', false),
+                // Send each query and its values together: one trip instead of three (prepare, run, clean up).
+                (PHP_VERSION_ID >= 80400 ? Pgsql::ATTR_DISABLE_PREPARES : PDO::PGSQL_ATTR_DISABLE_PREPARES) => true,
+            ] : [],
         ],
 
         'sqlsrv' => [
@@ -160,7 +171,10 @@ return [
             'password' => env('REDIS_PASSWORD'),
             'port' => env('REDIS_PORT', '6379'),
             'database' => env('REDIS_DB', '0'),
-            'max_retries' => env('REDIS_MAX_RETRIES', 3),
+            // Give up quickly when Redis is away, so the page falls back to the database instead of hanging.
+            'timeout' => (float) env('REDIS_TIMEOUT', 1),
+            'read_timeout' => (float) env('REDIS_READ_TIMEOUT', 1),
+            'max_retries' => env('REDIS_MAX_RETRIES', 1),
             'backoff_algorithm' => env('REDIS_BACKOFF_ALGORITHM', 'decorrelated_jitter'),
             'backoff_base' => env('REDIS_BACKOFF_BASE', 100),
             'backoff_cap' => env('REDIS_BACKOFF_CAP', 1000),
@@ -173,7 +187,10 @@ return [
             'password' => env('REDIS_PASSWORD'),
             'port' => env('REDIS_PORT', '6379'),
             'database' => env('REDIS_CACHE_DB', '1'),
-            'max_retries' => env('REDIS_MAX_RETRIES', 3),
+            // Give up quickly when Redis is away, so the page falls back to the database instead of hanging.
+            'timeout' => (float) env('REDIS_TIMEOUT', 1),
+            'read_timeout' => (float) env('REDIS_READ_TIMEOUT', 1),
+            'max_retries' => env('REDIS_MAX_RETRIES', 1),
             'backoff_algorithm' => env('REDIS_BACKOFF_ALGORITHM', 'decorrelated_jitter'),
             'backoff_base' => env('REDIS_BACKOFF_BASE', 100),
             'backoff_cap' => env('REDIS_BACKOFF_CAP', 1000),

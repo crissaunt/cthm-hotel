@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { api, errorMessage } from '@/lib/api'
+import { readPage, readPages } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 import Spinner from '@/components/Spinner.vue'
 import RoomTransferDialog from '@/components/RoomTransferDialog.vue'
 import { isUnconfirmed, UNCONFIRMED_STATUSES } from '@/lib/reservation-detail'
-import { fetchInventory, type InventoryGrid } from '@/lib/inventory'
+import { readInventory, type InventoryGrid } from '@/lib/inventory'
 
 // Placeholders shown while the plan loads. Two shapes of bar a room, so the rows do not look like a pattern of real stays.
 const LOADING_ROWS = 9
@@ -309,17 +310,17 @@ async function loadRooms() {
   roomsError.value = ''
   try {
     const base = `/properties/${propertyId}`
-    const [roomRes, typeRes, blockRes] = await Promise.all([
-      api.get<{ data: Room[] }>(`${base}/config/rooms`),
-      api.get<{ data: RoomType[] }>(`${base}/config/room_types`),
-      api.get<{ data: RoomBlock[] }>(`${base}/room-blocks`),
-    ])
-    // The user may have switched hotel while this was loading.
-    if (propertyId !== workingProperty.id) return
-    rooms.value = roomRes.data.data
-    roomTypes.value = typeRes.data.data
-    blocks.value = blockRes.data.data.filter((block) => block.status === 'Active')
-    roomsState.value = 'ready'
+    await readPages<[{ data: Room[] }, { data: RoomType[] }, { data: RoomBlock[] }]>(
+      [{ url: `${base}/config/rooms` }, { url: `${base}/config/room_types` }, { url: `${base}/room-blocks` }],
+      (roomRes, typeRes, blockRes) => {
+        // The user may have switched hotel while this was loading.
+        if (propertyId !== workingProperty.id) return
+        rooms.value = roomRes.data
+        roomTypes.value = typeRes.data
+        blocks.value = blockRes.data.filter((block) => block.status === 'Active')
+        roomsState.value = 'ready'
+      },
+    )
   } catch (e) {
     if (propertyId !== workingProperty.id) return
     roomsError.value = errorMessage(e)
@@ -333,10 +334,11 @@ async function loadBookings() {
   if (bookingsState.value !== 'ready') bookingsState.value = 'loading'
   bookingsError.value = ''
   try {
-    const res = await api.get<{ data: Booking[] }>(`/properties/${propertyId}/reservations`)
-    if (propertyId !== workingProperty.id) return
-    bookings.value = res.data.data
-    bookingsState.value = 'ready'
+    await readPage<{ data: Booking[] }>(`/properties/${propertyId}/reservations`, (body) => {
+      if (propertyId !== workingProperty.id) return
+      bookings.value = body.data
+      bookingsState.value = 'ready'
+    })
   } catch (e) {
     if (propertyId !== workingProperty.id) return
     bookingsError.value = errorMessage(e)
@@ -356,8 +358,11 @@ async function loadInventory() {
   inventoryLoading.value = true
   inventoryError.value = ''
   try {
-    const grid = await fetchInventory(workingProperty.id, start.value, dayCount.value)
-    if (request === inventoryRequest) inventory.value = grid
+    await readInventory(workingProperty.id, start.value, dayCount.value, (grid) => {
+      if (request !== inventoryRequest) return
+      inventory.value = grid
+      inventoryLoading.value = false
+    })
   } catch (e) {
     if (request === inventoryRequest) inventoryError.value = errorMessage(e)
   } finally {
@@ -390,25 +395,30 @@ async function loadBusinessDate() {
   const propertyId = workingProperty.id
   if (propertyId === null) return
   try {
-    const res = await api.get<{ data: { business_date: string } }>(`/properties/${propertyId}/business-date`)
+    await readPage<{ data: { business_date: string } }>(`/properties/${propertyId}/business-date`, (body) => {
+      if (propertyId !== workingProperty.id) return
+      // The plan opens on the business date, and follows it when the day has moved on since the last visit.
+      const opened = !businessDate.value || start.value === businessDate.value
+      const shown = start.value
+      businessDate.value = body.data.business_date
+      if (opened) start.value = businessDate.value
+      datesReady.value = true
+      // The prices are for the days on screen, so they wait for the date. A changed date loads them by itself.
+      if (start.value === shown) void loadInventory()
+    })
     if (propertyId !== workingProperty.id) return
-    const firstLoad = !businessDate.value
-    businessDate.value = res.data.data.business_date
-    if (firstLoad) start.value = businessDate.value
   } catch (e) {
     if (propertyId !== workingProperty.id) return
     error.value = errorMessage(e)
+    if (!datesReady.value) void loadInventory()
   }
   datesReady.value = true
 }
 
-async function load() {
+function load() {
   void loadRooms()
   void loadBookings()
-  // The prices are for the days on screen, so they wait for the date. A changed date loads them by itself.
-  const shown = start.value
-  await loadBusinessDate()
-  if (start.value === shown) void loadInventory()
+  void loadBusinessDate()
 }
 
 // Another hotel: nothing of the last one may stay on screen while the new one loads.

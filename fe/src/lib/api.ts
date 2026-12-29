@@ -6,7 +6,8 @@ export const TOKEN_KEY = 'cthm_token'
 export const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL ?? 'http://localhost:8000/api',
   headers: { Accept: 'application/json' },
-  timeout: 15000,
+  // The server sleeps when nobody uses it and takes up to a minute to wake.
+  timeout: 75000,
 })
 
 api.interceptors.request.use((config) => {

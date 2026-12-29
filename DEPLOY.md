@@ -67,6 +67,10 @@ The free plan sleeps after about 15 minutes with no requests. The next request t
 | `DB_SSLMODE` | `require` | render.yaml |
 | `LOG_CHANNEL` | `stderr` (shows in Render's logs) | render.yaml |
 | `QUEUE_CONNECTION` | `sync` (no worker on the free plan) | render.yaml |
+| `CACHE_STORE` | `failover` (Redis, then the database when Redis is away) | render.yaml |
+| `REDIS_URL` | the internal address of the Render Key Value instance `cthm-hotel-cache` | Render dashboard |
+| `PAGE_CACHE_SECONDS` | `60`; `0` turns off keeping page answers | render.yaml |
+| `DB_PERSISTENT` | `true`: keeps database connections open between requests | Dockerfile |
 | `VITE_API_URL` | `https://<api>/api` | Cloudflare Pages |
 
 ## Limits to know

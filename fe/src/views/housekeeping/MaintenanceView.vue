@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { api, errorMessage, fieldErrors } from '@/lib/api'
+import { newestLoad, readPage } from '@/lib/page-data'
 import { canSupervise, canUpdate, hkUrl, loadBoard, priorities, priorityStyles, shortDateTime, type BoardRoom, type MaintenanceRequest } from '@/lib/housekeeping'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
@@ -19,10 +20,14 @@ const form = ref({ subject: '', room_id: '' as string | number, priority: 'Mediu
 const resolving = ref<number | null>(null)
 const resolution = ref('')
 
+const startLoad = newestLoad()
+
 async function load() {
+  const isNewest = startLoad()
   try {
-    const { data } = await api.get<{ data: MaintenanceRequest[] }>(hkUrl('maintenance'), { params: { status: show.value } })
-    requests.value = data.data
+    await readPage<{ data: MaintenanceRequest[] }>(hkUrl('maintenance'), (body) => {
+      if (isNewest()) requests.value = body.data
+    }, { status: show.value })
   } catch (e) {
     error.value = errorMessage(e)
   }

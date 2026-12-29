@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
-import { api, errorMessage } from '@/lib/api'
+import { errorMessage } from '@/lib/api'
+import { newestLoad, readPage } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
 import type { DayReportRow } from '@/lib/day-reports'
 import Alert from '@/components/Alert.vue'
@@ -43,25 +44,28 @@ const noShows = ref<DayReportRow[]>([])
 const cancellations = ref<DayReportRow[]>([])
 const inHouse = ref<DayReportRow[]>([])
 
+const startLoad = newestLoad()
+
 async function load() {
+  const isNewest = startLoad()
   if (workingProperty.id === null || tab.value === 'room-count') return
   loading.value = true
   error.value = ''
   try {
-    const res = await api.get<{ data: DayReportResponse }>(`/properties/${workingProperty.id}/reports/${endpoints[tab.value]}`, {
-      params: date.value ? { date: date.value } : {},
-    })
-    const data = res.data.data
-    date.value = data.date
-    arrivals.value = data.arrivals ?? []
-    departures.value = data.departures ?? []
-    noShows.value = data.no_shows ?? []
-    cancellations.value = data.cancellations ?? []
-    inHouse.value = data.guests ?? []
+    await readPage<{ data: DayReportResponse }>(`/properties/${workingProperty.id}/reports/${endpoints[tab.value]}`, ({ data }) => {
+      if (!isNewest()) return
+      date.value = data.date
+      arrivals.value = data.arrivals ?? []
+      departures.value = data.departures ?? []
+      noShows.value = data.no_shows ?? []
+      cancellations.value = data.cancellations ?? []
+      inHouse.value = data.guests ?? []
+      loading.value = false
+    }, date.value ? { date: date.value } : {})
   } catch (e) {
-    error.value = errorMessage(e)
+    if (isNewest()) error.value = errorMessage(e)
   } finally {
-    loading.value = false
+    if (isNewest()) loading.value = false
   }
 }
 

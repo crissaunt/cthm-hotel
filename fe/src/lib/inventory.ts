@@ -1,4 +1,4 @@
-import { api } from '@/lib/api'
+import { readPage } from '@/lib/page-data'
 
 /** One night of one room type in the inventory grid. Free goes below zero when the type is overbooked. */
 export interface InventoryNight {
@@ -50,12 +50,14 @@ export interface InventoryGrid {
 /** Most nights the server returns in one grid. */
 export const MAX_INVENTORY_DAYS = 31
 
-/** The inventory grid of one property. With no start date it opens on the hotel's business date. */
-export async function fetchInventory(propertyId: number, from: string | null, days: number): Promise<InventoryGrid> {
+/**
+ * The inventory grid of one property. With no start date it opens on the hotel's business date.
+ * `show` gets the grid of the last visit at once, when there is one, and then the fresh one when it differs.
+ */
+export function readInventory(propertyId: number, from: string | null, days: number, show: (grid: InventoryGrid) => void): Promise<void> {
   const params: Record<string, string | number> = { days: Math.min(Math.max(days, 1), MAX_INVENTORY_DAYS) }
   if (from) params.from = from
-  const res = await api.get<{ data: InventoryGrid }>(`/properties/${propertyId}/inventory`, { params })
-  return res.data.data
+  return readPage<{ data: InventoryGrid }>(`/properties/${propertyId}/inventory`, (body) => show(body.data), params)
 }
 
 /** A date plus a number of days, as an ISO date. Works in UTC so a time zone never shifts the day. */

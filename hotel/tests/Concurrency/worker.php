@@ -11,6 +11,7 @@ use App\Models\Property;
 use App\Models\User;
 use App\Support\BusinessDate;
 use App\Support\Folio\Deposits;
+use App\Support\Folio\Folios;
 use App\Support\Folio\Ledger;
 use App\Support\Money;
 use App\Support\NightAudit;
@@ -46,6 +47,7 @@ $deposits = app(Deposits::class);
 
 try {
     $result = match ($action) {
+        'open-folios' => app(Folios::class)->openMissing($property),
         'refund' => DB::transaction(function () use ($property, $dates, $ledger, $args) {
             $dates->lockForPosting($property);
             $folio = $ledger->lockOpenFolio($property, $args['folio_id']);

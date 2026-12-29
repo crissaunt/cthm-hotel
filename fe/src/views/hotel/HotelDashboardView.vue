@@ -2,7 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import type { IconName } from '@fortawesome/fontawesome-svg-core'
-import { api, errorMessage } from '@/lib/api'
+import { errorMessage } from '@/lib/api'
+import { readPage } from '@/lib/page-data'
 import { can, session } from '@/lib/session'
 import { workingProperty } from '@/lib/properties'
 import { clockTime } from '@/lib/reservation-detail'
@@ -65,7 +66,9 @@ async function load() {
   if (workingProperty.id === null) return
   error.value = ''
   try {
-    summary.value = (await api.get<{ data: HotelSummary }>(`/properties/${workingProperty.id}/summary`)).data.data
+    await readPage<{ data: HotelSummary }>(`/properties/${workingProperty.id}/summary`, (body) => {
+      summary.value = body.data
+    })
   } catch (e) {
     error.value = errorMessage(e)
   }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, errorMessage } from '@/lib/api'
+import { newestLoad, readPage } from '@/lib/page-data'
 import { session } from '@/lib/session'
 import { canSupervise, canUpdate, hkUrl, priorityStyles, shortDateTime, statusStyles, type HousekeepingTask } from '@/lib/housekeeping'
 import Icon from '@/components/Icon.vue'
@@ -35,16 +36,22 @@ function onTaskCreated(room: string) {
   load()
 }
 
+const startLoad = newestLoad()
+
 async function load() {
+  const isNewest = startLoad()
   loading.value = true
   try {
-    const { data } = await api.get<{ data: HousekeepingTask[] }>(hkUrl('tasks'), { params: { scope: scope.value } })
-    tasks.value = data.data
-    error.value = ''
+    await readPage<{ data: HousekeepingTask[] }>(hkUrl('tasks'), (body) => {
+      if (!isNewest()) return
+      tasks.value = body.data
+      loading.value = false
+    }, { scope: scope.value })
+    if (isNewest()) error.value = ''
   } catch (e) {
-    error.value = errorMessage(e)
+    if (isNewest()) error.value = errorMessage(e)
   } finally {
-    loading.value = false
+    if (isNewest()) loading.value = false
   }
 }
 

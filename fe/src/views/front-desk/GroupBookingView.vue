@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
 import { api, errorMessage, fieldErrors } from '@/lib/api'
+import { newestLoad, readPage } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
 import { formatMoney, shortDate } from '@/lib/reservation-detail'
 import { parseGuestRows } from '@/lib/group-names'
@@ -109,8 +110,11 @@ const statusFilter = ref('all')
 const arrivalFrom = ref('')
 const arrivalTo = ref('')
 
+const startGroupLoad = newestLoad()
+
 async function loadGroups() {
   if (workingProperty.id === null) return
+  const isNewest = startGroupLoad()
   listError.value = ''
   const params: Record<string, string> = {}
   if (search.value.trim()) params.search = search.value.trim()
@@ -118,10 +122,11 @@ async function loadGroups() {
   if (arrivalFrom.value) params.arrival_from = arrivalFrom.value
   if (arrivalTo.value) params.arrival_to = arrivalTo.value
   try {
-    const res = await api.get<{ data: GroupRow[] }>(`${base()}/group-bookings`, { params })
-    groups.value = res.data.data
+    await readPage<{ data: GroupRow[] }>(`${base()}/group-bookings`, (body) => {
+      if (isNewest()) groups.value = body.data
+    }, params)
   } catch (e) {
-    listError.value = errorMessage(e)
+    if (isNewest()) listError.value = errorMessage(e)
   }
 }
 

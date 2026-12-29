@@ -1,6 +1,8 @@
 <?php
 
+use App\Http\Middleware\CachePropertyRead;
 use App\Http\Middleware\EnsurePropertyAccess;
+use App\Http\Middleware\ForgetPropertyReads;
 use App\Http\Middleware\RequirePermission;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -18,7 +20,10 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias([
             'permission' => RequirePermission::class,
             'property.access' => EnsurePropertyAccess::class,
+            'read.cache' => CachePropertyRead::class,
         ]);
+
+        $middleware->api(append: [ForgetPropertyReads::class]);
 
         $middleware->redirectGuestsTo(
             fn (Request $request) => $request->is('api/*') ? null : '/',

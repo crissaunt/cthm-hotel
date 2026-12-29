@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api, errorMessage } from '@/lib/api'
+import { errorMessage } from '@/lib/api'
+import { readPages } from '@/lib/page-data'
 import { openNewBooking } from '@/lib/booking-form'
 import { workingProperty } from '@/lib/properties'
 import { isUnconfirmed } from '@/lib/reservation-detail'
@@ -224,13 +225,12 @@ async function load() {
 
   try {
     const base = `/properties/${workingProperty.id}`
-    const [guestRes, summaryRes] = await Promise.all([
-      api.get<{ data: Guest[] }>(`${base}/guests`),
-      api.get<{ data: HotelSummary }>(`${base}/summary`),
-    ])
-    guestList.value = guestRes.data.data
-    currency.value = summaryRes.data.data.property.currency
-    loaded.value = true
+    await readPages<[{ data: Guest[] }, { data: HotelSummary }]>([{ url: `${base}/guests` }, { url: `${base}/summary` }], (guests, summary) => {
+      guestList.value = guests.data
+      currency.value = summary.data.property.currency
+      loaded.value = true
+      loading.value = false
+    })
   } catch (e) {
     error.value = errorMessage(e)
   } finally {

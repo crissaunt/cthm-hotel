@@ -64,17 +64,17 @@ async function loadRecords() {
 
 async function loadOptions() {
   const next: Record<string, Option[]> = {}
-  for (const field of schema.value?.fields ?? []) {
-    if ((field.type !== 'relation' && field.type !== 'multirelation') || !field.resource) continue
+  await Promise.all((schema.value?.fields ?? []).map(async (field) => {
+    if ((field.type !== 'relation' && field.type !== 'multirelation') || !field.resource) return
     const related = schemas.value.find((s) => s.key === field.resource)
-    if (!related) continue
+    if (!related) return
     const rows = (await api.get<{ data: ConfigRecord[] }>(`${base.value}/${related.key}`)).data.data
     const valueKey = field.value ?? 'id'
     next[field.name] = rows.map((row) => ({
       value: row[valueKey] as string | number,
       label: String(row[related.title] ?? row.id),
     }))
-  }
+  }))
   options.value = next
 }
 

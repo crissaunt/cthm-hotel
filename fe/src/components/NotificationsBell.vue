@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { api } from '@/lib/api'
+import { readPage } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
 import Icon from '@/components/Icon.vue'
 
@@ -41,7 +41,9 @@ function short(date: string): string {
 async function load() {
   if (workingProperty.id === null) return
   try {
-    day.value = (await api.get<{ data: DayLists }>(`/properties/${workingProperty.id}/in-house`)).data.data
+    await readPage<{ data: DayLists }>(`/properties/${workingProperty.id}/in-house`, (body) => {
+      day.value = body.data
+    })
     failed.value = false
   } catch {
     failed.value = true

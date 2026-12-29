@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/lib/api'
+import { readPage } from '@/lib/page-data'
 import { menuUrl, type MenuItem, type MenuList } from '@/lib/menu'
 import { pesos } from '@/lib/restaurant-pos'
 import Icon from '@/components/Icon.vue'
@@ -27,8 +28,9 @@ const visibleItems = computed<MenuItem[]>(() => {
 async function load() {
   error.value = ''
   try {
-    const { data } = await api.get<{ data: MenuList }>(menuUrl('items'))
-    list.value = data.data
+    await readPage<{ data: MenuList }>(menuUrl('items'), (body) => {
+      list.value = body.data
+    })
   } catch (e) {
     error.value = errorMessage(e)
   }

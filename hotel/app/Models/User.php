@@ -60,7 +60,7 @@ class User extends Authenticatable
 
     /**
      * Whether an active user holds the permission through any of their roles.
-     * Read on every call, so a change to roles takes effect on the next request.
+     * Each request reads the user's permissions once, so a change to roles takes effect on the next request.
      */
     public function hasPermission(string $key): bool
     {
@@ -68,9 +68,34 @@ class User extends Authenticatable
             return false;
         }
 
-        return $this->roles()
-            ->whereHas('permissions', fn ($query) => $query->where('key', $key))
-            ->exists();
+        return in_array($key, $this->permissionKeys(), true);
+    }
+
+    /**
+     * Every permission of the user's roles. One request checks several, so the list is kept on the request:
+     * one trip to the database instead of one per check. Outside a request nothing is kept.
+     *
+     * @return list<string>
+     */
+    private function permissionKeys(): array
+    {
+        $request = request();
+        $attribute = "permission_keys.{$this->getKey()}";
+
+        if ($request->attributes->has($attribute)) {
+            return $request->attributes->get($attribute);
+        }
+
+        $keys = Permission::query()
+            ->whereHas('roles', fn ($query) => $query->whereIn('roles.id', $this->roles()->select('roles.id')))
+            ->pluck('key')
+            ->all();
+
+        if ($request->route() !== null) {
+            $request->attributes->set($attribute, $keys);
+        }
+
+        return $keys;
     }
 
     /**

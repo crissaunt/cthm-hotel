@@ -99,13 +99,28 @@ return [
 
         'failover' => [
             'driver' => 'failover',
+            // Redis first. When it is away, the database takes over, so the app stays up without it.
             'stores' => [
+                'redis',
                 'database',
-                'array',
             ],
         ],
 
     ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Page Data
+    |--------------------------------------------------------------------------
+    |
+    | How many seconds the answers of the busiest read-only pages are kept (see
+    | App\Http\Middleware\CachePropertyRead). Any change made in a property drops
+    | its kept answers at once, so this is only the limit for changes made some
+    | other way, such as a console command. 0 turns it off.
+    |
+    */
+
+    'page_seconds' => (int) env('PAGE_CACHE_SECONDS', 0),
 
     /*
     |--------------------------------------------------------------------------

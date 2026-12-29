@@ -34,6 +34,7 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -516,13 +517,19 @@ class ReservationController extends Controller
                     ->where('reservations.status', 'Checked In')
                     ->where('reservations.check_out_date', '<', $start))));
 
+        [$arrivals, $inHouse, $departures] = $this->rowLists(
+            $arrivals->orderBy('reservations.check_in_date')->orderBy('reservations.id'),
+            $inHouse->orderBy('reservations.check_out_date')->orderBy('reservations.id'),
+            $departures->orderBy('reservations.check_out_date')->orderBy('reservations.id'),
+        );
+
         return response()->json(['data' => [
             'date' => $start,
             'until' => $end === $start ? null : $end,
             'currency' => $property->currency,
-            'arrivals' => $this->rows($arrivals->orderBy('reservations.check_in_date')->orderBy('reservations.id')),
-            'in_house' => $this->rows($inHouse->orderBy('reservations.check_out_date')->orderBy('reservations.id')),
-            'departures' => $this->rows($departures->orderBy('reservations.check_out_date')->orderBy('reservations.id')),
+            'arrivals' => $arrivals,
+            'in_house' => $inHouse,
+            'departures' => $departures,
         ]]);
     }
 
@@ -1273,22 +1280,33 @@ class ReservationController extends Controller
      */
     private function rows(Builder $query): array
     {
-        $rows = $query->get();
+        return $this->rowLists($query)[0];
+    }
+
+    /**
+     * Several lists at once, with the folios of all of them read in a single query.
+     *
+     * @return list<list<array<string, mixed>>>
+     */
+    private function rowLists(Builder ...$queries): array
+    {
+        $lists = array_map(fn (Builder $query): Collection => $query->get(), array_values($queries));
+        $reservationIds = collect($lists)->flatMap(fn (Collection $rows): Collection => $rows->pluck('id'))->unique()->values();
 
         // What each guest owes is the folio balance less what a company or travel agent pays, as check-out shows it.
         $balances = [];
         // A balance of zero is not "paid" while nothing has been charged or paid yet.
         $started = [];
 
-        foreach (DB::table('folios')->whereIn('reservation_id', $rows->pluck('id'))->get() as $folio) {
+        foreach (DB::table('folios')->whereIn('reservation_id', $reservationIds)->get() as $folio) {
             $balances[(int) $folio->reservation_id] = ($balances[(int) $folio->reservation_id] ?? 0) + $this->payers->dueFromGuest($folio);
             $started[(int) $folio->reservation_id] = ($started[(int) $folio->reservation_id] ?? false) || (float) $folio->grand_total != 0 || (float) $folio->payments_total != 0;
         }
 
-        return $rows->map(fn (object $row): array => $this->row($row) + [
+        return array_map(fn (Collection $rows): array => $rows->map(fn (object $row): array => $this->row($row) + [
             'balance' => isset($balances[(int) $row->id]) ? Money::float($balances[(int) $row->id]) : null,
             'bill_empty' => ! ($started[(int) $row->id] ?? false),
-        ])->values()->all();
+        ])->values()->all(), $lists);
     }
 
     /**

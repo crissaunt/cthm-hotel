@@ -6,8 +6,8 @@ import {
   canUpdate,
   floorLabel,
   hkUrl,
-  loadBoard,
   loadHousekeepers,
+  readBoard,
   priorities,
   priorityStyles,
   roomStatuses,
@@ -81,9 +81,11 @@ const statusActions = computed<RoomStatus[]>(() => {
 
 async function refresh() {
   try {
-    const board = await loadBoard()
-    rooms.value = board.rooms
-    businessDate.value = board.businessDate
+    await readBoard((board) => {
+      rooms.value = board.rooms
+      businessDate.value = board.businessDate
+      loaded.value = true
+    })
     error.value = ''
   } catch (e) {
     error.value = errorMessage(e)

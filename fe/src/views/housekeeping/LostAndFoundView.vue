@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { api, errorMessage, fieldErrors } from '@/lib/api'
+import { newestLoad, readPage } from '@/lib/page-data'
 import { canUpdate, hkUrl, loadBoard, shortDate, type BoardRoom, type LostItem } from '@/lib/housekeeping'
 import Icon from '@/components/Icon.vue'
 import Alert from '@/components/Alert.vue'
@@ -23,12 +24,14 @@ const form = ref({ item_description: '', condition: 'Found', found_in_room_id: '
 const returning = ref<number | null>(null)
 const returnedTo = ref('')
 
+const startLoad = newestLoad()
+
 async function load() {
+  const isNewest = startLoad()
   try {
-    const { data } = await api.get<{ data: LostItem[] }>(hkUrl('lost-and-found'), {
-      params: { status: statusFilter.value || undefined, condition: conditionFilter.value || undefined },
-    })
-    items.value = data.data
+    await readPage<{ data: LostItem[] }>(hkUrl('lost-and-found'), (body) => {
+      if (isNewest()) items.value = body.data
+    }, { status: statusFilter.value || undefined, condition: conditionFilter.value || undefined })
   } catch (e) {
     error.value = errorMessage(e)
   }

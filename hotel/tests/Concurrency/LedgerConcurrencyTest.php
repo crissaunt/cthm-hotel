@@ -112,6 +112,20 @@ it('lets only one of four simultaneous refunds spend the same overpayment', func
         ->and(DB::table('folios')->where('id', $folio)->value('balance'))->toBe('0.00');
 });
 
+it('opens one folio per booking when the bills are opened four times at once', function () {
+    foreach (range(1, 20) as $i) {
+        raceStay();
+    }
+    DB::table('folios')->delete();
+
+    $outcomes = race(array_fill(0, 4, ['open-folios', []]));
+
+    expect(successes($outcomes))->toBe(4)
+        ->and(DB::table('folios')->count())->toBe(20)
+        ->and(DB::table('folios')->distinct()->count('reservation_id'))->toBe(20)
+        ->and(DB::table('folios')->where('code', 'like', 'pending-%')->count())->toBe(0);
+});
+
 it('writes one payment when the same request key arrives four times at once', function () {
     [, $folio] = raceStay();
 

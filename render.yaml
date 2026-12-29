@@ -31,8 +31,14 @@ services:
         value: require
       - key: SESSION_DRIVER
         value: database
+      # Redis first, the database when Redis is away (config/cache.php). REDIS_URL is the internal address of the
+      # Key Value instance cthm-hotel-cache (free plan, Singapore).
       - key: CACHE_STORE
-        value: database
+        value: failover
+      - key: REDIS_URL
+        sync: false
+      - key: PAGE_CACHE_SECONDS
+        value: "60"
       - key: QUEUE_CONNECTION
         value: sync
       - key: FILESYSTEM_DISK

@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, errorMessage, fieldErrors } from '@/lib/api'
+import { readPage } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
 import { can } from '@/lib/session'
 import { MODES_NEEDING_REFERENCE, PAYMENT_MODES, requestKey, type DepositSummary } from '@/lib/reservation-detail'
@@ -400,8 +401,12 @@ function closeFolio() {
 
 async function loadFolioList() {
   if (workingProperty.id === null) return
-  const res = await api.get<{ data: FolioRow[] }>(`/properties/${workingProperty.id}/folios`)
-  folios.value = res.data.data
+  await readPage<{ data: FolioRow[] }>(`/properties/${workingProperty.id}/folios`, (body) => {
+    folios.value = body.data
+    // The list can show while an open bill, always read fresh, is still loading.
+    loaded.value = true
+    if (selectedFolioId.value === null) loading.value = false
+  })
 }
 
 async function loadDetail(id: number) {
@@ -417,11 +422,13 @@ async function load() {
   error.value = ''
 
   try {
-    const [, summaryRes] = await Promise.all([
+    // Loading the list also opens a bill for a booking that has none yet, so the open bill is read after it.
+    await Promise.all([
       loadFolioList(),
-      api.get<{ data: HotelSummary }>(`/properties/${workingProperty.id}/summary`),
+      readPage<{ data: HotelSummary }>(`/properties/${workingProperty.id}/summary`, (body) => {
+        currency.value = body.data.property.currency
+      }),
     ])
-    currency.value = summaryRes.data.data.property.currency
     if (selectedFolioId.value !== null) await loadDetail(selectedFolioId.value)
   } catch (e) {
     error.value = errorMessage(e)

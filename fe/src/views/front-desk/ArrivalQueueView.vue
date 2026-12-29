@@ -6,6 +6,7 @@ import Alert from '@/components/Alert.vue'
 import Spinner from '@/components/Spinner.vue'
 import CheckInSidebar from '@/components/CheckInSidebar.vue'
 import { api, errorMessage } from '@/lib/api'
+import { readPage } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
 import type { ReservationDetail } from '@/lib/reservation-detail'
 
@@ -112,8 +113,9 @@ async function load() {
   loading.value = true
   loadError.value = ''
   try {
-    const res = await api.get<{ data: QueueData }>(`${base()}/arrival-queue`)
-    data.value = res.data.data
+    await readPage<{ data: QueueData }>(`${base()}/arrival-queue`, (body) => {
+      data.value = body.data
+    })
     updatedAt.value = new Date()
   } catch (e) {
     loadError.value = errorMessage(e)

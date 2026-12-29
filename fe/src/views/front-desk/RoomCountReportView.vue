@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { api, errorMessage } from '@/lib/api'
+import { errorMessage } from '@/lib/api'
+import { readPage } from '@/lib/page-data'
 import { workingProperty } from '@/lib/properties'
 import { formatMoney, shortDate } from '@/lib/reservation-detail'
 import Icon from '@/components/Icon.vue'
@@ -124,10 +125,12 @@ async function load() {
   if (date.value) params.date = date.value
 
   try {
-    const res = await api.get<{ data: Report }>(`/properties/${workingProperty.id}/reports/room-count`, { params })
-    if (id !== requestId) return
-    report.value = res.data.data
-    date.value = res.data.data.business_date
+    await readPage<{ data: Report }>(`/properties/${workingProperty.id}/reports/room-count`, (body) => {
+      if (id !== requestId) return
+      report.value = body.data
+      date.value = body.data.business_date
+      loading.value = false
+    }, params)
   } catch (e) {
     if (id !== requestId) return
     error.value = errorMessage(e)
