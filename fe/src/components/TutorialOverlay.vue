@@ -15,7 +15,6 @@ import {
   tutorial,
 } from '@/lib/tutorial'
 import Icon from '@/components/Icon.vue'
-import { demoActive } from '@/lib/tutorial-demo'
 
 interface Box {
   top: number
@@ -50,6 +49,12 @@ const step = activeStep
 const isLast = computed(() => !!activeLesson.value && tutorial.index >= activeLesson.value.steps.length - 1)
 const showNext = computed(() => step.value?.advance === 'next' || missing.value || alreadyDone.value)
 const total = computed(() => activeLesson.value?.steps.length ?? 0)
+
+/** One short paragraph per sentence is easier to read than a block. Warnings such as "Do not press it now." stand apart. */
+const sentences = computed(() => (step.value?.body ?? '').split(/(?<=[.?!]”?)\s+(?=[A-Z“])/))
+const isWarning = (sentence: string) => /^(Do not|Never)\b|\bdo not press\b/.test(sentence)
+const lines = computed(() => sentences.value.filter((sentence) => !isWarning(sentence)))
+const warnings = computed(() => sentences.value.filter(isWarning))
 
 function sameBox(a: Box | null, b: Box | null): boolean {
   if (!a || !b) return a === b
@@ -310,7 +315,7 @@ const px = (b: Box) => ({ top: `${b.top}px`, left: `${b.left}px`, width: `${b.wi
     <div v-for="(panel, i) in panels" :key="i" class="fixed z-[60] bg-ink/40" :style="px(panel)" aria-hidden="true" />
     <div
       v-if="box"
-      class="pointer-events-none fixed z-[60] rounded-sm ring-2 ring-brand ring-offset-2 ring-offset-white transition-all duration-150 motion-reduce:transition-none"
+      class="pointer-events-none fixed z-[60] rounded-lg ring-3 ring-brand ring-offset-2 ring-offset-white transition-all duration-150 motion-reduce:transition-none"
       :style="px(box)"
       aria-hidden="true"
     />
@@ -321,17 +326,16 @@ const px = (b: Box) => ({ top: `${b.top}px`, left: `${b.left}px`, width: `${b.wi
       aria-modal="false"
       :aria-label="`Tutorial: ${activeLesson?.title}`"
       tabindex="-1"
-      class="fixed z-[61] w-80 max-w-[calc(100vw-24px)] rounded-sm bg-white p-4 text-sm text-ink shadow-xl ring-1 ring-brand-line focus:outline-none"
+      class="fixed z-[61] flex max-h-[calc(100dvh-24px)] w-100 max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl bg-white text-ink shadow-2xl ring-1 ring-brand-line focus:outline-none"
       :style="{ top: `${cardPos.top}px`, left: `${cardPos.left}px` }"
     >
-      <div class="flex items-center justify-between gap-2">
-        <p class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-brand">
-          <Icon name="graduation-cap" /> Step {{ tutorial.index + 1 }} of {{ total }}
-          <span v-if="demoActive" class="rounded-xs bg-orange-50 px-1.5 py-0.5 font-medium normal-case tracking-normal text-orange-900 ring-1 ring-orange-200">Example data</span>
-        </p>
+      <div class="flex shrink-0 items-center gap-3 bg-brand py-2 pl-5 pr-2 text-white">
+        <Icon name="graduation-cap" />
+        <p class="min-w-0 flex-1 text-base font-semibold">{{ activeLesson?.title }}</p>
+        <p class="shrink-0 text-sm tabular-nums">Step {{ tutorial.index + 1 }} of {{ total }}</p>
         <button
           type="button"
-          class="rounded-xs p-1 text-muted hover:bg-gray-100 hover:text-ink"
+          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg hover:bg-white/15 focus-visible:outline-white"
           aria-label="Exit tutorial"
           title="Exit tutorial (Esc)"
           @click="exitTutorial"
@@ -339,22 +343,30 @@ const px = (b: Box) => ({ top: `${b.top}px`, left: `${b.left}px`, width: `${b.wi
           <Icon name="xmark" />
         </button>
       </div>
+      <div class="h-1 shrink-0 bg-brand-soft" aria-hidden="true">
+        <div class="h-full bg-orange-600 transition-all motion-reduce:transition-none" :style="{ width: `${((tutorial.index + 1) / total) * 100}%` }" />
+      </div>
 
-      <div aria-live="polite">
-        <p class="mt-2 font-semibold">{{ step.title }}</p>
-        <p class="mt-1 text-muted">{{ step.body }}</p>
-        <p v-if="missing" class="mt-2 rounded-xs bg-amber-50 p-2 text-xs text-amber-800">
+      <div aria-live="polite" class="min-h-0 overflow-y-auto px-5 pb-0.5 pt-4">
+        <h2 class="text-xl font-bold">{{ step.title }}</h2>
+        <div class="mt-2 space-y-2 text-base sm:text-lg">
+          <p v-for="(line, i) in lines" :key="i">{{ line }}</p>
+        </div>
+        <p v-for="warning in warnings" :key="warning" class="mt-3 flex items-start gap-3 rounded-lg bg-amber-50 px-3 py-2 text-base font-medium text-amber-900 ring-1 ring-amber-300">
+          <Icon name="triangle-exclamation" class="mt-1" /> <span>{{ warning }}</span>
+        </p>
+        <p v-if="missing" class="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-base text-amber-900 ring-1 ring-amber-300">
           This part isn’t on screen right now. Press Next to carry on.
         </p>
-        <p v-else-if="!showNext" class="mt-2 flex items-center gap-2 text-xs font-semibold text-brand">
-          <Icon name="hand-pointer" /> Your turn: do this on the highlighted part.
+        <p v-else-if="!showNext" class="mt-3 flex items-start gap-3 rounded-lg bg-brand-soft px-3 py-2 text-base font-semibold text-brand">
+          <Icon name="hand-pointer" class="mt-1" /> <span>Your turn: do this on the highlighted part.</span>
         </p>
       </div>
 
-      <div class="mt-4 flex items-center justify-between gap-2">
+      <div class="flex shrink-0 items-center justify-between gap-3 px-5 pb-4 pt-4">
         <button
           type="button"
-          class="rounded-xs px-3 py-1.5 text-sm text-muted hover:bg-gray-100 hover:text-ink disabled:invisible"
+          class="h-10 rounded-lg bg-white px-4 text-base font-medium text-ink ring-1 ring-brand-line hover:bg-gray-100 disabled:invisible"
           :disabled="tutorial.index === 0"
           @click="move(-1)"
         >
@@ -363,18 +375,13 @@ const px = (b: Box) => ({ top: `${b.top}px`, left: `${b.left}px`, width: `${b.wi
         <button
           v-if="!showNext"
           type="button"
-          class="rounded-xs px-3 py-1.5 text-sm text-muted hover:bg-gray-100 hover:text-ink"
+          class="h-10 rounded-lg bg-white px-4 text-base font-medium text-ink ring-1 ring-brand-line hover:bg-gray-100"
           :title="step.doIt ? 'Let the tutorial do this step' : 'Move on without doing this step'"
           @click="onSkip"
         >
           {{ step.doIt ? 'Do it for me' : 'Skip' }} <Icon name="arrow-right" />
         </button>
-        <button
-          v-if="showNext"
-          type="button"
-          class="rounded-xs bg-brand px-3 py-1.5 text-sm font-medium text-white hover:bg-brand-dark"
-          @click="onNext"
-        >
+        <button v-if="showNext" type="button" class="h-10 rounded-lg bg-brand px-6 text-base font-semibold text-white hover:bg-brand-dark" @click="onNext">
           {{ isLast ? 'Finish' : 'Next' }} <Icon v-if="!isLast" name="arrow-right" />
         </button>
       </div>
